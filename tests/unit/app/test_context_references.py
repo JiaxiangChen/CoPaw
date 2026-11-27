@@ -498,10 +498,25 @@ def test_context_references_endpoint_groups_and_limits_discovery_results(
     monkeypatch,
 ) -> None:
     from swe.agents import skill_runtime_snapshot
+    from swe.app import context_references
     from swe.app.routers import console as console_router
+    from threading import get_ident
 
     app = FastAPI()
     app.include_router(console_router.router)
+    scan_thread_ids = []
+    route_thread_ids = []
+    discover = context_references.discover_workspace_files
+
+    def record_scan_thread(*args, **kwargs):
+        scan_thread_ids.append(get_ident())
+        return discover(*args, **kwargs)
+
+    monkeypatch.setattr(
+        context_references,
+        "discover_workspace_files",
+        record_scan_thread,
+    )
     workspace = SimpleNamespace(
         workspace_dir=tmp_path,
         tenant_id="tenant-a",
@@ -515,6 +530,7 @@ def test_context_references_endpoint_groups_and_limits_discovery_results(
         return workspace
 
     async def get_workspace_and_config(_request):
+        route_thread_ids.append(get_ident())
         return workspace, SimpleNamespace(mcp=None)
 
     monkeypatch.setattr(console_router, "get_agent_for_request", get_workspace)
@@ -554,6 +570,7 @@ def test_context_references_endpoint_groups_and_limits_discovery_results(
     client = TestClient(app)
     legacy_response = client.get("/console/context-references?q=team-summary")
     assert legacy_response.status_code == 200
+    assert scan_thread_ids and scan_thread_ids[0] != route_thread_ids[0]
     assert [
         item["relative_path"] for item in legacy_response.json()["files"]
     ] == [
@@ -591,6 +608,15 @@ def test_context_references_endpoint_groups_and_limits_discovery_results(
     assert response.json()["files"][0]["relative_path"] == (
         uploaded.relative_to(tmp_path / "media").as_posix()
     )
+
+    (legacy.parent / "alias.pdf").symlink_to(uploaded)
+    monkeypatch.setattr(
+        console_router,
+        "context_reference_directory",
+        context_references.ContextReferenceDirectory(),
+    )
+    files = client.get("/console/context-references?q=report").json()["files"]
+    assert [item["label"] for item in files] == [uploaded.name, "report.txt"]
 
     empty_query_response = client.get("/console/context-references")
     assert [

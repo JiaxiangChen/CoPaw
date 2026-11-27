@@ -209,7 +209,7 @@ def _workspace_files_for_root(
         # Do not let a workspace directory symlink expose files outside the
         # active agent workspace.
         return []
-    candidates: list[tuple[float, Path]] = []
+    candidates: dict[Path, float] = {}
     if chat_uploads:
         paths = iter_chat_uploads(resolved_root)
     elif root_name == "media":
@@ -220,14 +220,18 @@ def _workspace_files_for_root(
         try:
             resolved_path = path.resolve()
             resolved_path.relative_to(resolved_root)
-            if not resolved_path.is_file():
+            if resolved_path in candidates or not resolved_path.is_file():
                 continue
-            candidates.append((resolved_path.stat().st_mtime, resolved_path))
+            candidates[resolved_path] = resolved_path.stat().st_mtime
         except OSError:
             continue
         except ValueError:
             continue
-    candidates.sort(key=lambda item: item[0], reverse=True)
+    paths_by_mtime = sorted(
+        candidates,
+        key=candidates.__getitem__,
+        reverse=True,
+    )
     references = [
         WorkspaceFileContextReference(
             id=f"workspace_file:{root_name}/{path.relative_to(resolved_root).as_posix()}",
@@ -236,8 +240,10 @@ def _workspace_files_for_root(
             label=path.name,
             description=f"{root_name}/{path.relative_to(resolved_root).as_posix()}",
         )
-        for _, path in (
-            candidates if chat_uploads else candidates[:MAX_FILES_PER_ROOT]
+        for path in (
+            paths_by_mtime
+            if chat_uploads
+            else paths_by_mtime[:MAX_FILES_PER_ROOT]
         )
     ]
     return (
@@ -508,7 +514,11 @@ class ContextReferenceDirectory:
             )
 
         async def refresh_files() -> list[WorkspaceFileContextReference]:
-            return discover_workspace_files(workspace_dir, media_dir=media_dir)
+            return await run_file_manager_read(
+                discover_workspace_files,
+                workspace_dir,
+                media_dir=media_dir,
+            )
 
         async def cached(
             category: Category,
@@ -543,7 +553,11 @@ class ContextReferenceDirectory:
                 chat_uploads=True,
                 query=normalized_query,
             )
-            files = [*uploads, *files]
+            upload_ids = {item.id for item in uploads}
+            files = [
+                *uploads,
+                *(item for item in files if item.id not in upload_ids),
+            ]
         query_folded = normalized_query.casefold()
 
         def matches(item: Any) -> bool:

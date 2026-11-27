@@ -2139,6 +2139,12 @@ def test_generated_files_hides_uploaded_uuid_prefix(
     stored_name = "5b2dc838632e4be48f1fd39a08f50bb6_report.txt"
     uploaded_file = media_dir / stored_name
     uploaded_file.write_text("uploaded", encoding="utf-8")
+    published = media_dir / "chat-uploads" / ("a" * 32) / stored_name
+    published.parent.mkdir(parents=True)
+    published.write_text("new upload", encoding="utf-8")
+    alias = media_dir / "chat-uploads" / "teams" / "alias.txt"
+    alias.parent.mkdir()
+    alias.symlink_to(published)
 
     workspace = SimpleNamespace(workspace_dir=tmp_path)
 
@@ -2156,7 +2162,8 @@ def test_generated_files_hides_uploaded_uuid_prefix(
 
     assert response.status_code == 200
     files = response.json()["files"]
-    assert len(files) == 1
-    assert files[0]["name"] == stored_name
-    assert files[0]["display_name"] == "report.txt"
-    assert files[0]["file_url"].endswith(stored_name)
+    assert len(files) == 2
+    assert {item["file_url"]: item["display_name"] for item in files} == {
+        str(uploaded_file.resolve()): "report.txt",
+        str(published.resolve()): stored_name,
+    }

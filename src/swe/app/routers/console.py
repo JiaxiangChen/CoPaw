@@ -2691,7 +2691,8 @@ async def get_console_generated_files(
     items: list[GeneratedFileItem] = []
     if source in ("all", "generated"):
         items.extend(
-            _collect_chat_files_from_dir(
+            await run_file_manager_read(
+                _collect_chat_files_from_dir,
                 (workspace_dir / "static").resolve(),
                 "generated",
             ),
@@ -2702,7 +2703,8 @@ async def get_console_generated_files(
             workspace_dir,
         )
         items.extend(
-            _collect_chat_files_from_dir(
+            await run_file_manager_read(
+                _collect_chat_files_from_dir,
                 media_dir,
                 "uploaded",
             ),
@@ -2711,13 +2713,16 @@ async def get_console_generated_files(
         workspace_media = (workspace_dir / "media").resolve()
         if workspace_media.is_relative_to(workspace_dir.resolve()):
             items.extend(
-                _collect_chat_files_from_dir(
+                await run_file_manager_read(
+                    _collect_chat_files_from_dir,
                     workspace_media,
                     "uploaded",
                     chat_uploads=True,
                 ),
             )
 
+    # The canonical upload scan runs last and supplies the original display name.
+    items = list({item.file_url: item for item in items}.values())
     reverse = sort != "asc"
     items.sort(key=lambda item: item.modified_at, reverse=reverse)
     return GeneratedFilesResponse(

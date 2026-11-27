@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import fcntl
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -52,7 +53,21 @@ def test_chat_upload_lock_is_outside_file_manager_mutations(tmp_path: Path):
             "governance/.chat-uploads.lock",
             actor="test",
         )
-    service.delete_directory("upload", "chat-uploads")
+    for root, directory in (
+        ("upload", "chat-uploads"),
+        ("working", "media/chat-uploads"),
+    ):
+        assert all(
+            item.name != ".lock"
+            for item in service.list_directory(root, directory).items
+        )
+        with pytest.raises(
+            FileManagerPathError,
+            match="Chat upload lock is hidden",
+        ):
+            service.archive_file(root, f"{directory}/.lock", actor="test")
+        with pytest.raises(FileManagerPathError, match="Directory is managed"):
+            service.delete_directory(root, directory)
     save_chat_upload(
         b"second",
         media_dir=media,
@@ -60,6 +75,50 @@ def test_chat_upload_lock_is_outside_file_manager_mutations(tmp_path: Path):
         filename="report.pdf",
     )
     assert lock.stat().st_ino == inode
+
+
+def test_chat_upload_rejects_symlinked_governance(tmp_path: Path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    external = tmp_path / "other-governance"
+    external.mkdir()
+    (workspace / "governance").symlink_to(external, target_is_directory=True)
+
+    with pytest.raises(OSError):
+        save_chat_upload(
+            b"report",
+            media_dir=workspace / "media",
+            workspace_dir=workspace,
+            filename="report.pdf",
+        )
+    assert not list(external.iterdir())
+
+
+def test_chat_upload_holds_both_rollout_locks(tmp_path: Path, monkeypatch):
+    from swe.app import chat_uploads
+
+    publish = chat_uploads._publish_upload
+
+    def check_locks(root, upload_id, name, data):
+        for path in (
+            root / ".lock",
+            tmp_path / "governance" / ".chat-uploads.lock",
+        ):
+            with path.open("rb") as other_worker:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other_worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return publish(root, upload_id, name, data)
+
+    monkeypatch.setattr(chat_uploads, "_publish_upload", check_locks)
+    assert (
+        save_chat_upload(
+            b"report",
+            media_dir=tmp_path / "media",
+            workspace_dir=tmp_path,
+            filename="report.pdf",
+        ).read_bytes()
+        == b"report"
+    )
 
 
 def _source_scope_service(
