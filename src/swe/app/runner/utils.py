@@ -206,7 +206,9 @@ def _is_local_file_url(url: str) -> bool:
 
 
 def _abspath_from_url(url: str) -> str:
-    """Extract absolute path from file:// URL."""
+    """Extract an absolute path, preserving raw Unix filenames."""
+    if url.startswith("/") and not url.startswith("//"):
+        return url
     s = url.strip()
     if s.lower().startswith("file:"):
         s = s[5:]

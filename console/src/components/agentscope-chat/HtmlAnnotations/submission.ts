@@ -19,13 +19,14 @@ const safeBaseName = (fileName: string) => {
 function buildDocumentAnnotations(
   bundle: HtmlAnnotationBundle,
   attachmentUrl: string,
+  attachmentName: string,
 ): DocumentAnnotationsRequest {
   const baseName = safeBaseName(bundle.fileName);
   return {
     schema_version: HTML_ANNOTATION_SCHEMA_VERSION,
     source: {
       attachment_url: attachmentUrl,
-      file_name: `${baseName}.annotation-source.html`,
+      file_name: attachmentName,
       sha256: bundle.sourceSha256,
     },
     output: {
@@ -47,6 +48,7 @@ export function getHtmlAnnotationBundleValidationError(
   const worstCaseRequest = buildDocumentAnnotations(
     bundle,
     "x".repeat(MAX_ATTACHMENT_URL_CHARS),
+    `${safeBaseName(bundle.fileName)}.annotation-source.html`,
   );
   const byteLength = new TextEncoder().encode(
     JSON.stringify(worstCaseRequest),
@@ -107,7 +109,7 @@ export async function prepareHtmlAnnotationSubmit(
   input: IAgentScopeRuntimeWebUIInputData,
   bundle: HtmlAnnotationBundle,
   api: {
-    uploadFile: (file: File) => Promise<{ url: string }>;
+    uploadFile: (file: File) => Promise<{ url: string; file_name?: string }>;
     filePreviewUrl: (url: string) => string;
   },
 ): Promise<IAgentScopeRuntimeWebUIInputData> {
@@ -120,16 +122,21 @@ export async function prepareHtmlAnnotationSubmit(
   });
   const upload = await api.uploadFile(sourceFile);
   const attachmentUrl = api.filePreviewUrl(upload.url);
+  const attachmentName = upload.file_name ?? sourceName;
   const fileItem: UploadFile = {
     uid: `${HTML_ANNOTATION_ATTACHMENT_UID_PREFIX}${bundle.token}`,
-    name: sourceName,
+    name: attachmentName,
     size: sourceFile.size,
     type: sourceFile.type,
     status: "done",
     originFileObj: sourceFile as UploadFile["originFileObj"],
     response: { url: attachmentUrl },
   };
-  const documentAnnotations = buildDocumentAnnotations(bundle, attachmentUrl);
+  const documentAnnotations = buildDocumentAnnotations(
+    bundle,
+    attachmentUrl,
+    attachmentName,
+  );
   return {
     ...input,
     query:

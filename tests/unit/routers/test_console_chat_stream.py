@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -24,6 +26,7 @@ from swe.app.channels.base import ContentType, TextContent
 from swe.app.channels.console.channel import ConsoleChannel
 from src.swe.app.file_manager import FileManagerService
 from src.swe.app.routers import console as console_router
+from src.swe.app.routers import files as files_router
 
 
 class _FakeConsoleChannel:
@@ -656,6 +659,7 @@ async def test_start_new_chat_rejects_switching_scenario_on_locked_chat():
 def _build_upload_client(monkeypatch, media_dir):
     app = FastAPI()
     app.include_router(console_router.router)
+    app.include_router(files_router.router)
 
     class _FakeUploadChannelManager:
         async def get_channel(self, name: str):
@@ -1294,10 +1298,75 @@ def test_console_upload_allows_archive_and_document_extensions(
     assert body["file_name"] == file_name
     assert body["size"] == len(b"content")
 
-    stored_files = list(media_dir.iterdir())
+    stored_files = list((media_dir / "chat-uploads").glob("*/*"))
     assert len(stored_files) == 1
-    assert stored_files[0].name.endswith(f"_{file_name}")
+    assert stored_files[0].name == file_name
     assert stored_files[0].read_bytes() == b"content"
+
+
+@pytest.mark.asyncio
+async def test_console_upload_numbers_identical_names_and_preserves_bytes(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    name = '月度 #报告?"%22.pdf'
+    (media_dir / name).write_bytes(b"existing")
+    app = _build_upload_client(monkeypatch, media_dir).app
+
+    async def upload(client: httpx.AsyncClient, index: int) -> str:
+        content = str(index).encode()
+        response = await client.post(
+            "/console/upload",
+            files={"file": (name, content, "application/pdf")},
+            data={"original_filename": name},
+        )
+        assert response.status_code == 200
+        stored = Path(response.json()["url"])
+        assert response.json()["file_name"] == stored.name
+        assert stored.read_bytes() == content
+        preview = "/files/preview/" + quote(str(stored).lstrip("/"))
+        assert (await client.get(preview)).content == content
+        assert (
+            "filename*="
+            in (await client.head(preview)).headers["content-disposition"]
+        )
+        return stored.name
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        names = set(
+            await asyncio.gather(*(upload(client, i) for i in range(3))),
+        )
+
+    assert names == {
+        name,
+        '月度 #报告?"%22（1）.pdf',
+        '月度 #报告?"%22（2）.pdf',
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["../file.pdf", "bad\\file.pdf", "bad\x00.pdf", "界" * 90],
+)
+def test_console_upload_rejects_invalid_filenames(
+    tmp_path,
+    monkeypatch,
+    name,
+) -> None:
+    client = _build_upload_client(monkeypatch, tmp_path)
+    response = client.post(
+        "/console/upload",
+        files={"file": ("report.pdf", b"content", "application/pdf")},
+        data={"original_filename": name},
+    )
+
+    assert response.status_code == 400
+    assert not list(tmp_path.glob("chat-uploads/*/*"))
 
 
 def test_console_upload_uses_workspace_copy_for_context_reference(
@@ -1337,9 +1406,11 @@ def test_console_upload_uses_workspace_copy_for_context_reference(
     assert response.status_code == 200
     body = response.json()
     referenced_path = Path(body["url"])
-    assert referenced_path.parent == workspace_dir / "media"
+    relative_path = referenced_path.relative_to(workspace_dir / "media")
+    assert relative_path.parts[0] == "chat-uploads"
+    assert referenced_path.name == "report.pdf"
     assert referenced_path.read_bytes() == b"content"
-    assert (custom_media_dir / referenced_path.name).read_bytes() == b"content"
+    assert (custom_media_dir / relative_path).read_bytes() == b"content"
 
     native_payload: dict[str, Any] = {
         "content_parts": [
@@ -1363,9 +1434,9 @@ def test_console_upload_uses_workspace_copy_for_context_reference(
     )
     assert native_payload["meta"]["context_references"][-1] == {
         "type": "workspace_file",
-        "id": f"workspace_file:media/{referenced_path.name}",
+        "id": f"workspace_file:media/{relative_path.as_posix()}",
         "root": "media",
-        "relative_path": referenced_path.name,
+        "relative_path": relative_path.as_posix(),
     }
 
 

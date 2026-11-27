@@ -71,7 +71,11 @@ const Message = React.memo(function ({
                 data={[
                   {
                     url: formatMediaURL(item.file_url),
-                    name: item.file_name || item.fileName || item.file_id,
+                    name:
+                      item.filename ||
+                      item.file_name ||
+                      item.fileName ||
+                      item.file_id,
                     size: item.file_size,
                   },
                 ]}

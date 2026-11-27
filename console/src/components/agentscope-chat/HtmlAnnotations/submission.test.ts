@@ -125,7 +125,7 @@ describe("prepareHtmlAnnotationSubmit", () => {
   it("uploads canonical HTML and adds a structured top-level request field", async () => {
     const uploadFile = vi.fn(async (file: File) => {
       void file;
-      return { url: "media/source.html" };
+      return { url: "media/source.html", file_name: "source（1）.html" };
     });
 
     const result = await prepareHtmlAnnotationSubmit(
@@ -142,11 +142,13 @@ describe("prepareHtmlAnnotationSubmit", () => {
     expect(await uploaded.text()).toBe(bundle.canonicalHtml);
     expect(result.query).toBe("请根据 1 条页面批注生成修改后的 HTML。");
     expect(result.fileList).toHaveLength(1);
+    expect(result.fileList[0].name).toBe("source（1）.html");
     expect(result.biz_params?.mode).toBe("normal");
     expect(result.biz_params?.document_annotations).toMatchObject({
       schema_version: 1,
       source: {
         attachment_url: "/files/preview/media/source.html",
+        file_name: "source（1）.html",
         sha256: bundle.sourceSha256,
       },
       output: {

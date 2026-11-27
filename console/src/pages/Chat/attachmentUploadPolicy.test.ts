@@ -88,7 +88,10 @@ describe("chat attachment upload policy", () => {
 
     expect(uploadFile).toHaveBeenCalledWith(file);
     expect(onProgress).toHaveBeenCalledWith({ percent: 100 });
-    expect(onSuccess).toHaveBeenCalledWith({ url: "/preview/archive.zip" });
+    expect(onSuccess).toHaveBeenCalledWith({
+      url: "/preview/archive.zip",
+      file_name: "archive.zip",
+    });
   });
 
   it("shows an upload error when the API request fails", async () => {

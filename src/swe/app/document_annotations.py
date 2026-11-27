@@ -151,9 +151,9 @@ class ValidatedDocumentAnnotationContext:
 
 def _attachment_path(url: str) -> Path | None:
     parsed = urlparse(url)
-    prefix = "/files/preview/"
-    if parsed.path.startswith(prefix):
-        return Path("/" + unquote(parsed.path.removeprefix(prefix)))
+    for prefix in ("/api/files/preview/", "/files/preview/"):
+        if parsed.path.startswith(prefix):
+            return Path("/" + unquote(parsed.path.removeprefix(prefix)))
     return None
 
 
@@ -163,9 +163,8 @@ def _content_part_path(url: str) -> Path | None:
     preview_path = _attachment_path(url)
     if preview_path is not None:
         return preview_path
-    parsed = urlparse(url)
-    if not parsed.scheme and parsed.path.startswith("/"):
-        return Path(unquote(parsed.path))
+    if url.startswith("/") and not url.startswith("//"):
+        return Path(url)
     return None
 
 
