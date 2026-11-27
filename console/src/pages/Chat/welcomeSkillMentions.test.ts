@@ -19,7 +19,6 @@ describe("createWelcomeSkillMentions", () => {
       contextReferencesLoading: false,
       isComposingRef: { current: false },
       loadContextReferences: vi.fn(),
-      pendingContextReferencesRef: { current: [] },
       selectedContextReferences: [],
       setSelectedContextReferences,
     });
@@ -30,7 +29,6 @@ describe("createWelcomeSkillMentions", () => {
   });
 
   it("reflects updated skill selection in welcome props and stages it before submit", async () => {
-    const pendingContextReferencesRef = { current: [] as typeof items };
     const setSelectedContextReferences = vi.fn();
     const loadContextReferences = vi.fn();
 
@@ -39,7 +37,6 @@ describe("createWelcomeSkillMentions", () => {
       contextReferencesLoading: false,
       isComposingRef: { current: false },
       loadContextReferences,
-      pendingContextReferencesRef,
       selectedContextReferences: [],
       setSelectedContextReferences,
     });
@@ -48,7 +45,6 @@ describe("createWelcomeSkillMentions", () => {
       contextReferencesLoading: false,
       isComposingRef: { current: false },
       loadContextReferences,
-      pendingContextReferencesRef,
       selectedContextReferences: items,
       setSelectedContextReferences,
     });
@@ -61,8 +57,10 @@ describe("createWelcomeSkillMentions", () => {
       fileList: [],
     };
 
-    await expect(updated.beforeSubmit(inputData)).resolves.toEqual(inputData);
-    expect(pendingContextReferencesRef.current).toEqual(items);
+    await expect(updated.beforeSubmit(inputData)).resolves.toEqual({
+      ...inputData,
+      biz_params: { context_references: items },
+    });
     expect(setSelectedContextReferences).toHaveBeenCalledWith([]);
   });
 
@@ -74,7 +72,6 @@ describe("createWelcomeSkillMentions", () => {
       contextReferencesLoading: false,
       isComposingRef: { current: false },
       loadContextReferences,
-      pendingContextReferencesRef: { current: [] },
       selectedContextReferences: [],
       setSelectedContextReferences: vi.fn(),
     });

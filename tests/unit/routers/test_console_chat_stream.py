@@ -2093,6 +2093,9 @@ def test_generated_files_uses_console_channel_media_dir(
     media_dir.mkdir()
     uploaded_file = media_dir / "uploaded.txt"
     uploaded_file.write_text("uploaded", encoding="utf-8")
+    legacy = media_dir / "chat-uploads" / "teams" / "legacy.txt"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("legacy", encoding="utf-8")
 
     class _FakeChannelManager:
         async def get_channel(self, _name):
@@ -2117,10 +2120,11 @@ def test_generated_files_uses_console_channel_media_dir(
 
     assert response.status_code == 200
     files = response.json()["files"]
-    assert len(files) == 1
-    assert files[0]["name"] == "uploaded.txt"
-    assert files[0]["display_name"] == "uploaded.txt"
-    assert files[0]["source"] == "uploaded"
+    assert {item["relative_path"]: item["display_name"] for item in files} == {
+        "uploaded.txt": "uploaded.txt",
+        "chat-uploads/teams/legacy.txt": "legacy.txt",
+    }
+    assert all(item["source"] == "uploaded" for item in files)
 
 
 def test_generated_files_hides_uploaded_uuid_prefix(

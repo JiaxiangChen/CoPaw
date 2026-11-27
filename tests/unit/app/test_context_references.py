@@ -543,8 +543,22 @@ def test_context_references_endpoint_groups_and_limits_discovery_results(
     )
     (tmp_path / "media").mkdir()
     (tmp_path / "media" / "report.txt").write_text("ignored")
+    uploads = tmp_path / "media" / "chat-uploads"
+    legacy = uploads / "teams" / "team-summary.txt"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("legacy upload")
+    staging = uploads / ".upload-in-progress" / "report.txt"
+    staging.parent.mkdir()
+    staging.write_text("unpublished")
 
     client = TestClient(app)
+    legacy_response = client.get("/console/context-references?q=team-summary")
+    assert legacy_response.status_code == 200
+    assert [
+        item["relative_path"] for item in legacy_response.json()["files"]
+    ] == [
+        "chat-uploads/teams/team-summary.txt",
+    ]
     response = client.get("/console/context-references?q=report")
 
     assert response.status_code == 200

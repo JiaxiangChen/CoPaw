@@ -50,11 +50,18 @@ def iter_chat_uploads(media_dir: Path) -> Iterator[Path]:
 
 
 def iter_other_media_paths(media_dir: Path) -> Iterator[Path]:
-    """Walk media while pruning the attachment store at its root."""
+    """Walk media while excluding files handled by attachment discovery."""
+    uploads_root = media_dir / CHAT_UPLOADS_DIR
     for directory, subdirs, files in os.walk(media_dir):
-        if directory == os.fspath(media_dir) and CHAT_UPLOADS_DIR in subdirs:
-            subdirs.remove(CHAT_UPLOADS_DIR)
-        yield from (Path(directory) / name for name in files)
+        parent = Path(directory)
+        if parent == uploads_root:
+            subdirs[:] = [
+                name for name in subdirs if not name.startswith(".upload-")
+            ]
+            files = [name for name in files if name != ".lock"]
+        if parent.parent == uploads_root and _UPLOAD_ID.fullmatch(parent.name):
+            files = [name for name in files if (parent / name).is_symlink()]
+        yield from (parent / name for name in files)
 
 
 def _prepare_root(media_dir: Path) -> Path:
@@ -95,13 +102,24 @@ def save_chat_upload(
         canonical_media = (workspace_dir / "media").resolve()
         canonical_media.relative_to(workspace_dir)
 
-    root = _prepare_root(canonical_media)
-    mirror = _prepare_root(media_dir) if media_dir != canonical_media else None
+    # File Manager hides governance from the working and upload roots.
+    lock_dir = (
+        workspace_dir / "governance" if workspace_dir else canonical_media
+    )
+    lock_dir.mkdir(parents=True, exist_ok=True)
     with os.fdopen(
-        os.open(root / ".lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600),
+        os.open(
+            lock_dir / ".chat-uploads.lock",
+            os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR,
+            0o600,
+        ),
         "rb",
     ) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        root = _prepare_root(canonical_media)
+        mirror = (
+            _prepare_root(media_dir) if media_dir != canonical_media else None
+        )
         occupied = {path.name for path in iter_chat_uploads(canonical_media)}
         name = filename
         stem, extension = os.path.splitext(filename)

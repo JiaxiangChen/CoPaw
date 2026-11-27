@@ -14,6 +14,7 @@ import shutil
 import pytest
 
 from swe.app import file_manager
+from swe.app.chat_uploads import save_chat_upload
 from swe.app.file_manager import (
     FILE_MANAGER_PAGE_SIZE,
     FileManagerConflictError,
@@ -31,6 +32,34 @@ def _service(workspace: Path) -> FileManagerService:
         workspace,
         cursor_secret=b"test-file-manager-secret",
     )
+
+
+def test_chat_upload_lock_is_outside_file_manager_mutations(tmp_path: Path):
+    media = tmp_path / "media"
+    save_chat_upload(
+        b"first",
+        media_dir=media,
+        workspace_dir=tmp_path,
+        filename="report.pdf",
+    )
+    service = _service(tmp_path)
+    lock = tmp_path / "governance" / ".chat-uploads.lock"
+    inode = lock.stat().st_ino
+
+    with pytest.raises(FileManagerPathError, match="Working path is hidden"):
+        service.archive_file(
+            "working",
+            "governance/.chat-uploads.lock",
+            actor="test",
+        )
+    service.delete_directory("upload", "chat-uploads")
+    save_chat_upload(
+        b"second",
+        media_dir=media,
+        workspace_dir=tmp_path,
+        filename="report.pdf",
+    )
+    assert lock.stat().st_ino == inode
 
 
 def _source_scope_service(
