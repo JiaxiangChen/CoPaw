@@ -67,7 +67,7 @@ async def test_auto_retry_waits_five_minutes_and_replaces_history_on_completion(
     from tests.unit.scheduler.test_managed_cron_dispatcher import SweClient
 
     db, caller, batch, original, now, worker = await failed_setup(
-        callback_setup
+        callback_setup,
     )
     await set_batch_follow_level(db, caller, batch, 4)
     assert await worker.tick() == 1
@@ -254,9 +254,9 @@ async def test_workers_and_manual_retry_cannot_add_duplicate_attempts(
         ("error", "Business,Prompt", 1, 1),
         ("error", '["Network", "Prompt"]', 1, 1),
         ("error", None, 1, 0),
-        ("pending", "Prompt", 7799, 0),
-        ("pending", None, 7801, 0),
-        ("success", "Prompt", 7801, 0),
+        ("pending", "Prompt", 7199, 0),
+        ("pending", None, 7201, 0),
+        ("success", "Prompt", 7201, 0),
     ],
 )
 async def test_async_failure_and_old_timeout_rule(
@@ -288,6 +288,56 @@ async def test_async_failure_and_old_timeout_rule(
         "success",
         async_status,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("configured", "timeout"),
+    [(None, 7200), ("600", 600), ("9000", 9000)],
+)
+async def test_subtask_settlement_uses_configured_stale_timeout(
+    callback_setup,
+    monkeypatch,
+    configured,
+    timeout,
+):
+    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+
+    if configured is None:
+        monkeypatch.delenv(
+            "SCHEDULER_CRON_DISPATCHED_STALE_SECONDS",
+            raising=False,
+        )
+    else:
+        monkeypatch.setenv(
+            "SCHEDULER_CRON_DISPATCHED_STALE_SECONDS",
+            configured,
+        )
+    db, _, _, _, now, _ = await failed_setup(callback_setup)
+    worker = AutoBatchRetry(db, clock=lambda: now)
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET status='success',settled_status=NULL,"
+        "error_code=NULL,result_json=NULL,started_at=%s",
+        (now - timedelta(seconds=timeout - 1),),
+    )
+    await db.execute(
+        "UPDATE swe_cron_executions SET status='success',async_status='pending'",
+    )
+    assert await worker.tick() == 0
+    before = await db.fetch_one(
+        "SELECT settled_status FROM swe_cron_execution_runs",
+    )
+    assert before["settled_status"] is None
+
+    now += timedelta(seconds=1)
+    assert await worker.tick() == 0
+    after = await db.fetch_one(
+        "SELECT settled_status,settled_error_code FROM swe_cron_execution_runs",
+    )
+    assert after == {
+        "settled_status": "error",
+        "settled_error_code": "cron_async_subtasks_timeout",
+    }
 
 
 @pytest.mark.parametrize("pause_reason", ["auto_unread_threshold", "manual"])
@@ -422,7 +472,7 @@ async def test_last_attempt_subtask_timeout_settles_without_fourth_attempt(
     )
     await db.execute(
         "UPDATE swe_cron_execution_runs SET status='success',error_code=NULL,result_json=NULL,started_at=%s",
-        (now - timedelta(seconds=7801),),
+        (now - timedelta(seconds=7201),),
     )
     await db.execute(
         "UPDATE swe_cron_executions SET status='success',async_status='pending'",

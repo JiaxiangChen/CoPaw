@@ -117,6 +117,10 @@ def managed_swe_read_timeout_seconds() -> int:
     return min(value, MANAGED_SWE_READ_TIMEOUT_MAX)
 
 
+def cron_accepted_max_retries() -> int:
+    return _get_int("SCHEDULER_CRON_ACCEPTED_MAX_RETRIES", 20, min_value=1)
+
+
 def get_scheduler_database_config() -> SchedulerDatabaseConfig:
     """Build the database config used by Scheduler's DB adapter."""
     return SchedulerDatabaseConfig(

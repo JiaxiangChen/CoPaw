@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from scheduler.app.database import get_db_connection
 from scheduler.app.models.cron import ExecutionSyncRequest
 from .dispatch_intent_service import _matches_expected_dispatch_row
+from .managed.dispatch_events import WORKER_CLEARED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +43,12 @@ def _to_beijing_naive(value: datetime | None) -> datetime | None:
     return value.astimezone(_BEIJING_TZ).replace(tzinfo=None)
 
 
-def _positive_int(value: object, default: Optional[int] = None) -> Optional[int]:
+def _positive_int(
+    value: object,
+    default: Optional[int] = None,
+) -> Optional[int]:
     try:
-        parsed = int(value)  # type: ignore[arg-type]
+        parsed = int(value)  # type: ignore[arg-type, call-overload]
     except (TypeError, ValueError):
         return default
     return parsed if parsed > 0 else default
@@ -88,9 +92,14 @@ class ExecutionSyncService:
             await conn.begin()
             try:
                 async with conn.cursor() as cursor:
-                    await self._validate_locked_intent(
-                        cursor, request, identity
+                    current = await self._validate_locked_intent(
+                        cursor,
+                        request,
+                        identity,
                     )
+                    if not current:
+                        await conn.rollback()
+                        return None
                     execution_id = await self._replace_dispatch_result(
                         cursor,
                         request,
@@ -107,9 +116,9 @@ class ExecutionSyncService:
         cursor: Any,
         request: ExecutionSyncRequest,
         identity: tuple[Optional[int], str, Optional[int]],
-    ) -> None:
+    ) -> bool:
         await cursor.execute(
-            "SELECT batch_id, job_id, tenant_id, source_id, attempt_count "
+            "SELECT batch_id,job_id,tenant_id,source_id,attempt_count,status,error_message "
             "FROM swe_cron_dispatch_intents WHERE id=%s FOR UPDATE",
             (identity[0],),
         )
@@ -124,9 +133,11 @@ class ExecutionSyncService:
                     "tenant_id",
                     "source_id",
                     "attempt_count",
+                    "status",
+                    "error_message",
                 ),
                 values,
-            )
+            ),
         )
         dispatch = json.loads(request.meta)["cron_dispatch"]
         matches = _matches_expected_dispatch_row(
@@ -134,10 +145,10 @@ class ExecutionSyncService:
             expected_batch_id=identity[1],
             expected_job_id=str(dispatch.get("job_id") or request.job_id),
             expected_tenant_id=str(
-                dispatch.get("tenant_id") or request.tenant_id
+                dispatch.get("tenant_id") or request.tenant_id,
             ),
             expected_source_id=str(
-                dispatch.get("source_id", request.source_id)
+                dispatch.get("source_id", request.source_id),
             ),
         )
         envelope_matches = (
@@ -148,6 +159,10 @@ class ExecutionSyncService:
             raise RuntimeError("dispatch execution identity mismatch")
         if int(row["attempt_count"] or 0) != identity[2]:
             raise RuntimeError("dispatch execution attempt mismatch")
+        return not (
+            row["status"] == "failed"
+            and row["error_message"] == WORKER_CLEARED_MESSAGE
+        )
 
     async def _replace_dispatch_result(
         self,

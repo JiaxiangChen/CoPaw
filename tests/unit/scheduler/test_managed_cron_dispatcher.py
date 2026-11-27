@@ -132,6 +132,110 @@ async def test_unconfirmed_dispatch_waits_for_each_retry_deadline(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("configured_limit", "unaccepted_attempts", "redeliveries"),
+    [(None, 0, 20), ("2", 3, 2)],
+)
+async def test_accepted_redelivery_budget_counts_only_after_acceptance(
+    execution_setup,
+    monkeypatch,
+    configured_limit,
+    unaccepted_attempts,
+    redeliveries,
+):
+    from scheduler.app.services.cron.managed.dispatcher import (
+        ExecutionDispatcher,
+    )
+    from scheduler.app.services.cron.managed.failure_policy import (
+        is_model_failure,
+    )
+    from swe.app.crons.managed_results import ExecutionWriter
+
+    env_name = "SCHEDULER_CRON_ACCEPTED_MAX_RETRIES"
+    monkeypatch.delenv(env_name, raising=False)
+    if configured_limit is not None:
+        monkeypatch.setenv(env_name, configured_limit)
+    db, caller, _ = execution_setup
+    row, _ = await enqueue(execution_setup)
+    execution_id = row["execution_id"]
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    client = SweClient(db, accept=False, lose_response=True)
+    dispatcher = ExecutionDispatcher(db, client, clock=lambda: now)
+    for _ in range(unaccepted_attempts):
+        await dispatcher.dispatch_registered(execution_id)
+        now += timedelta(minutes=2)
+
+    client.accept = True
+    result = await dispatcher.dispatch_registered(execution_id)
+    assert result["status"] == "accepted"
+    accepted_at = result["accepted_at"]
+    for retry in range(1, redeliveries + 1):
+        now += timedelta(seconds=5)
+        result = await dispatcher.dispatch_registered(execution_id)
+        assert result["status"] == "accepted"
+        assert result["dispatch_attempt"] == unaccepted_attempts + 1 + retry
+
+    now += timedelta(seconds=4)
+    result = await dispatcher.dispatch_registered(execution_id)
+    assert result["status"] == "accepted"
+    # A new Scheduler process must use the same persisted retry budget.
+    dispatcher = ExecutionDispatcher(db, client, clock=lambda: now)
+    now += timedelta(seconds=1)
+    result = await dispatcher.dispatch_registered(execution_id)
+    assert result["status"] == "error"
+    assert result["error_code"] == "cron_accepted_dispatch_retry_exhausted"
+    assert result["accepted_at"] == accepted_at
+    assert result["started_at"] is None
+    assert result["finished_at"] == now
+    assert result["dispatch_lease_until"] is None
+    assert not is_model_failure(result)
+    started = await ExecutionWriter(db).start(
+        execution_id,
+        caller.job_key(row["job_id"]),
+        "late-swe-worker",
+    )
+    assert started is None
+    duplicate = await dispatcher.dispatch_registered(execution_id)
+    assert duplicate["status"] == "error"
+    assert duplicate["version"] == result["version"]
+    assert client.calls == [execution_id] * (
+        unaccepted_attempts + 1 + redeliveries
+    )
+
+
+@pytest.mark.asyncio
+async def test_accepted_run_can_start_after_last_redelivery(
+    execution_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed.dispatcher import (
+        ExecutionDispatcher,
+    )
+    from swe.app.crons.managed_results import ExecutionWriter
+
+    monkeypatch.setenv("SCHEDULER_CRON_ACCEPTED_MAX_RETRIES", "1")
+    db, caller, _ = execution_setup
+    row, _ = await enqueue(execution_setup)
+    execution_id = row["execution_id"]
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    client = SweClient(db)
+    dispatcher = ExecutionDispatcher(db, client, clock=lambda: now)
+    await dispatcher.dispatch_registered(execution_id)
+    now += timedelta(seconds=5)
+    await dispatcher.dispatch_registered(execution_id)
+    started = await ExecutionWriter(db).start(
+        execution_id,
+        caller.job_key(row["job_id"]),
+        "swe-worker",
+    )
+    assert started["status"] == "running"
+    now += timedelta(seconds=5)
+    result = await dispatcher.dispatch_registered(execution_id)
+    assert result["status"] == "running"
+    assert len(client.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("previous_attempts", "requeue_status"),
     [(0, "queued"), (2, "dispatch_failed")],
 )

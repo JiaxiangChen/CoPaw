@@ -6,6 +6,9 @@ import json
 import re
 
 EVENTS = "swe_cron_managed_dispatch_events"
+ACCEPTED_DISPATCH_RETRY_EXHAUSTED = "cron_accepted_dispatch_retry_exhausted"
+WORKER_CLEARED = "cron_worker_cleared"
+WORKER_CLEARED_MESSAGE = "worker清理"
 KEYS = ("tenant_id", "source_id", "agent_id", "job_id")
 EVENT_TYPES = frozenset(
     {

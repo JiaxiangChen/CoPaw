@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Exercise final markers on persisted rows, without proving MySQL locks."""
 
 import asyncio
@@ -55,9 +56,11 @@ class Database:
         self.connection.executescript("""
             CREATE TABLE swe_cron_dispatch_intents (
                 id INTEGER PRIMARY KEY, batch_id TEXT, job_id TEXT,
-                tenant_id TEXT, source_id TEXT, attempt_count INTEGER
+                tenant_id TEXT, source_id TEXT, attempt_count INTEGER,
+                status TEXT DEFAULT 'dispatched', error_message TEXT
             );
             INSERT INTO swe_cron_dispatch_intents
+                (id,batch_id,job_id,tenant_id,source_id,attempt_count)
             VALUES (7,'batch-1','job-1','tenant-1','source-1',1);
             CREATE TABLE swe_cron_executions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -126,8 +129,8 @@ def request(attempt=1, **kwargs):
                     "intent_id": 7,
                     "batch_id": "batch-1",
                     "dispatch_attempt": attempt,
-                }
-            }
+                },
+            },
         ),
         **kwargs,
     )
@@ -149,11 +152,11 @@ def test_create_and_upgrade_default_all_records_to_final():
     try:
         db.executescript(
             "CREATE TABLE swe_cron_executions(id INTEGER); "
-            "INSERT INTO swe_cron_executions VALUES(1),(2)"
+            "INSERT INTO swe_cron_executions VALUES(1),(2)",
         )
         db.executescript(statement)
         assert db.execute(
-            "SELECT is_final FROM swe_cron_executions"
+            "SELECT is_final FROM swe_cron_executions",
         ).fetchall() == [(1,), (1,)]
     finally:
         db.close()
@@ -186,18 +189,33 @@ async def test_monitor_ordinary_records_use_database_default(db, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_manual", [False, True])
 async def test_new_attempt_replaces_previous_result_only_on_insert(
-    db, is_manual
+    db,
+    is_manual,
 ):
     service = module.ExecutionSyncService()
     first = await service.record_dispatch_execution(request())
     db.attempt(2)
     assert db.finals() == [(1,)]
     second = await service.record_dispatch_execution(
-        request(2, is_manual=is_manual)
+        request(2, is_manual=is_manual),
     )
     assert second != first
     assert db.finals() == [(0,), (1,)]
     assert any("FOR UPDATE" in sql for sql in db.statements)
+
+
+@pytest.mark.asyncio
+async def test_worker_cleared_legacy_attempt_ignores_late_receipt(db):
+    db.connection.execute(
+        "UPDATE swe_cron_dispatch_intents SET status='failed',error_message='worker清理'",
+    )
+    assert (
+        await module.ExecutionSyncService().record_dispatch_execution(
+            request(),
+        )
+        is None
+    )
+    assert db.finals() == []
 
 
 @pytest.mark.asyncio
@@ -269,7 +287,7 @@ async def test_other_batch_and_ordinary_records_are_untouched(db):
     meta = json.loads(other.meta)
     meta["cron_dispatch"]["batch_id"] = "other-batch"
     await service.record_execution(
-        other.model_copy(update={"meta": json.dumps(meta)})
+        other.model_copy(update={"meta": json.dumps(meta)}),
     )
     await service.record_dispatch_execution(request())
     db.attempt(2)

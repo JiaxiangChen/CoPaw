@@ -448,6 +448,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
           <WorkerOccupants
             source={source}
             refresh={refresh}
+            onCleared={reload}
             pools={[
               ...(workers.value?.policies ?? []),
               ...(workers.value?.current_capacity ?? []),

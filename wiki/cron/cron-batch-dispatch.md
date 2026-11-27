@@ -42,7 +42,7 @@ Scheduler 侧常用配置：
 | `SCHEDULER_PORT` | `9100` | 独立服务端口 |
 | `SCHEDULER_DB_*` | - | Scheduler/Monitor 共享 cron 表所需数据库配置 |
 | `SCHEDULER_SWE_API_BASE_URL` | - | 没有任务级 SWE 地址时的回调基址 |
-| `SCHEDULER_CRON_DISPATCHED_STALE_SECONDS` | `7800` | 已派发 intent 的失联回收阈值 |
+| `SCHEDULER_CRON_DISPATCHED_STALE_SECONDS` | `7200` | 已派发 intent 的失联回收阈值 |
 | `SCHEDULER_OPENAPI_DOCS` | - | 是否开放 Scheduler OpenAPI 文档 |
 
 Console 广播弹窗可以选择“正常调度”或“批调度”，批调度偏移窗口为 1-24 小时。后端接口是：
@@ -157,7 +157,7 @@ Scheduler 必须访问 Monitor 更新的同一份 `swe_cron_executions`，直接
 - Scheduler 请求 SWE 失败时，intent 按重试策略重新进入 pending。
 - 扫描发现失败结果时，如果还没达到最大尝试次数，默认从本次扫描时间起 300 秒后重试；Cron 鉴权过期错误除外。
 - 默认最多尝试 3 次；达到上限后 intent 标记 failed。
-- 已派发但没有最终结果的 intent，由 `SCHEDULER_CRON_DISPATCHED_STALE_SECONDS` 判定失联并回收或终止。Agent 执行和等待子任务共用默认 7800 秒预算，收到 Agent 回执不刷新派发锁时间。
+- 已派发但没有最终结果的 intent，由 `SCHEDULER_CRON_DISPATCHED_STALE_SECONDS` 判定失联并回收或终止。Agent 执行和等待子任务共用默认 7200 秒预算，收到 Agent 回执不刷新派发锁时间。
 - Agent 成功但子结果未确认时，超时错误为“获取子任务状态超时”；主结果未收到时保留原失联文案。达到重试上限后进入 failed。
 - execution 回执使用 `(dispatch_intent_id, dispatch_batch_id, dispatch_attempt)` 去重。
 - SWE 回传完整 dispatch 身份时采用同步请求并最多尝试 3 次，避免回执丢失后容量无法释放。

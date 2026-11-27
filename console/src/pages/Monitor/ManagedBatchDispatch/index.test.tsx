@@ -16,6 +16,8 @@ const api = vi.hoisted(() => ({
   detail: vi.fn(),
   workers: vi.fn(),
   workerOccupants: vi.fn(),
+  previewWorkerCleanup: vi.fn(),
+  cleanupWorkers: vi.fn(),
   workerTrends: vi.fn(),
   failureSummary: vi.fn(),
   failures: vi.fn(),
@@ -306,6 +308,31 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
     { page: 1, page_size: 10 },
     expect.any(AbortSignal),
   );
+});
+it("确认后只提交预览快照，并刷新占用和批次", async () => {
+  api.workerOccupants.mockResolvedValue({ total: 11, items: [] });
+  const targets = {
+    managed: ["managed-run"],
+    legacy: [{ id: "11", attempt_count: 2, batch_id: "old-batch" }],
+  };
+  api.previewWorkerCleanup.mockResolvedValue(targets);
+  api.cleanupWorkers.mockResolvedValue({ cleared: 1, skipped: 1 });
+  render(<ManagedBatchDispatchPage />);
+  await screen.findByRole("heading", { name: "当前 Worker 占用（11）" });
+  fireEvent.click(screen.getByRole("button", { name: "清理占用" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "清理 Worker 占用",
+  });
+  expect(
+    within(dialog).getByText("本来源全部模型池，共 2 条占用。"),
+  ).toBeInTheDocument();
+  expect(api.previewWorkerCleanup).toHaveBeenCalledWith("bank", undefined);
+  expect(api.cleanupWorkers).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认清理" }));
+  expect(await screen.findByText("已清理 1 条占用，跳过 1 条")).toBeVisible();
+  expect(api.cleanupWorkers).toHaveBeenCalledWith("bank", targets);
+  await waitFor(() => expect(api.workerOccupants).toHaveBeenCalledTimes(2));
+  expect(api.batches).toHaveBeenCalledTimes(2);
 });
 it("零成员不伪造百分之百完成率，空数据没有旧接口回退", async () => {
   render(<ManagedBatchDispatchPage />);

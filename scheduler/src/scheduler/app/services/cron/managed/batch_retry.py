@@ -12,6 +12,7 @@ from .batch_failures import (
     is_failure,
     member_rows,
     read_batch,
+    retry_block_reason,
 )
 from .batch_members import MEMBERS
 from .batch_follow import read_batch_follow_level
@@ -290,6 +291,9 @@ class BatchRetryService:
             return "cron_retry_preview_stale"
         if not is_failure(row):
             return "cron_retry_not_failed"
+        blocked = retry_block_reason(row)
+        if blocked:
+            return blocked
         if row["status"] == "dispatch_failed" and row.get("accepted_at"):
             return "cron_retry_acceptance_inconsistent"
         if failure_type(row) in STOP_TYPES and not confirmed:

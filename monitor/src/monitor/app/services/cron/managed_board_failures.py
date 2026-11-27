@@ -5,7 +5,13 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from . import managed_board_sql as sql
-from .managed_board import ManagedBoardUnavailable
+from .managed_board import (
+    ACCEPTED_DISPATCH_FAILURE_MESSAGE,
+    ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
+    WORKER_CLEARED,
+    WORKER_CLEARED_MESSAGE,
+    ManagedBoardUnavailable,
+)
 
 # Monitor独立部署，映射遵循Scheduler失败分类协议，不导入其运行包。
 LABELS = {
@@ -31,7 +37,9 @@ ELSE 'other' END""".replace(
     ",".join(f"'{key}'" for key in LABELS),
 )
 
-MESSAGE_SQL = """SUBSTR(CASE
+MESSAGE_SQL = f"""SUBSTR(CASE
+WHEN COALESCE(NULLIF(settled_error_code,''),error_code) COLLATE utf8mb4_bin='{WORKER_CLEARED}' THEN '{WORKER_CLEARED_MESSAGE}'
+WHEN error_code COLLATE utf8mb4_bin='{ACCEPTED_DISPATCH_RETRY_EXHAUSTED}' THEN '{ACCEPTED_DISPATCH_FAILURE_MESSAGE}'
 WHEN TRIM(history_error_message)<>'' THEN history_error_message
 WHEN JSON_TYPE(JSON_EXTRACT(safe_result,'$.error_detail'))='STRING'
  AND TRIM(JSON_UNQUOTE(JSON_EXTRACT(safe_result,'$.error_detail')))<>''

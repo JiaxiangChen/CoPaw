@@ -11,7 +11,13 @@ from .batch_members import (
     _manifest,
 )
 from .batch_retry_contract import MAX_RETRY_CANDIDATES
-from .dispatch_events import failure_type, _safe_detail
+from .dispatch_events import (
+    ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
+    WORKER_CLEARED,
+    WORKER_CLEARED_MESSAGE,
+    failure_type,
+    _safe_detail,
+)
 from .repository import IDENTITY_FIELDS
 
 LABELS = {
@@ -150,6 +156,17 @@ def is_failure(row):
     )
 
 
+def retry_block_reason(row):
+    if WORKER_CLEARED in (
+        row.get("error_code"),
+        row.get("settled_error_code"),
+    ):
+        return WORKER_CLEARED
+    if row.get("error_code") == ACCEPTED_DISPATCH_RETRY_EXHAUSTED:
+        return ACCEPTED_DISPATCH_RETRY_EXHAUSTED
+    return None
+
+
 def preview_item(row):
     return {
         **{name: row[name] for name in IDENTITY_FIELDS},
@@ -170,6 +187,7 @@ def preview_item(row):
         ),
         "error_message": row.get("display_error_message", ""),
         "error_type": row.get("error_type"),
+        "retryable": retry_block_reason(row) is None,
         "transport_only": row["status"] == "dispatch_failed"
         and not row.get("accepted_at"),
     }
@@ -210,12 +228,17 @@ async def display_error_messages(db, rows):
             meta = {}
         detail = meta.get("error_detail") if isinstance(meta, dict) else None
         code = row.get("settled_error_code") or row.get("error_code")
+        forced_message = {
+            ACCEPTED_DISPATCH_RETRY_EXHAUSTED: "派发失败，请检查技能配置",
+            WORKER_CLEARED: WORKER_CLEARED_MESSAGE,
+        }.get(retry_block_reason(row))
         if code == "cron_async_subtasks_failed":
             code = "子任务执行失败"
         row["display_error_message"] = next(
             (
                 value[:2048]
                 for value in (
+                    forced_message,
                     history.get("error_message") if history else None,
                     detail,
                     code,
