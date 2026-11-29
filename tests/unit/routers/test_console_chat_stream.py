@@ -1440,33 +1440,6 @@ def test_console_upload_uses_workspace_copy_for_context_reference(
     }
 
 
-def test_console_upload_uses_bounded_filesystem_worker(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    media_dir = tmp_path / "media"
-    client = _build_upload_client(monkeypatch, media_dir)
-    calls = []
-
-    async def _run_worker(function, *args, **kwargs):
-        calls.append(function)
-        return function(*args, **kwargs)
-
-    monkeypatch.setattr(
-        console_router,
-        "run_file_manager_mutation",
-        _run_worker,
-    )
-
-    response = client.post(
-        "/console/upload",
-        files={"file": ("report.pdf", b"content", "application/pdf")},
-    )
-
-    assert response.status_code == 200
-    assert len(calls) == 1
-
-
 def test_console_chat_stream_emits_keepalive_and_disables_proxy_buffering(
     monkeypatch,
 ) -> None:
@@ -2125,6 +2098,52 @@ def test_generated_files_uses_console_channel_media_dir(
         "chat-uploads/teams/legacy.txt": "legacy.txt",
     }
     assert all(item["source"] == "uploaded" for item in files)
+
+
+def test_generated_files_preserves_sources_when_media_overlaps_static(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    app = FastAPI()
+    app.include_router(console_router.router)
+
+    media_dir = tmp_path / "static"
+    media_dir.mkdir()
+    uploaded_file = media_dir / "uploaded.txt"
+    uploaded_file.write_text("uploaded", encoding="utf-8")
+
+    class _FakeChannelManager:
+        async def get_channel(self, _name):
+            return SimpleNamespace(media_dir=media_dir)
+
+    workspace = SimpleNamespace(
+        workspace_dir=tmp_path,
+        channel_manager=_FakeChannelManager(),
+    )
+
+    async def _fake_get_agent_for_request(_request):
+        return workspace
+
+    monkeypatch.setattr(
+        console_router,
+        "get_agent_for_request",
+        _fake_get_agent_for_request,
+    )
+
+    client = TestClient(app)
+    for source, expected in (
+        ("all", {"generated", "uploaded"}),
+        ("generated", {"generated"}),
+        ("uploaded", {"uploaded"}),
+    ):
+        response = client.get(f"/console/generated-files?source={source}")
+        assert response.status_code == 200
+        files = response.json()["files"]
+        assert len(files) == len(expected)
+        assert {item["source"] for item in files} == expected
+        assert {item["file_url"] for item in files} == {
+            str(uploaded_file.resolve()),
+        }
 
 
 def test_generated_files_hides_uploaded_uuid_prefix(

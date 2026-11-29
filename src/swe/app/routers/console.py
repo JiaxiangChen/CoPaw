@@ -2646,8 +2646,7 @@ async def post_console_upload(
         Path(workspace_dir_value).resolve() if workspace_dir_value else None
     )
     try:
-        context_path = await run_file_manager_mutation(
-            save_chat_upload,
+        context_path = await save_chat_upload(
             data,
             media_dir=media_dir,
             workspace_dir=workspace_dir,
@@ -2722,7 +2721,9 @@ async def get_console_generated_files(
             )
 
     # The canonical upload scan runs last and supplies the original display name.
-    items = list({item.file_url: item for item in items}.values())
+    items = list(
+        {(item.source, item.file_url): item for item in items}.values(),
+    )
     reverse = sort != "asc"
     items.sort(key=lambda item: item.modified_at, reverse=reverse)
     return GeneratedFilesResponse(

@@ -34,7 +34,6 @@ from typing import BinaryIO, Mapping
 from pydantic import BaseModel
 
 from ..constant import SECRET_DIR
-from .chat_uploads import CHAT_UPLOADS_DIR, LEGACY_CHAT_UPLOAD_LOCK
 from .file_governance.archive_maintenance import ARCHIVE_FILES_DIR
 
 logger = logging.getLogger(__name__)
@@ -840,10 +839,6 @@ class FileManagerService:
                 "Uploads are not available for this root",
             )
         safe_filename = self._validate_upload_filename(filename)
-        self._validate_root_and_path(
-            resolved_root,
-            "/".join(filter(None, (normalised_directory, safe_filename))),
-        )
         directory_fd = self._open_directory_fd(
             resolved_root,
             normalised_directory,
@@ -1023,7 +1018,11 @@ class FileManagerService:
                 "Directory deletion is not available for this root",
             )
         parts = tuple(filter(None, normalised_path.split("/")))
-        if self._is_managed_directory(resolved_root, normalised_path):
+        if (
+            resolved_root is FileManagerRoot.WORKING
+            and len(parts) == 1
+            and parts[0] in _WORKING_BACKING_TOP_LEVEL
+        ):
             raise FileManagerPathError("Directory is managed by file manager")
         parent_fd = self._open_directory_fd(
             resolved_root,
@@ -1260,26 +1259,7 @@ class FileManagerService:
             and normalised_path.split("/", 1)[0] in _WORKING_HIDDEN_TOP_LEVEL
         ):
             raise FileManagerPathError("Working path is hidden")
-        if self._is_chat_upload_lock(resolved_root, normalised_path):
-            raise FileManagerPathError("Chat upload lock is hidden")
         return resolved_root, normalised_path
-
-    @staticmethod
-    def _is_chat_upload_lock(root: FileManagerRoot, path: str) -> bool:
-        lock_path = f"{CHAT_UPLOADS_DIR}/{LEGACY_CHAT_UPLOAD_LOCK}"
-        return (root, path) in {
-            (FileManagerRoot.UPLOAD, lock_path),
-            (FileManagerRoot.WORKING, f"media/{lock_path}"),
-        }
-
-    @staticmethod
-    def _is_managed_directory(root: FileManagerRoot, path: str) -> bool:
-        if root is FileManagerRoot.WORKING:
-            return (
-                path in _WORKING_BACKING_TOP_LEVEL
-                or path == f"media/{CHAT_UPLOADS_DIR}"
-            )
-        return root is FileManagerRoot.UPLOAD and path == CHAT_UPLOADS_DIR
 
     @staticmethod
     def _directory_open_flags() -> int:
@@ -2304,13 +2284,6 @@ class FileManagerService:
                         and entry.name in _WORKING_HIDDEN_TOP_LEVEL
                     ):
                         continue
-                    path = (
-                        f"{parent_path}/{entry.name}"
-                        if parent_path
-                        else entry.name
-                    )
-                    if self._is_chat_upload_lock(root, path):
-                        continue
                     if (
                         query_value
                         and query_value not in entry.name.casefold()
@@ -2425,7 +2398,9 @@ class FileManagerService:
             )
         elif (
             kind is FileManagerItemKind.DIRECTORY
-            and self._is_managed_directory(root, path)
+            and root is FileManagerRoot.WORKING
+            and not parent_path
+            and name in _WORKING_BACKING_TOP_LEVEL
         ):
             capabilities = capabilities.model_copy(update={"archive": False})
         elif kind is FileManagerItemKind.SPECIAL:

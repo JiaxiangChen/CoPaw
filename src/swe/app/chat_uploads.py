@@ -3,21 +3,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
-import fcntl
 import os
 import re
 import shutil
 import tempfile
 import unicodedata
-from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
+from weakref import WeakValueDictionary
+
+import anyio
 
 CHAT_UPLOADS_DIR = "chat-uploads"
 LEGACY_CHAT_UPLOAD_LOCK = ".lock"
 _UPLOAD_ID = re.compile(r"[a-f0-9]{32}")
+_UPLOAD_LIMITERS: WeakValueDictionary[Path, anyio.CapacityLimiter] = (
+    WeakValueDictionary()
+)
 
 
 class InvalidChatUploadName(ValueError):
@@ -74,30 +80,6 @@ def _prepare_root(media_dir: Path) -> Path:
     return root
 
 
-@contextmanager
-def _upload_lock(directory: Path, name: str) -> Iterator[None]:
-    directory_fd = os.open(
-        directory,
-        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-    )
-    try:
-        flags = os.O_NOFOLLOW | os.O_RDWR
-        try:
-            lock_fd = os.open(
-                name,
-                flags | os.O_CREAT | os.O_EXCL,
-                0o600,
-                dir_fd=directory_fd,
-            )
-        except FileExistsError:
-            lock_fd = os.open(name, flags, dir_fd=directory_fd)
-    finally:
-        os.close(directory_fd)
-    with os.fdopen(lock_fd, "rb") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
 def _publish_upload(
     root: Path,
     upload_id: str,
@@ -114,7 +96,7 @@ def _publish_upload(
     return target / name
 
 
-def save_chat_upload(
+async def save_chat_upload(
     data: bytes,
     *,
     media_dir: Path,
@@ -128,34 +110,44 @@ def save_chat_upload(
         canonical_media = (workspace_dir / "media").resolve()
         canonical_media.relative_to(workspace_dir)
 
-    # File Manager hides governance from the working and upload roots.
-    lock_dir = (
-        workspace_dir / "governance" if workspace_dir else canonical_media
+    limiter = _UPLOAD_LIMITERS.get(canonical_media)
+    if limiter is None:
+        limiter = anyio.CapacityLimiter(1)
+        _UPLOAD_LIMITERS[canonical_media] = limiter
+
+    save = partial(
+        _save_chat_upload,
+        data,
+        canonical_media,
+        media_dir,
+        filename,
     )
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    with _upload_lock(lock_dir, ".chat-uploads.lock"):
-        root = _prepare_root(canonical_media)
-        mirror = (
-            _prepare_root(media_dir) if media_dir != canonical_media else None
-        )
-        # Share the legacy lock with workers still serving during a rollout.
-        with _upload_lock(root, LEGACY_CHAT_UPLOAD_LOCK):
-            return _save_locked_upload(
-                data,
-                canonical_media,
-                root,
-                mirror,
-                filename,
-            )
+    task = asyncio.create_task(anyio.to_thread.run_sync(save, limiter=limiter))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # A queued upload can be cancelled. A running save must keep its slot
+        # until the thread finishes, even when the request task is cancelled.
+        if task not in limiter.statistics().borrowers:
+            task.cancel()
+        with anyio.CancelScope(shield=True):
+            completion = asyncio.gather(task, return_exceptions=True)
+            while not completion.done():
+                try:
+                    await asyncio.shield(completion)
+                except asyncio.CancelledError:
+                    continue
+        raise
 
 
-def _save_locked_upload(
+def _save_chat_upload(
     data: bytes,
     canonical_media: Path,
-    root: Path,
-    mirror: Path | None,
+    media_dir: Path,
     filename: str,
 ) -> Path:
+    root = _prepare_root(canonical_media)
+    mirror = _prepare_root(media_dir) if media_dir != canonical_media else None
     occupied = {path.name for path in iter_chat_uploads(canonical_media)}
     name = filename
     stem, extension = os.path.splitext(filename)

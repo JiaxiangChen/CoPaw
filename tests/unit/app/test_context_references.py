@@ -596,11 +596,13 @@ def test_context_references_endpoint_groups_and_limits_discovery_results(
 
     from swe.app.chat_uploads import save_chat_upload
 
-    uploaded = save_chat_upload(
-        b"new report",
-        media_dir=tmp_path / "media",
-        workspace_dir=tmp_path,
-        filename="新 report.pdf",
+    uploaded = asyncio.run(
+        save_chat_upload(
+            b"new report",
+            media_dir=tmp_path / "media",
+            workspace_dir=tmp_path,
+            filename="新 report.pdf",
+        ),
     )
     response = client.get("/console/context-references?q=report")
     assert response.status_code == 200
