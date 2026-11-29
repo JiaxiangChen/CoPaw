@@ -2642,9 +2642,7 @@ async def post_console_upload(
             f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB)",
         )
     workspace_dir_value = getattr(workspace, "workspace_dir", None)
-    workspace_dir = (
-        Path(workspace_dir_value).resolve() if workspace_dir_value else None
-    )
+    workspace_dir = Path(workspace_dir_value) if workspace_dir_value else None
     try:
         context_path = await save_chat_upload(
             data,

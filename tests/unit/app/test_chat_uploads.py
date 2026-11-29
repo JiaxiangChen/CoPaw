@@ -21,7 +21,19 @@ async def test_upload_slots_are_independent_and_survive_cancellation(
     started_b_and_c = asyncio.Event()
     release = threading.Event()
     running = set()
+    event_loop_thread = threading.get_ident()
+    resolve = chat_uploads._resolve_upload_directories
     save = chat_uploads._save_chat_upload
+
+    def resolve_in_worker(media_dir, workspace_dir):
+        assert threading.get_ident() != event_loop_thread
+        return resolve(media_dir, workspace_dir)
+
+    monkeypatch.setattr(
+        chat_uploads,
+        "_resolve_upload_directories",
+        resolve_in_worker,
+    )
 
     def record_start(workspace, payload):
         running.add((workspace, payload))

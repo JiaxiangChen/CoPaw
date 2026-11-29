@@ -18,6 +18,8 @@ from weakref import WeakValueDictionary
 
 import anyio
 
+from .file_manager_execution import run_file_manager_read
+
 CHAT_UPLOADS_DIR = "chat-uploads"
 LEGACY_CHAT_UPLOAD_LOCK = ".lock"
 _UPLOAD_ID = re.compile(r"[a-f0-9]{32}")
@@ -103,12 +105,11 @@ async def save_chat_upload(
     workspace_dir: Path | None,
     filename: str,
 ) -> Path:
-    media_dir = media_dir.resolve()
-    canonical_media = media_dir
-    if workspace_dir is not None:
-        workspace_dir = workspace_dir.resolve()
-        canonical_media = (workspace_dir / "media").resolve()
-        canonical_media.relative_to(workspace_dir)
+    canonical_media, media_dir = await run_file_manager_read(
+        _resolve_upload_directories,
+        media_dir,
+        workspace_dir,
+    )
 
     limiter = _UPLOAD_LIMITERS.get(canonical_media)
     if limiter is None:
@@ -138,6 +139,19 @@ async def save_chat_upload(
                 except asyncio.CancelledError:
                     continue
         raise
+
+
+def _resolve_upload_directories(
+    media_dir: Path,
+    workspace_dir: Path | None,
+) -> tuple[Path, Path]:
+    media_dir = media_dir.resolve()
+    canonical_media = media_dir
+    if workspace_dir is not None:
+        workspace_dir = workspace_dir.resolve()
+        canonical_media = (workspace_dir / "media").resolve()
+        canonical_media.relative_to(workspace_dir)
+    return canonical_media, media_dir
 
 
 def _save_chat_upload(
