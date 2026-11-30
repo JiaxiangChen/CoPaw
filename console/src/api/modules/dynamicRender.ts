@@ -36,6 +36,7 @@ export interface ClawFilePlanItem {
   resultId: string;
   sortOrder: number;
   key?: string;
+  failed?: boolean;
 }
 
 export interface ClawFilePlanResponse {
