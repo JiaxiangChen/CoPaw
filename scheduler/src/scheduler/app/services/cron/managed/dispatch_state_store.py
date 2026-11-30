@@ -47,7 +47,8 @@ class DispatchStateStore:
             key,
         )
         root_state = await self.db.fetch_one(
-            "SELECT dispatch_state,batch_follow_level FROM swe_cron_job_states "
+            "SELECT dispatch_state,batch_follow_level,batch_worker_ratio "
+            "FROM swe_cron_job_states "
             f"WHERE {WHERE_JOB}",
             key,
         )
@@ -75,6 +76,11 @@ class DispatchStateStore:
             "version": control["version"] if control else 1,
             "batch_follow_level": (
                 root_state["batch_follow_level"]
+                if root_state["dispatch_state"] in BATCH_MODES
+                else None
+            ),
+            "batch_worker_ratio": (
+                root_state["batch_worker_ratio"]
                 if root_state["dispatch_state"] in BATCH_MODES
                 else None
             ),

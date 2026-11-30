@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Select, Space, Typography } from "antd";
 import { Button, Modal } from "@agentscope-ai/design";
 import { schedulerCronApi } from "@/api/modules/schedulerCron";
+import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
 import { followLevelOptions } from "@/constants/batchFollow";
 import { useIframeStore } from "@/stores/iframeStore";
 import type {
@@ -38,13 +39,14 @@ export function ManagedModeSettings({
   const [priorityDirty, setPriorityDirty] = useState(false);
   const [prioritySaving, setPrioritySaving] = useState(false);
   const [followSaving, setFollowSaving] = useState(false);
+  const [ratioSaving, setRatioSaving] = useState(false);
   const canEditFollowLevel = useIframeStore(
     (store) => store.manager || store.isSuperManager,
   );
   useEffect(() => {
-    onBusyChange?.(sending || prioritySaving || followSaving);
+    onBusyChange?.(sending || prioritySaving || followSaving || ratioSaving);
     return () => onBusyChange?.(false);
-  }, [sending, prioritySaving, followSaving, onBusyChange]);
+  }, [sending, prioritySaving, followSaving, ratioSaving, onBusyChange]);
   const request = useRef(new RequestIdentity());
   const priorityRequest = useRef(new RequestIdentity());
   const load = useCallback(async () => {
@@ -64,7 +66,7 @@ export function ManagedModeSettings({
     );
     return () => onDirtyChange?.(false);
   }, [onDirtyChange, sending, priorityDirty, target, state]);
-  const controlsBusy = sending || followSaving || panel.loading;
+  const controlsBusy = sending || followSaving || ratioSaving || panel.loading;
   const locked = !state || state.sync_status !== "completed" || controlsBusy;
   const followLocked = controlsBusy || prioritySaving;
   const changeFollowLevel = async (level: number) => {
@@ -208,6 +210,35 @@ export function ManagedModeSettings({
               )}
             </Space>
           )}
+          {typeof state.batch_worker_ratio === "number" &&
+            (canEditFollowLevel ? (
+              <BatchWorkerRatioEditor
+                key={job.id}
+                value={state.batch_worker_ratio}
+                disabled={
+                  sending || followSaving || prioritySaving || panel.loading
+                }
+                onSavingChange={setRatioSaving}
+                onSave={async (ratio) => {
+                  const saved = await schedulerCronApi.setBatchWorkerRatio(
+                    context,
+                    job.id,
+                    ratio,
+                  );
+                  if (!panel.alive.current) return;
+                  panel.replaceValue((value) =>
+                    value
+                      ? { ...value, state: { ...value.state, ...saved } }
+                      : value,
+                  );
+                  void panel.reload();
+                }}
+              />
+            ) : (
+              <Typography.Text>
+                最大占用 Worker 比例 {state.batch_worker_ratio}%
+              </Typography.Text>
+            ))}
         </Space>
       )}
       {panel.value && (

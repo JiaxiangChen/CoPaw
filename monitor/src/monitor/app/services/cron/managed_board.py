@@ -41,6 +41,10 @@ def batch_item(row):
     result["dispatch_paused"] = bool(row["dispatch_paused"])
     result["batch_paused"] = bool(row["batch_paused"])
     result["batch_follow_level"] = row.get("batch_follow_level")
+    result["batch_worker_ratio"] = row.get("batch_worker_ratio")
+    result["batch_worker_ratio_editable"] = bool(
+        row.get("batch_worker_ratio_editable"),
+    )
     # 新协议没有批次级Owner；dispatch_owner是派发令牌，不能暴露。
     result["lock_owner"] = None
     result.update(
@@ -151,6 +155,9 @@ class ManagedBoardQuery:
         self.db = db
 
     async def _ready(self):
+        await self.db.fetch_all(
+            "SELECT batch_worker_ratio FROM swe_cron_job_states LIMIT 0",
+        )
         await self.db.fetch_all(
             f"SELECT event_id,event_key,event_order,details_json FROM {sql.EVENTS} LIMIT 0",
         )

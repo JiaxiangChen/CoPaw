@@ -6,6 +6,7 @@ import {
   Dropdown,
   Empty,
   Input,
+  Modal,
   Pagination,
   Progress,
   Segmented,
@@ -26,8 +27,9 @@ import { DEFAULT_SOURCE_ID } from "../../../constants/identity";
 import { getUserId } from "../../../utils/identity";
 import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import styles from "../CronBatchDispatch/index.module.less";
-import { followLevelStars, statusTag, timeText } from "./format";
+import { batchPriority, statusTag, timeText } from "./format";
 import { followLevelOptions } from "@/constants/batchFollow";
+import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
 import { useBoardResource } from "./useBoardResource";
 import BatchDetail from "./BatchDetail";
 import SharedWorkers from "./SharedWorkers";
@@ -67,6 +69,12 @@ function buildRange(key: string): [Dayjs, Dayjs] {
   ];
 }
 function Board({ source, actor }: { source: string; actor: string }) {
+  const [ratioEditor, setRatioEditor] = useState<{
+    batchId: string;
+    ratio: number;
+  } | null>(null);
+  const [ratioSaving, setRatioSaving] = useState(false);
+  const [menuBatch, setMenuBatch] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState("today");
   const [range, setRange] = useState<[Dayjs, Dayjs]>(() => buildRange("today"));
   const [status, setStatus] = useState("");
@@ -330,22 +338,69 @@ function Board({ source, actor }: { source: string; actor: string }) {
                 <Dropdown
                   key={item.batch_id}
                   trigger={["contextMenu"]}
-                  disabled={typeof item.batch_follow_level !== "number"}
+                  autoFocus
+                  open={menuBatch === item.batch_id}
+                  onOpenChange={(open) =>
+                    setMenuBatch((current) =>
+                      open
+                        ? item.batch_id
+                        : current === item.batch_id
+                        ? null
+                        : current,
+                    )
+                  }
+                  disabled={
+                    typeof item.batch_follow_level !== "number" &&
+                    !item.batch_worker_ratio_editable
+                  }
                   menu={{
-                    items: followLevelOptions.map((option) => ({
-                      key: String(option.value),
-                      label: option.label,
-                    })),
+                    items: [
+                      ...(typeof item.batch_follow_level === "number"
+                        ? followLevelOptions.map((option) => ({
+                            key: String(option.value),
+                            label: option.label,
+                          }))
+                        : []),
+                      ...(item.batch_worker_ratio_editable &&
+                      typeof item.batch_worker_ratio === "number"
+                        ? [
+                            {
+                              key: "worker-ratio",
+                              label: "最大占用 Worker 比例…",
+                            },
+                          ]
+                        : []),
+                    ],
                     selectable: true,
                     selectedKeys: [String(item.batch_follow_level ?? 0)],
                     onClick: ({ key }: { key: string }) => {
-                      void setFollowLevel(item.batch_id, Number(key));
+                      setMenuBatch(null);
+                      if (
+                        key === "worker-ratio" &&
+                        typeof item.batch_worker_ratio === "number"
+                      ) {
+                        setRatioEditor({
+                          batchId: item.batch_id,
+                          ratio: item.batch_worker_ratio,
+                        });
+                      } else {
+                        void setFollowLevel(item.batch_id, Number(key));
+                      }
                     },
                   }}
                 >
                   <button
                     type="button"
                     onClick={() => setSelected(item.batch_id)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "ContextMenu" ||
+                        (event.shiftKey && event.key === "F10")
+                      ) {
+                        event.preventDefault();
+                        setMenuBatch(item.batch_id);
+                      }
+                    }}
                     className={`${styles.batchRow} ${
                       batch?.batch_id === item.batch_id
                         ? styles.batchRowSelected
@@ -354,7 +409,10 @@ function Board({ source, actor }: { source: string; actor: string }) {
                   >
                     <span className={styles.batchIdentity}>
                       <strong>{item.job_name || "未命名任务"}</strong>
-                      {followLevelStars(item.batch_follow_level)}
+                      {batchPriority(
+                        item.batch_follow_level,
+                        item.batch_worker_ratio,
+                      )}
                       <em title={item.batch_id}>{item.batch_id}</em>
                       <small>{item.job_id}</small>
                     </span>
@@ -439,6 +497,31 @@ function Board({ source, actor }: { source: string; actor: string }) {
           )}
         </article>
       </section>
+      {ratioEditor && (
+        <Modal
+          open
+          title="配置 Worker 比例"
+          footer={null}
+          closable={!ratioSaving}
+          maskClosable={!ratioSaving}
+          keyboard={!ratioSaving}
+          onCancel={() => setRatioEditor(null)}
+        >
+          <BatchWorkerRatioEditor
+            value={ratioEditor.ratio}
+            onSavingChange={setRatioSaving}
+            onSave={async (ratio) => {
+              await managedBatchBoard.setWorkerRatio(
+                source,
+                ratioEditor.batchId,
+                ratio,
+              );
+              reload();
+              setRatioEditor(null);
+            }}
+          />
+        </Modal>
+      )}
       <SharedWorkers
         scope={{ source, start, end, refresh }}
         value={workers.value}

@@ -19,6 +19,8 @@ export interface ManagedBatch {
   dispatch_paused?: boolean;
   batch_paused?: boolean;
   batch_follow_level?: number | null;
+  batch_worker_ratio?: number | null;
+  batch_worker_ratio_editable?: boolean;
   lock_owner?: string | null;
   active_count: number;
   waiting_count: number;
@@ -276,6 +278,15 @@ export const managedBatchBoard = {
         headers: { "X-Source-Id": source },
         body: JSON.stringify({ level }),
         signal,
+      },
+    ),
+  setWorkerRatio: (source: string, batch: string, ratio: number) =>
+    request<{ batch_id: string; batch_worker_ratio: number }>(
+      `${SCHEDULER}/${idPath(batch)}/worker-ratio`,
+      {
+        method: "PUT",
+        headers: { "X-Source-Id": source },
+        body: JSON.stringify({ ratio }),
       },
     ),
   failureSummary: (

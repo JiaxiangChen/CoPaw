@@ -37,6 +37,8 @@ from .dispatch_events import (
 )
 from .date_policy import reason as date_reason
 from .batch_follow import read_batch_follow_level
+from .batch_worker_ratio import read_ratio_state
+from .capacity import BatchWorkerQuotaReached
 from .batch_pause import batch_for_execution, lock_batch
 from .definition import canonical
 
@@ -157,17 +159,28 @@ class ExecutionDispatcher:
         caller = CallerIdentity(*key[:3], identity_value(row["actor_id"]))
         return row, caller
 
-    async def dispatch_registered(self, execution_id, *, capacity_permit=None):
+    async def dispatch_registered(
+        self,
+        execution_id,
+        *,
+        capacity_permit=None,
+        report_quota=False,
+    ):
         registered = await self._registered(execution_id)
         if registered is None:
             return None
         row, caller = registered
-        return await self._dispatch(
-            row,
-            caller,
-            retry=True,
-            capacity_permit=capacity_permit,
-        )
+        try:
+            return await self._dispatch(
+                row,
+                caller,
+                retry=True,
+                capacity_permit=capacity_permit,
+            )
+        except BatchWorkerQuotaReached:
+            if report_quota:
+                raise
+            return row
 
     async def recover_registered(self, execution_id):
         registered = await self._registered(execution_id)
@@ -305,6 +318,7 @@ class ExecutionDispatcher:
         check_job_limit=False,
     ):
         async with transaction(self.db) as tx:
+            current_batch = None
             if permit is not None and not await self.capacity.lock(tx, permit):
                 return None
             if receipt is not None:
@@ -334,15 +348,47 @@ class ExecutionDispatcher:
                 return None
             if await self._accepted_retries_exhausted(tx, current):
                 return await self._fail_accepted(tx, current)
+            if not await self._batch_link_is_current(
+                tx,
+                current,
+                receipt,
+                current_batch,
+                recovery,
+            ):
+                return None
             check_limits = permit is not None or check_job_limit
             if check_limits and not await self._can_reserve(
                 tx,
                 permit,
                 current,
                 definition,
+                current_batch,
             ):
                 return None
             return await self._record_claim(tx, current, recovery)
+
+    @staticmethod
+    async def _batch_link_is_current(
+        tx,
+        current,
+        receipt,
+        current_batch,
+        recovery,
+    ):
+        if (
+            recovery
+            or is_text_run(current)
+            or (
+                receipt is None
+                and current["kind"] not in DIRECT_DISPATCH_KINDS
+            )
+        ):
+            return True
+        # 直派执行在获得任务锁前可能已加入批次，下一轮应按模型池领取。
+        latest = await batch_for_execution(tx, current)
+        return (latest and latest["receipt_id"]) == (
+            current_batch and current_batch["receipt_id"]
+        )
 
     async def _accepted_retries_exhausted(self, tx, current):
         if (
@@ -446,17 +492,34 @@ class ExecutionDispatcher:
             or due <= self.clock()
         )
 
-    async def _can_reserve(self, tx, permit, current, definition):
-        if current["status"] == "accepted" or self._invalidated(
-            current,
-            definition,
+    async def _can_reserve(self, tx, permit, current, definition, receipt):
+        if (
+            current["status"] == "accepted"
+            or (permit is not None and current["status"] == "dispatching")
+            or self._invalidated(current, definition)
         ):
             return True
-        if (
-            permit is not None
-            and await self.capacity.available(tx, permit, current) <= 0
-        ):
-            return False
+        if permit is not None:
+            parent, ratio = None, 100
+            if receipt is not None and current["status"] in {
+                "queued",
+                "dispatch_failed",
+            }:
+                parent = tuple(receipt[name] for name in IDENTITY_FIELDS)
+                ratio = (await read_ratio_state(tx, parent))[
+                    "batch_worker_ratio"
+                ]
+            if (
+                await self.capacity.available(
+                    tx,
+                    permit,
+                    current,
+                    parent=parent,
+                    ratio=ratio,
+                )
+                <= 0
+            ):
+                return False
         # 尚未开始的同任务周期不提前占满模型池，让其他任务仍有机会运行。
         key = tuple(current[name] for name in IDENTITY_FIELDS)
         where = " AND ".join(f"{name}=%s" for name in IDENTITY_FIELDS)

@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS swe_cron_job_states (
   ordinary_external_job_id VARCHAR(128) DEFAULT NULL COMMENT '普通入口平台绑定标识',
   batch_external_job_id VARCHAR(128) DEFAULT NULL COMMENT '源任务组批入口平台绑定标识',
   dispatch_state VARCHAR(32) DEFAULT NULL COMMENT '对象实际生效方式：ordinary、batch_enabled或batch_paused',
+  batch_worker_ratio TINYINT UNSIGNED NOT NULL DEFAULT 100 COMMENT '父任务最大 Worker 占用比例',
+  batch_worker_ratio_updated_at DATETIME(6) DEFAULT NULL COMMENT '比例实际变更时间，UTC',
+  batch_worker_ratio_updated_by VARCHAR(128) DEFAULT NULL COMMENT '比例实际变更操作人',
   pause_reason VARCHAR(64) DEFAULT NULL COMMENT '单任务暂停原因',
   date_window_paused TINYINT(1) NOT NULL DEFAULT 0 COMMENT '日期区间暂停标记，不覆盖人工或其他暂停原因',
   date_window_sync_required TINYINT(1) NOT NULL DEFAULT 0 COMMENT '日期配置变更或平台同步失败后仍需同步的标记',
@@ -87,7 +90,8 @@ CREATE TABLE IF NOT EXISTS swe_cron_job_states (
   updated_at DATETIME(6) NOT NULL COMMENT '状态记录更新时间，UTC',
   PRIMARY KEY (tenant_id, source_id, agent_id, job_id),
   KEY idx_managed_state_ordinary_binding (ordinary_external_job_id),
-  KEY idx_managed_state_batch_binding (batch_external_job_id)
+  KEY idx_managed_state_batch_binding (batch_external_job_id),
+  KEY idx_managed_state_worker_ratio (source_id, batch_worker_ratio)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
 COMMENT='定时任务管理及运行状态表，管理与执行分字段写入';
 

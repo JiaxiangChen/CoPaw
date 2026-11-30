@@ -58,6 +58,11 @@ JSON_UNQUOTE(JSON_EXTRACT(p.spec_json,'$.name')) AS job_name,
 CASE WHEN ps.dispatch_state='batch_paused' THEN 1 ELSE 0 END AS dispatch_paused,
 CASE WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL
     THEN ps.batch_follow_level END AS batch_follow_level,
+CASE WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL
+    THEN ps.batch_worker_ratio END AS batch_worker_ratio,
+CASE WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL
+    AND ps.dispatch_state IN ('batch_enabled','batch_paused')
+    THEN 1 ELSE 0 END AS batch_worker_ratio_editable,
 CASE WHEN p.management_owner='scheduler' THEN 0 ELSE 1 END AS invalid_parent
 FROM {RECEIPTS} c
 LEFT JOIN swe_cron_jobs_v2 p ON {identity_join('c', 'p')}
@@ -81,6 +86,8 @@ MAX(c.dispatch_paused) AS dispatch_paused,
 MAX(c.batch_paused) AS batch_paused,
 MAX(CASE WHEN {DONE} THEN COALESCE(r.settled_at,r.finished_at) END) AS finished_at,
 MAX(c.batch_follow_level) AS batch_follow_level,
+MAX(c.batch_worker_ratio) AS batch_worker_ratio,
+MAX(c.batch_worker_ratio_editable) AS batch_worker_ratio_editable,
 COUNT(m.member_id) AS member_count,
 SUM(CASE WHEN {DONE} THEN 1 ELSE 0 END) AS done_count,
 SUM(CASE WHEN {FAILED} THEN 1 ELSE 0 END) AS failed_count,

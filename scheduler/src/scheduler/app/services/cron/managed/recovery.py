@@ -6,6 +6,7 @@ import json
 import logging
 
 from .dispatcher import ExecutionDispatcher
+from .capacity import BatchWorkerQuotaReached
 from .dispatch_state import DispatchStateService
 from .distribution import TASKS
 from .distribution_worker import BroadcastProcessor
@@ -24,6 +25,7 @@ from .pause_group import PauseGroupService
 from .recheck_worker import RecheckWorker, TABLE as RECHECK_TABLE
 
 logger = logging.getLogger(__name__)
+MANAGED_RECOVERY_LIMIT_MAX = 200
 
 
 class ManagedRecoveryWorker:
@@ -39,7 +41,10 @@ class ManagedRecoveryWorker:
         rechecks_enabled=False,
         retry_overrides=None,
     ):
-        if type(limit) is not int or not 1 <= limit <= 200:
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= MANAGED_RECOVERY_LIMIT_MAX
+        ):
             raise ValueError("invalid_managed_recovery_limit")
         self.db = db
         self.limit = limit
@@ -204,18 +209,66 @@ class ManagedRecoveryWorker:
         return checked
 
     async def _dispatch_scope(self, scope):
-        permit = None
-        if self.dispatcher.capacity is not None:
-            permit = await self.dispatcher.capacity.prepare(scope)
-            if permit is None:
-                return 0
-        rows = await self._execution_rows(running=False, scope=scope)
-        for row in rows:
-            await self.dispatcher.dispatch_registered(
-                row["execution_id"],
-                capacity_permit=permit,
+        capacity = self.dispatcher.capacity
+        if capacity is None:
+            rows = await self._execution_rows(running=False, scope=scope)
+            for row in rows:
+                await self.dispatcher.dispatch_registered(row["execution_id"])
+            return len(rows)
+        permit = await capacity.prepare(scope)
+        if permit is None:
+            return 0
+        quota_slots = await capacity.quota_slots(self.db, permit)
+        full_parents = {
+            parent for parent, slots in quota_slots.items() if slots <= 0
+        }
+        with_parent = bool(quota_slots)
+        attempted = set()
+        checked = 0
+        while checked < self.limit:
+            # 配额路径扩大读取页，在内存跳过满额积压，领取次数仍受配置限制。
+            page_size = (
+                MANAGED_RECOVERY_LIMIT_MAX if with_parent else self.limit
             )
-        return len(rows)
+            rows = await self.work.rows(
+                running=False,
+                scope=scope,
+                full_parents=full_parents,
+                attempted=attempted,
+                limit=page_size,
+                with_parent=with_parent,
+            )
+            for row in rows:
+                if (
+                    full_parents
+                    and row.get("needs_worker")
+                    and tuple(
+                        row[f"parent_{name}"] for name in IDENTITY_FIELDS
+                    )
+                    in full_parents
+                ):
+                    continue
+                execution_id = row["execution_id"]
+                attempted.add(execution_id)
+                try:
+                    await self.dispatcher.dispatch_registered(
+                        execution_id,
+                        capacity_permit=permit,
+                        report_quota=True,
+                    )
+                except BatchWorkerQuotaReached as exc:
+                    full_parents.add(exc.parent)
+                    if not with_parent:
+                        with_parent = True
+                        break
+                else:
+                    checked += 1
+                    if checked == self.limit:
+                        return checked
+            else:
+                if len(rows) < page_size:
+                    break
+        return checked
 
     async def _recover(self):
         rows = await self._execution_rows(running=True)

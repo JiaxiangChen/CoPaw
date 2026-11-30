@@ -182,6 +182,7 @@ export interface ManagedDispatchState {
   job_id: string;
   state: ManagedDispatchMode;
   batch_follow_level?: number | null;
+  batch_worker_ratio?: number | null;
   version: number;
   effective_state: ManagedDispatchMode | "mixed";
   operation_id?: string | null;

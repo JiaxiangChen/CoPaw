@@ -306,6 +306,17 @@ export const schedulerCronApi = {
     ),
   dispatchState: (context: ManagedCronContext, id: string) =>
     call<ManagedDispatchState>(context, `${jobPath(id)}/dispatch-state`),
+  setBatchWorkerRatio: (
+    context: ManagedCronContext,
+    id: string,
+    ratio: number,
+  ) =>
+    write<{ batch_worker_ratio: number }>(
+      context,
+      `${jobPath(id)}/batch-dispatch/worker-ratio`,
+      "PUT",
+      { ratio },
+    ),
   setBatchFollowLevel: (
     context: ManagedCronContext,
     id: string,
