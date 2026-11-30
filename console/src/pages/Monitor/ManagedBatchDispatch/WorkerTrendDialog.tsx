@@ -49,13 +49,11 @@ function workerTrendOption(
   const sampled = (
     read: (row: CronDispatchCapacityItem) => number | null,
   ): Point[] => samples.map(({ row, time }) => [time, read(row)]);
-  const trend = (
-    key: Exclude<keyof ManagedWorkerTrendPoint, "at">,
-  ): Point[] => {
+  const trend = (read: (point: ManagedWorkerTrendPoint) => number): Point[] => {
     if (!points.length) return [];
     const values: Point[] = points.map((point) => [
       Date.parse(point.at),
-      point[key],
+      read(point),
     ]);
     return [[from, 0], ...values];
   };
@@ -101,22 +99,34 @@ function workerTrendOption(
       lines: [
         {
           name: "累计执行数",
-          data: trend("total"),
+          data: trend(({ success, failed }) => success + failed),
           color: "#68758B",
           dash: true,
         },
-        { name: "累计成功", data: trend("success"), color: "#238757" },
-        { name: "累计失败", data: trend("failed"), color: "#C63C56" },
+        {
+          name: "累计成功",
+          data: trend((point) => point.success),
+          color: "#238757",
+        },
+        {
+          name: "累计失败",
+          data: trend((point) => point.failed),
+          color: "#C63C56",
+        },
       ],
     },
     {
       title: "累计派发请求",
       unit: "次",
       lines: [
-        { name: "发起请求总数", data: trend("requests"), color: "#3769FC" },
+        {
+          name: "发起请求总数",
+          data: trend((point) => point.requests),
+          color: "#3769FC",
+        },
         {
           name: "其中重试",
-          data: trend("retries"),
+          data: trend((point) => point.retries),
           color: "#8059AE",
           dash: true,
         },

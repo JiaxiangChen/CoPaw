@@ -74,7 +74,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("点模型后只查询到当前时刻，曲线和联动时间轴同步截断", async () => {
+it("累计执行数等于成功与失败之和，曲线和联动时间轴截断到当前时刻", async () => {
   api.workers.mockResolvedValue({
     source_id: "bank",
     policies: [],
@@ -95,9 +95,9 @@ it("点模型后只查询到当前时刻，曲线和联动时间轴同步截断"
       points: [
         {
           at: end_time,
-          total: 2,
+          total: 5,
           success: 1,
-          failed: 0,
+          failed: 1,
           requests: 3,
           retries: 1,
         },
@@ -105,7 +105,7 @@ it("点模型后只查询到当前时刻，曲线和联动时间轴同步截断"
           at: new Date(Date.parse(end_time) + 3_600_000).toISOString(),
           total: 10,
           success: 1,
-          failed: 0,
+          failed: 1,
           requests: 11,
           retries: 1,
         },
@@ -151,6 +151,8 @@ it("点模型后只查询到当前时刻，曲线和联动时间轴同步截断"
   expect(left).not.toContain("发起请求总数");
   const right = option.tooltip.formatter([{ axisIndex: 3, axisValue: cutoff }]);
   expect(right).toContain("累计执行数 2");
+  expect(right).toContain("累计成功 1");
+  expect(right).toContain("累计失败 1");
   expect(right).toContain("发起请求总数 3");
   expect(right).not.toContain("有效 Worker");
   expect(right).not.toContain("待运行任务");
