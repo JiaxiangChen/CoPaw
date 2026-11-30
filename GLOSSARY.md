@@ -161,6 +161,18 @@ _Avoid_: directory creation, partial initialization, workspace startup
 The repair of an incomplete or unusable Tenant Bootstrap into its minimum runnable state. Its temporary rollback backup is removed immediately after successful recovery and retained when recovery fails; it is distinct from a first Tenant Bootstrap because it begins with an existing tenant scope.
 _Avoid_: silent reset, tenant recreation, best-effort startup
 
+**Tenant Workspace Reset**:
+The deliberate replacement of one tenant scope's entire working directory through a fresh **Tenant Bootstrap**. After a successful reset, every Agent in that scope starts with an empty Chat list, and the tenant retains credentials held in its separate credential store.
+_Avoid_: Tenant Bootstrap Recovery, Agent restart, single-Agent reset
+
+**Tenant Workspace Reset Eligibility**:
+A tenant scope is eligible for a **Tenant Workspace Reset** only while it has no running work. The scope stops accepting new work when reset begins and resumes service after a successful reset.
+_Avoid_: forced interruption, resetting an active tenant
+
+**Tenant Workspace Reset Failure**:
+The unavailable state of a tenant scope whose **Tenant Workspace Reset** has begun and failed. Operations repairs the cause and explicitly retries the reset to return the scope to service.
+_Avoid_: automatic rollback, request-triggered recovery
+
 **Tenant Bootstrap Lock**:
 The cross-instance exclusive ownership of one Tenant Bootstrap, keyed by that tenant scope's effective storage identity. It prevents two application instances from initializing or recovering the same tenant scope concurrently and rejects bootstrap when this lock cannot be used.
 _Avoid_: process-local bootstrap lock, logical-tenant lock, global initialization lock

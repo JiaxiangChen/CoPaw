@@ -151,6 +151,7 @@ async def create_channel_service(ws: "Workspace", service):
         on_last_dispatch=on_last_dispatch,
         workspace_dir=ws.workspace_dir,
     )
+    cm.reset_runtime = getattr(ws, "reset_runtime", None)
     ws._service_manager.services["channel_manager"] = cm
 
     # 招乎渠道配置创建时将绑定信息落库

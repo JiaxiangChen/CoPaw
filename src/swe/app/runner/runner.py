@@ -4086,13 +4086,20 @@ class AgentRunner(Runner):
         trace_id: str | None,
     ) -> None:
         """在首个模型事件后异步补写会话标题。"""
-        task = asyncio.create_task(
-            self._generate_session_title_before_stream(
+
+        def generate():
+            return self._generate_session_title_before_stream(
                 request=request,
                 chat=chat,
                 msgs=msgs,
                 trace_id=trace_id,
-            ),
+            )
+
+        runtime = getattr(self._task_tracker, "reset_runtime", None)
+        task = (
+            runtime.create_task(generate)
+            if runtime is not None
+            else asyncio.create_task(generate())
         )
         self._query_background_tasks.add(task)
         setattr(request, "_session_title_task", task)

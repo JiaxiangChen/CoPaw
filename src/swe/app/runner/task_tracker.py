@@ -43,6 +43,7 @@ class TaskTracker:
     """Per-workspace stream transport keyed by :class:`TurnIdentity`."""
 
     def __init__(self) -> None:
+        self.reset_runtime = None
         self._lock = asyncio.Lock()
         self._lifecycle_locks: weakref.WeakValueDictionary[
             str,
@@ -293,7 +294,11 @@ class TaskTracker:
                     asyncio.create_task(finish_transport()),
                 )
 
-        task = asyncio.create_task(_producer())
+        task = (
+            self.reset_runtime.create_task(_producer)
+            if self.reset_runtime is not None
+            else asyncio.create_task(_producer())
+        )
         self._runs[identity.chat_id] = _RunState(
             task=task,
             identity=identity,

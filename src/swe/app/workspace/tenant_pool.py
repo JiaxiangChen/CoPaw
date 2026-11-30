@@ -10,15 +10,19 @@ creation and startup is handled by MultiAgentManager.get_agent() on demand.
 
 import asyncio
 import logging
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 import time
 from typing import Literal, Optional
 
 from ...config.context import (
+    encode_scope_id,
     resolve_runtime_identity,
     resolve_storage_tenant_id,
 )
+from ...constant import SECRET_DIR
+from ..conversation_storage.runtime import clear_tenant_chat_metadata
 from ...runtime_workers import run_runtime_state_work
 from .bootstrap_lock import (
     AsyncFlock,
@@ -30,6 +34,7 @@ from .bootstrap_state import (
     TenantBootstrapUnavailable,
 )
 from .source_template_provisioner import inspect_source_template_readiness
+from .reset_admission import TenantResetAdmission
 from .tenant_initializer import TenantInitializer
 from .tenant_skill_sync import sync_skills_to_db
 from .workspace import Workspace
@@ -105,6 +110,7 @@ class TenantWorkspacePool:
 
         self._base_working_dir = Path(base_working_dir).expanduser().resolve()
         self._base_working_dir.mkdir(parents=True, exist_ok=True)
+        self.reset_admission = TenantResetAdmission(self._base_working_dir)
         self._source_system_config_service = source_system_config_service
         self._workflow_config_store = workflow_config_store
         self._continuous_governance_service = continuous_governance_service
@@ -580,6 +586,88 @@ class TenantWorkspacePool:
             )
 
     async def ensure_bootstrap(
+        self,
+        tenant_id: str,
+        source_id: str | None = None,
+        scope_id: str | None = None,
+        tenant_name: str | None = None,
+        bbk_id: str | None = None,
+        enable_bootstrap_chat: bool = True,
+    ) -> BootstrapOutcome:
+        storage_id = self._resolve_bootstrap_tenant_id(
+            tenant_id,
+            source_id,
+            scope_id,
+        )
+        with self.reset_admission.scope(storage_id).work():
+            return await self._ensure_bootstrap(
+                tenant_id,
+                source_id,
+                scope_id,
+                tenant_name,
+                bbk_id,
+                enable_bootstrap_chat,
+            )
+
+    async def reset_workspace(
+        self,
+        tenant_id: str,
+        source_id: str,
+        manager,
+    ) -> None:
+        """Rebuild a single ordinary tenant while exclusive admission is held."""
+        scope_id = encode_scope_id(tenant_id, source_id)
+        if (
+            tenant_id == "default"
+            or tenant_id.startswith("default_")
+            or self._resolve_bootstrap_tenant_id(tenant_id, source_id, None)
+            != scope_id
+            or len(scope_id.encode()) > 255
+            or len(f"default_{source_id}".encode()) > 255
+        ):
+            raise ValueError(
+                "An ordinary logical tenant and source are required",
+            )
+        scope = self.reset_admission.scope(scope_id)
+        root = self._get_tenant_workspace_dir(scope_id)
+        with scope.reset():
+            if root.is_symlink() or SECRET_DIR.resolve().is_relative_to(root):
+                raise ValueError(
+                    "Tenant workspace overlaps an unsupported storage path",
+                )
+            await asyncio.to_thread(
+                self._require_ready_source_template,
+                source_id,
+            )
+            scope.mark_reset_started()
+            await manager.stop_tenant_workspaces(scope_id)
+            await self.invalidate_bootstrap(scope_id, reason="workspace_reset")
+            await clear_tenant_chat_metadata(tenant_id, source_id)
+            if root.exists():
+                deletion = asyncio.create_task(
+                    asyncio.to_thread(shutil.rmtree, root),
+                )
+                try:
+                    await asyncio.shield(deletion)
+                except asyncio.CancelledError:
+                    while not deletion.done():
+                        try:
+                            await asyncio.shield(deletion)
+                        except asyncio.CancelledError:
+                            continue
+                    await deletion
+                    raise
+            await self._perform_bootstrap(
+                scope_id,
+                tenant_id,
+                source_id,
+                scope_id,
+                None,
+                None,
+            )
+            scope.mark_reset_complete()
+
+    async def _ensure_bootstrap(
         self,
         tenant_id: str,
         source_id: str | None = None,

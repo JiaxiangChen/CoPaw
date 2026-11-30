@@ -2,8 +2,11 @@
 """Tests for explicit, idempotent source-template provisioning."""
 
 import json
+import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,6 +18,13 @@ from swe.app.workspace.source_template_provisioner import (
     inspect_source_template_readiness,
 )
 from swe.app.workspace.tenant_initializer import TenantInitializer
+from swe.app.workspace.tenant_pool import TenantWorkspacePool
+from swe.app.workspace.reset_admission import (
+    TenantWorkspaceBusy,
+    WorkspaceRuntimeAdmission,
+)
+from swe.app.workspace.bootstrap_state import TenantBootstrapUnavailable
+from swe.config.context import encode_scope_id
 from swe.config.config import (
     AgentProfileConfig,
     AgentProfileRef,
@@ -119,6 +129,96 @@ async def test_provisioner_creates_ready_source_template(
         / "default"
         / "agent.json"
     ).is_file()
+
+
+@pytest.mark.asyncio
+async def test_workspace_reset_rebuilds_only_target_and_preserves_credentials(
+    ready_default,
+    tmp_path,
+    monkeypatch,
+):
+    from swe import constant
+    from swe.app.workspace import tenant_pool
+
+    secrets = tmp_path / "secrets"
+    monkeypatch.setattr(constant, "SECRET_DIR", secrets)
+    monkeypatch.setattr(tenant_pool, "SECRET_DIR", secrets)
+    monkeypatch.setattr(tenant_pool, "sync_skills_to_db", AsyncMock())
+    monkeypatch.setenv("SWE_CONVERSATION_STORAGE_AUTHORITY", "legacy")
+    await SourceTemplateProvisioner(ready_default.parent).ensure("source")
+    scope_id = encode_scope_id("tenant", "source")
+    target = _create_ready_template(tmp_path, scope_id)
+    old_chat = target / "workspaces" / "default" / "sessions" / "old.json"
+    old_chat.write_text("{}")
+    other = _create_ready_template(
+        tmp_path,
+        encode_scope_id("tenant", "other"),
+    )
+    providers = secrets / scope_id / "providers"
+    providers.mkdir(parents=True)
+    credential = providers / "custom.json"
+    credential.write_text("original")
+
+    pool = TenantWorkspacePool(tmp_path)
+    peer = TenantWorkspacePool(tmp_path)
+    manager = SimpleNamespace(stop_tenant_workspaces=AsyncMock())
+    release = asyncio.Event()
+    live = WorkspaceRuntimeAdmission(peer.reset_admission.scope(scope_id), "")
+    background = live.create_task(release.wait)
+    try:
+        with pytest.raises(TenantWorkspaceBusy):
+            await pool.reset_workspace("tenant", "source", manager)
+        assert old_chat.is_file()
+        manager.stop_tenant_workspaces.assert_not_awaited()
+    finally:
+        release.set()
+        await background
+
+    await pool.reset_workspace("tenant", "source", manager)
+    manager.stop_tenant_workspaces.assert_awaited_once_with(scope_id)
+    assert not old_chat.exists()
+    assert (
+        json.loads(old_chat.parents[1].joinpath("chats.json").read_text())[
+            "chats"
+        ]
+        == []
+    )
+    assert other.is_dir()
+    assert credential.read_text() == "original"
+    with pytest.raises(TenantBootstrapUnavailable, match="replaced"):
+        with live.work():
+            pytest.fail("stale runtime admitted")
+
+
+@pytest.mark.asyncio
+async def test_workspace_reset_failure_blocks_peer_bootstrap_until_retry(
+    ready_default,
+    tmp_path,
+    monkeypatch,
+):
+    await SourceTemplateProvisioner(ready_default.parent).ensure("source")
+    monkeypatch.setenv("SWE_CONVERSATION_STORAGE_AUTHORITY", "legacy")
+    pool = TenantWorkspacePool(tmp_path)
+    peer = TenantWorkspacePool(tmp_path)
+    manager = SimpleNamespace(stop_tenant_workspaces=AsyncMock())
+    perform = AsyncMock(side_effect=TenantBootstrapUnavailable("test failure"))
+    monkeypatch.setattr(pool, "_perform_bootstrap", perform)
+    target = _create_ready_template(
+        tmp_path,
+        encode_scope_id("tenant", "source"),
+    )
+
+    with pytest.raises(TenantBootstrapUnavailable, match="test failure"):
+        await pool.reset_workspace("tenant", "source", manager)
+    assert not target.exists()
+    with pytest.raises(TenantBootstrapUnavailable, match="operations retry"):
+        await peer.ensure_bootstrap("tenant", "source")
+    perform.side_effect = None
+    await pool.reset_workspace("tenant", "source", manager)
+    with peer.reset_admission.scope(
+        encode_scope_id("tenant", "source"),
+    ).work() as generation:
+        assert generation
 
 
 @pytest.mark.asyncio

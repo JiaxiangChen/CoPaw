@@ -262,6 +262,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 重点看 `initialize_minimal()`、`ensure_seeded_bootstrap()`、`ensure_default_workspace_scaffold()`
 - 租户池自愈入口：[src/swe/app/workspace/tenant_pool.py](/Users/shixiangyi/code/Swe/src/swe/app/workspace/tenant_pool.py)
 - 重点看 cached tenant 再次 `ensure_bootstrap()` 时是否会补齐缺失的 `config.json`、`agent.json` 和模板文件
+- 运维重置入口为 `POST /api/internal/tenants/workspace/reset`。检查目标租户的重置和任务准入状态时，查看共享工作根目录下的 `.workspace-reset/`，以及租户池的 `reset_workspace()`。[接口文档](../../docs/api/tenant-workspace-reset.md)
 
 ## 当前 Source 系统配置页 / task progress 开关
 

@@ -403,7 +403,9 @@ async def _initialize_runtime_managers(
     app.state.tenant_workspace_pool = tenant_workspace_pool
 
     logger.info("Initializing MultiAgentManager (container only)...")
-    multi_agent_manager = MultiAgentManager()
+    multi_agent_manager = MultiAgentManager(
+        reset_admission=tenant_workspace_pool.reset_admission,
+    )
     app.state.multi_agent_manager = multi_agent_manager
 
     if isinstance(runner, DynamicMultiAgentRunner):
