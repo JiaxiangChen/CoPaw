@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """外部平台补跑的受理/查询契约和脱敏错误日志。"""
 
+import json
 import logging
 
 import pytest
@@ -17,8 +18,16 @@ PATH = "/api/scheduler/cron/failure-reruns"
 
 
 @pytest.mark.asyncio
-async def test_body_only_202_queries_and_source_isolation(scenario):
-    await scenario.run()
+@pytest.mark.parametrize(
+    "retry_b3",
+    [None, "9267fd70bacf497704fec30eaa353979"],
+)
+async def test_body_only_202_queries_and_source_isolation(scenario, retry_b3):
+    old = await scenario.run()
+    await scenario.db.execute(
+        "UPDATE swe_cron_execution_runs SET dispatch_meta_json=JSON_SET(dispatch_meta_json,'$.b3_trace_id',%s) WHERE execution_id=%s",
+        ("8267fd70bacf497704fec30eaa353979", old["execution_id"]),
+    )
     service = DailyFailureRetry(scenario.db, clock=scenario.clock)
     app = FastAPI()
     app.include_router(api.router, prefix="/api")
@@ -27,7 +36,11 @@ async def test_body_only_202_queries_and_source_isolation(scenario):
         transport=ASGITransport(app=app),
         base_url="http://test",
     ) as client:
-        response = await client.post(PATH, json={"source_id": "bank"})
+        response = await client.post(
+            PATH,
+            json={"source_id": "bank"},
+            headers={"X-B3-Traceid": retry_b3} if retry_b3 else {},
+        )
         assert response.status_code == 202
         call_id = response.json()["call"]["call_id"]
         assert (
@@ -36,7 +49,8 @@ async def test_body_only_202_queries_and_source_isolation(scenario):
             ).fetchone()[0]
             == 1
         )
-        await service.process(call_id)
+        worker = DailyFailureRetry(scenario.db, clock=scenario.clock)
+        await worker.process(call_id)
         result = await client.get(
             f"{PATH}/{call_id}",
             params={"source_id": "bank"},
@@ -44,6 +58,15 @@ async def test_body_only_202_queries_and_source_isolation(scenario):
         assert result.status_code == 200
         assert result.json()["call"]["status"] == "completed"
         assert result.json()["items"][0]["execution"]["status"] == "queued"
+        execution = result.json()["items"][0]["execution"]
+        row = await scenario.db.fetch_one(
+            "SELECT dispatch_meta_json FROM swe_cron_execution_runs WHERE execution_id=%s",
+            (execution["execution_id"],),
+        )
+        assert (
+            json.loads(row["dispatch_meta_json"]).get("b3_trace_id")
+            == retry_b3
+        )
         assert (
             await client.get(f"{PATH}/{call_id}", params={"source_id": "BANK"})
         ).status_code == 404
@@ -135,8 +158,10 @@ async def test_filtered_call_persists_scope_and_targets_batch_parent(
             ),
             ("all", [], 0),
         ):
+            retry_b3 = f"retry-context-{scope}"
             response = await client.post(
                 PATH,
+                headers={"X-B3-Traceid": retry_b3},
                 json={
                     "source_id": "bank",
                     "task_scope": scope,
@@ -163,6 +188,15 @@ async def test_filtered_call_persists_scope_and_targets_batch_parent(
             assert result["call"]["status"] == "completed"
             assert result["call"]["scanned_count"] == count
             assert result["call"]["queued_count"] == count
+            for item in result["items"]:
+                execution = await scenario.db.fetch_one(
+                    "SELECT dispatch_meta_json FROM swe_cron_execution_runs WHERE execution_id=%s",
+                    (item["execution"]["execution_id"],),
+                )
+                assert (
+                    json.loads(execution["dispatch_meta_json"])["b3_trace_id"]
+                    == retry_b3
+                )
             if scope == "batch":
                 assert {item["tenant_id"] for item in result["items"]} == {
                     "bob",

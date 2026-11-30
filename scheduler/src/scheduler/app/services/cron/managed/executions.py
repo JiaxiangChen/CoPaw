@@ -22,6 +22,21 @@ from ..workflow_binding import resolve_workflow_batch_jobs
 RUN_TABLE = "swe_cron_execution_runs"
 JOB_WHERE = " AND ".join(f"`{key}`=%s" for key in IDENTITY_FIELDS)
 TERMINAL_STATUSES = frozenset({"success", "error", "skipped", "cancelled"})
+B3_TRACE_ID_HEADER = "X-B3-Traceid"
+
+
+def valid_b3_trace_id(value):
+    if isinstance(value, str):
+        value = value.strip()
+        if 0 < len(value) <= 64 and all("!" <= char <= "~" for char in value):
+            return value
+    return None
+
+
+def incoming_b3_trace_id(headers):
+    return valid_b3_trace_id(
+        headers.get(B3_TRACE_ID_HEADER),
+    ) or valid_b3_trace_id(headers.get(f"X-Header-{B3_TRACE_ID_HEADER}"))
 
 
 class ExecutionConflict(ValueError):
@@ -118,6 +133,8 @@ async def _snapshot(
 ):
     spec = copy.deepcopy(json.loads(current["spec_json"]))
     meta = public_value(copy.deepcopy(command.dispatch_meta or {}))
+    if b3_trace_id := valid_b3_trace_id(meta.pop("b3_trace_id", None)):
+        meta["b3_trace_id"] = b3_trace_id
     # 纯文本保留默认分组标识用于执行记录；Agent 使用解析后的真实模型。
     slot = {"provider_id": "default", "model": "default"}
     if spec["task_type"] == "agent":

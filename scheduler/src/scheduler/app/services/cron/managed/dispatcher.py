@@ -8,7 +8,17 @@ import json
 
 import httpx
 
-from .executions import ExecutionStore, RUN_TABLE, TERMINAL_STATUSES
+from .....config.constant import (
+    cron_accepted_max_retries,
+    managed_swe_read_timeout_seconds,
+)
+from .executions import (
+    B3_TRACE_ID_HEADER,
+    ExecutionStore,
+    RUN_TABLE,
+    TERMINAL_STATUSES,
+    valid_b3_trace_id,
+)
 from .contracts import ManagedCronNotFound
 from .identity import CallerIdentity, encode_scope, identity_value
 from .operations import utc_now
@@ -20,7 +30,11 @@ from .run_accounting import (
     occupied_run_sql,
 )
 from ..swe_routing import checked_base, swe_base_for_source
-from .dispatch_events import append_run_event
+from .dispatch_events import (
+    ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
+    EVENTS,
+    append_run_event,
+)
 from .date_policy import reason as date_reason
 from .batch_follow import read_batch_follow_level
 from .batch_pause import batch_for_execution, lock_batch
@@ -34,6 +48,10 @@ class ManagedSweExecutionClient:
     def __init__(self, base_url, *, http=None, headers=None):
         self.base_url = checked_base(base_url).removesuffix("/api")
         self.http = http
+        self.timeout = httpx.Timeout(
+            10,
+            read=managed_swe_read_timeout_seconds(),
+        )
         self.headers = {
             name: value
             for name, value in (headers or {}).items()
@@ -68,6 +86,15 @@ class ManagedSweExecutionClient:
         }
         if caller.is_manager:
             headers["X-User-Role"] = "manager"
+        if action == "execute":
+            meta = json.loads(row.get("dispatch_meta_json") or "{}")
+            headers = {
+                key: value
+                for key, value in headers.items()
+                if key.lower() != B3_TRACE_ID_HEADER.lower()
+            }
+            if b3_trace_id := valid_b3_trace_id(meta.get("b3_trace_id")):
+                headers[B3_TRACE_ID_HEADER] = b3_trace_id
         identity = (
             "recheck_id" if action.startswith("rechecks/") else "execution_id"
         )
@@ -80,7 +107,7 @@ class ManagedSweExecutionClient:
             response = await self.http.post(url, headers=headers, json=body)
         else:
             async with httpx.AsyncClient(
-                timeout=10,
+                timeout=self.timeout,
                 follow_redirects=False,
             ) as client:
                 response = await client.post(url, headers=headers, json=body)
@@ -100,6 +127,7 @@ class ExecutionDispatcher:
         self.client = client
         self.clock = clock or utc_now
         self.capacity = capacity
+        self.accepted_max_retries = cron_accepted_max_retries()
 
     async def dispatch(self, caller, job_id, execution_id, *, retry=False):
         row = await ExecutionStore(self.db).get(caller, job_id, execution_id)
@@ -174,6 +202,14 @@ class ExecutionDispatcher:
                 row["status"],
             )
             return row
+        if claimed["status"] == "error":
+            logger.warning(
+                "已受理执行重派次数耗尽 execution_id=%s job_id=%s attempt=%s",
+                execution_id,
+                job_id,
+                claimed["dispatch_attempt"],
+            )
+            return claimed
         logger.info(
             "开始向 SWE 派发执行 execution_id=%s job_id=%s attempt=%s",
             execution_id,
@@ -296,6 +332,8 @@ class ExecutionDispatcher:
                 return None
             if not recovery and not self._due(current, definition):
                 return None
+            if await self._accepted_retries_exhausted(tx, current):
+                return await self._fail_accepted(tx, current)
             check_limits = permit is not None or check_job_limit
             if check_limits and not await self._can_reserve(
                 tx,
@@ -305,6 +343,43 @@ class ExecutionDispatcher:
             ):
                 return None
             return await self._record_claim(tx, current, recovery)
+
+    async def _accepted_retries_exhausted(self, tx, current):
+        if (
+            current["status"] != "accepted"
+            or current["dispatch_attempt"] < self.accepted_max_retries
+        ):
+            return False
+        # 重派事件与领取同事务记录，首次受理前的派发不计入这个上限。
+        deliveries = await tx.fetch_one(
+            f"SELECT COUNT(*) AS count FROM {EVENTS} "
+            "WHERE execution_id=%s AND event_type='transport_redelivery'",
+            (current["execution_id"],),
+        )
+        return deliveries["count"] >= self.accepted_max_retries
+
+    async def _fail_accepted(self, tx, current):
+        now = self.clock()
+        values = {
+            "status": "error",
+            "error_code": ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
+            "result_json": canonical({"failure_type": "service_error"}),
+            "dispatch_owner": "",
+            "dispatch_lease_until": None,
+            "finished_at": now,
+            "updated_at": now,
+            "version": current["version"] + 1,
+        }
+        await update(
+            tx,
+            RUN_TABLE,
+            values,
+            "execution_id=%s AND version=%s",
+            (current["execution_id"], current["version"]),
+        )
+        result = {**current, **values}
+        await append_run_event(tx, result, "error")
+        return result
 
     async def _record_claim(self, tx, current, recovery):
         values = {

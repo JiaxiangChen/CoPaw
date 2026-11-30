@@ -582,7 +582,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_dispatch_worker_strategy (
     max_workers INT NOT NULL DEFAULT 1 COMMENT 'maximum workers',
     adjust_interval_seconds INT NOT NULL DEFAULT 300 COMMENT 'adjust interval',
     feedback_window_seconds INT NOT NULL DEFAULT 300 COMMENT 'feedback window',
-    stale_execution_seconds INT NOT NULL DEFAULT 7800 COMMENT 'stale dispatch timeout',
+    stale_execution_seconds INT NOT NULL DEFAULT 7200 COMMENT 'stale dispatch timeout',
     error_rate_rules JSON DEFAULT NULL COMMENT 'error-rate adjustment rules',
     enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT 'enabled',
     description VARCHAR(255) DEFAULT '' COMMENT 'strategy description',

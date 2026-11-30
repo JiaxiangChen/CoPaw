@@ -16,6 +16,8 @@ const api = vi.hoisted(() => ({
   detail: vi.fn(),
   workers: vi.fn(),
   workerOccupants: vi.fn(),
+  previewWorkerCleanup: vi.fn(),
+  cleanupWorkers: vi.fn(),
   workerTrends: vi.fn(),
   failureSummary: vi.fn(),
   failures: vi.fn(),
@@ -72,7 +74,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("点模型后只查询到当前时刻，曲线和联动时间轴同步截断", async () => {
+it("累计执行数等于成功与失败之和，曲线和联动时间轴截断到当前时刻", async () => {
   api.workers.mockResolvedValue({
     source_id: "bank",
     policies: [],
@@ -93,9 +95,9 @@ it("点模型后只查询到当前时刻，曲线和联动时间轴同步截断"
       points: [
         {
           at: end_time,
-          total: 2,
+          total: 5,
           success: 1,
-          failed: 0,
+          failed: 1,
           requests: 3,
           retries: 1,
         },
@@ -103,7 +105,7 @@ it("点模型后只查询到当前时刻，曲线和联动时间轴同步截断"
           at: new Date(Date.parse(end_time) + 3_600_000).toISOString(),
           total: 10,
           success: 1,
-          failed: 0,
+          failed: 1,
           requests: 11,
           retries: 1,
         },
@@ -149,6 +151,8 @@ it("点模型后只查询到当前时刻，曲线和联动时间轴同步截断"
   expect(left).not.toContain("发起请求总数");
   const right = option.tooltip.formatter([{ axisIndex: 3, axisValue: cutoff }]);
   expect(right).toContain("累计执行数 2");
+  expect(right).toContain("累计成功 1");
+  expect(right).toContain("累计失败 1");
   expect(right).toContain("发起请求总数 3");
   expect(right).not.toContain("有效 Worker");
   expect(right).not.toContain("待运行任务");
@@ -306,6 +310,31 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
     { page: 1, page_size: 10 },
     expect.any(AbortSignal),
   );
+});
+it("确认后只提交预览快照，并刷新占用和批次", async () => {
+  api.workerOccupants.mockResolvedValue({ total: 11, items: [] });
+  const targets = {
+    managed: ["managed-run"],
+    legacy: [{ id: "11", attempt_count: 2, batch_id: "old-batch" }],
+  };
+  api.previewWorkerCleanup.mockResolvedValue(targets);
+  api.cleanupWorkers.mockResolvedValue({ cleared: 1, skipped: 1 });
+  render(<ManagedBatchDispatchPage />);
+  await screen.findByRole("heading", { name: "当前 Worker 占用（11）" });
+  fireEvent.click(screen.getByRole("button", { name: "清理占用" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "清理 Worker 占用",
+  });
+  expect(
+    within(dialog).getByText("本来源全部模型池，共 2 条占用。"),
+  ).toBeInTheDocument();
+  expect(api.previewWorkerCleanup).toHaveBeenCalledWith("bank", undefined);
+  expect(api.cleanupWorkers).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认清理" }));
+  expect(await screen.findByText("已清理 1 条占用，跳过 1 条")).toBeVisible();
+  expect(api.cleanupWorkers).toHaveBeenCalledWith("bank", targets);
+  await waitFor(() => expect(api.workerOccupants).toHaveBeenCalledTimes(2));
+  expect(api.batches).toHaveBeenCalledTimes(2);
 });
 it("零成员不伪造百分之百完成率，空数据没有旧接口回退", async () => {
   render(<ManagedBatchDispatchPage />);

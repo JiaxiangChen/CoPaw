@@ -379,7 +379,7 @@ def test_scheduler_runtime_config_ignores_non_scheduler_stale_env(
 
     monkeypatch.setenv("OTHER_CRON_DISPATCHED_STALE_SECONDS", "9")
 
-    assert module.configured_dispatched_stale_seconds() == 7800
+    assert module.configured_dispatched_stale_seconds() == 7200
 
 
 def test_extract_model_identity_accepts_flat_provider_model_fields() -> None:

@@ -25,13 +25,23 @@ from ..services.cron.managed.batch_retry import (
     ManagedBatchRetryRequest,
 )
 from ..services.cron.managed.contracts import BatchFollowRequest
+from ..services.cron.managed.executions import incoming_b3_trace_id
 from ..services.cron.managed.identity import CallerIdentity
+from ..services.cron.managed.worker_cleanup import (
+    WorkerCleanupTargets,
+    cleanup_workers,
+    worker_cleanup_targets,
+)
 
 router = APIRouter(
     prefix="/scheduler/cron/managed-dispatch/batches",
     tags=["managed-batch-operations"],
 )
 logger = logging.getLogger(__name__)
+worker_router = APIRouter(
+    prefix="/scheduler/cron/managed-dispatch/workers",
+    tags=["managed-batch-operations"],
+)
 
 
 def batch_service(request: Request, db=Depends(management_database)):
@@ -52,6 +62,31 @@ def batch_error(exc):
     if isinstance(exc, ValueError):
         return HTTPException(400, "invalid_cron_batch_request")
     return HTTPException(503, "cron_batch_storage_unavailable")
+
+
+@worker_router.get("/cleanup", summary="预览要清理的当前 Worker 占用")
+async def preview_worker_cleanup(
+    provider_id: str | None = Query(default=None, max_length=128),
+    model_id: str | None = Query(default=None, max_length=128),
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    try:
+        return await worker_cleanup_targets(db, caller, provider_id, model_id)
+    except Exception as exc:
+        raise batch_error(exc) from exc
+
+
+@worker_router.post("/cleanup", summary="清理已确认的 Worker 占用")
+async def confirm_worker_cleanup(
+    body: WorkerCleanupTargets,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    try:
+        return await cleanup_workers(db, caller, body)
+    except Exception as exc:
+        raise batch_error(exc) from exc
 
 
 @router.get("/{batch_id}/failures", summary="查看新版批次当前失败成员及分类")
@@ -84,7 +119,12 @@ async def retry(
 ):
     """共库事务受理、审计并返回；响应丢失重提原 Body。"""
     try:
-        result = await service.retry(caller, batch_id, body)
+        result = await service.retry(
+            caller,
+            batch_id,
+            body,
+            b3_trace_id=incoming_b3_trace_id(request.headers),
+        )
         worker = getattr(request.app.state, "managed_cron_worker", None)
         if worker is not None:
             background_tasks.add_task(

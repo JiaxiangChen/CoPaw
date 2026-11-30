@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Workflow runs call a configured HTTP endpoint without AgentRunner."""
 
 from __future__ import annotations
@@ -43,7 +44,8 @@ async def test_workflow_engine_maps_request_and_extracts_result():
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         return httpx.Response(
-            200, json={"code": "OK", "data": {"result": "完成"}}
+            200,
+            json={"code": "OK", "data": {"result": "完成"}},
         )
 
     transport = httpx.MockTransport(respond)
@@ -56,13 +58,22 @@ async def test_workflow_engine_maps_request_and_extracts_result():
     )
 
     outcome = await engine.execute(
-        _config(),
+        _config(
+            headers={
+                "X-Sap": {"source": "env", "key": "sapId"},
+                "X-B3-Traceid": {"source": "runtime", "key": "trace_id"},
+                "b3": {"source": "literal", "value": "configured-single"},
+            },
+        ),
         env={"sapId": "user-1", "bbkOrgId": "100"},
         target_user_id="user-1",
+        runtime={"trace_id": "internal-trace", "b3_trace_id": None},
     )
 
     assert len(requests) == 1
     assert requests[0].headers["X-Sap"] == "user-1"
+    assert "X-B3-Traceid" not in requests[0].headers
+    assert requests[0].headers["b3"] == "configured-single"
     assert requests[0].content == (
         b'{"inputParams":{"sapId":"user-1","branch":"100","kind":"daily"}}'
     )
@@ -78,13 +89,15 @@ async def test_workflow_engine_maps_execution_ids_to_body_and_headers():
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         return httpx.Response(
-            200, json={"code": "OK", "data": {"result": "done"}}
+            200,
+            json={"code": "OK", "data": {"result": "done"}},
         )
 
     engine = WorkflowEngine(
         allowed_hosts={"workflow.example"},
         client_factory=lambda timeout: httpx.AsyncClient(
-            transport=httpx.MockTransport(respond), timeout=timeout
+            transport=httpx.MockTransport(respond),
+            timeout=timeout,
         ),
     )
     await engine.execute(
@@ -92,6 +105,15 @@ async def test_workflow_engine_maps_execution_ids_to_body_and_headers():
             headers={
                 "traceid": {"source": "runtime", "key": "trace_id"},
                 "cron_job_id": {"source": "runtime", "key": "cron_job_id"},
+                "X-B3-TRACEID": {
+                    "source": "literal",
+                    "value": "ignored-configured-id",
+                },
+                "B3": {"source": "literal", "value": "configured-single"},
+                "X-B3-Spanid": {
+                    "source": "literal",
+                    "value": "configured-span",
+                },
             },
             body={
                 "inputParams": {
@@ -102,14 +124,23 @@ async def test_workflow_engine_maps_execution_ids_to_body_and_headers():
         ),
         env={"sapId": "user-1"},
         target_user_id="user-1",
-        runtime={"trace_id": "trace-1", "cron_job_id": "job-1"},
+        runtime={
+            "trace_id": "trace-1",
+            "cron_job_id": "job-1",
+            "b3_trace_id": "8267fd70bacf497704fec30eaa353979",
+        },
     )
 
     assert len(requests) == 1
     assert requests[0].headers["traceid"] == "trace-1"
+    assert requests[0].headers.get_list("X-B3-Traceid") == [
+        "8267fd70bacf497704fec30eaa353979",
+    ]
+    assert requests[0].headers["b3"] == "configured-single"
+    assert requests[0].headers["X-B3-Spanid"] == "configured-span"
     assert requests[0].headers["cron_job_id"] == "job-1"
     assert json.loads(requests[0].content) == {
-        "inputParams": {"traceId": "trace-1", "cronJobId": "job-1"}
+        "inputParams": {"traceId": "trace-1", "cronJobId": "job-1"},
     }
 
 
@@ -124,7 +155,8 @@ async def test_workflow_trace_mapping_requires_real_trace_before_http():
     engine = WorkflowEngine(
         allowed_hosts={"workflow.example"},
         client_factory=lambda timeout: httpx.AsyncClient(
-            transport=httpx.MockTransport(respond), timeout=timeout
+            transport=httpx.MockTransport(respond),
+            timeout=timeout,
         ),
     )
     with pytest.raises(ValueError, match="runtime value missing: trace_id"):
@@ -148,7 +180,8 @@ async def test_workflow_engine_rejects_identity_mismatch_before_http():
         nonlocal calls
         calls += 1
         return httpx.Response(
-            200, json={"code": "OK", "data": {"result": "x"}}
+            200,
+            json={"code": "OK", "data": {"result": "x"}},
         )
 
     engine = WorkflowEngine(
@@ -176,7 +209,8 @@ async def test_workflow_engine_treats_business_failure_as_one_failed_attempt():
         nonlocal calls
         calls += 1
         return httpx.Response(
-            200, json={"code": "NO", "data": {"result": "x"}}
+            200,
+            json={"code": "NO", "data": {"result": "x"}},
         )
 
     engine = WorkflowEngine(
@@ -212,7 +246,7 @@ async def test_workflow_engine_uses_registered_renderer():
             timeout=timeout,
         ),
         renderers={
-            "score": lambda fields: f"得分 {fields['result']['score']}"
+            "score": lambda fields: f"得分 {fields['result']['score']}",
         },
     )
 
@@ -281,7 +315,8 @@ async def test_workflow_engine_uses_target_secret_with_header_prefix():
     def respond(request: httpx.Request) -> httpx.Response:
         seen.append(request.headers["Authorization"])
         return httpx.Response(
-            200, json={"code": "OK", "data": {"result": "done"}}
+            200,
+            json={"code": "OK", "data": {"result": "done"}},
         )
 
     engine = WorkflowEngine(
@@ -330,7 +365,8 @@ async def test_workflow_engine_accepts_literal_api_key_header():
     def respond(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         return httpx.Response(
-            200, json={"code": "OK", "data": {"result": "完成"}}
+            200,
+            json={"code": "OK", "data": {"result": "完成"}},
         )
 
     engine = WorkflowEngine(
@@ -367,7 +403,8 @@ async def test_workflow_engine_maps_path_parameter_and_json_array_body():
     def respond(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         return httpx.Response(
-            200, json={"code": "OK", "data": {"result": "ok"}}
+            200,
+            json={"code": "OK", "data": {"result": "ok"}},
         )
 
     engine = WorkflowEngine(

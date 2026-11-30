@@ -8,7 +8,7 @@ from uuid import UUID
 from .daily_retry_filters import (
     FILTERED_QUEUED,
     FILTERED_RUNNING,
-    DailyRetryFilters,
+    DailyRetryContext,
 )
 from .daily_retry_policy import json_object, retry_marker
 from .dispatch_events import EVENTS
@@ -42,7 +42,11 @@ async def record_filters(tx, call, filters):
             "actor_id": "",
             "event_type": SCOPE_EVENT,
             "occurred_at": call["created_at"],
-            "details_json": filters.model_dump_json(),
+            "details_json": filters.model_dump_json(
+                exclude=(
+                    {"b3_trace_id"} if filters.b3_trace_id is None else None
+                ),
+            ),
         },
     )
 
@@ -57,7 +61,7 @@ async def read_filters(db, call):
     )
     if row is None:
         raise RuntimeError("cron_daily_retry_filters_missing")
-    return DailyRetryFilters.model_validate_json(row["details_json"])
+    return DailyRetryContext.model_validate_json(row["details_json"])
 
 
 async def record_decision(tx, call, candidate, result, decision, reason, now):

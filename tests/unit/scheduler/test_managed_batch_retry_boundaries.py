@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """人工重试不复活旧任务，运输恢复不改执行身份和原快照。"""
 
+import json
+
 import pytest
 
 from tests.unit.scheduler.test_managed_cron_callbacks import callback_setup
@@ -11,8 +13,13 @@ from tests.unit.scheduler.test_managed_batch_retry import (
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retry_b3",
+    [None, "9267fd70bacf497704fec30eaa353979"],
+)
 async def test_transport_retry_keeps_snapshot_and_business_attempt(
     callback_setup,
+    retry_b3,
 ):
     from scheduler.app.services.cron.managed.batch_retry import (
         BatchRetryService,
@@ -21,7 +28,8 @@ async def test_transport_retry_keeps_snapshot_and_business_attempt(
     db = callback_setup[0]
     caller, batch = await failed_batch(callback_setup)
     db.conn.execute(
-        "UPDATE swe_cron_execution_runs SET status='dispatch_failed',accepted_at=NULL,started_at=NULL,finished_at=NULL,result_json=NULL,error_code='cron_dispatch_unconfirmed'",
+        "UPDATE swe_cron_execution_runs SET status='dispatch_failed',accepted_at=NULL,started_at=NULL,finished_at=NULL,result_json=NULL,error_code='cron_dispatch_unconfirmed',"
+        "dispatch_meta_json=JSON_SET(dispatch_meta_json,'$.b3_trace_id','original-trigger')",
     )
     before = await db.fetch_one("SELECT * FROM swe_cron_execution_runs")
     service = BatchRetryService(db)
@@ -29,13 +37,18 @@ async def test_transport_retry_keeps_snapshot_and_business_attempt(
         caller,
         batch,
         retry_body(await service.preview(caller, batch), stopped=True),
+        b3_trace_id=retry_b3,
     )
     assert response["queued"] == 1
     assert response["results"][0]["transport_only"]
     after = await db.fetch_one("SELECT * FROM swe_cron_execution_runs")
     assert after["execution_id"] == before["execution_id"]
     assert after["spec_json"] == before["spec_json"]
-    assert after["dispatch_meta_json"] == before["dispatch_meta_json"]
+    expected_meta = json.loads(before["dispatch_meta_json"])
+    expected_meta.pop("b3_trace_id")
+    if retry_b3:
+        expected_meta["b3_trace_id"] = retry_b3
+    assert json.loads(after["dispatch_meta_json"]) == expected_meta
     member = await db.fetch_one("SELECT * FROM swe_cron_managed_batch_members")
     assert member["business_attempt"] == 1
 

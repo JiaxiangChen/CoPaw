@@ -9,9 +9,10 @@ from .daily_retry_filters import (
     FILTERED_QUEUED,
     FILTERED_RUNNING,
     FOLLOWED_BATCH,
-    DailyRetryFilters,
+    DailyRetryContext,
 )
 from .daily_retry_policy import day_window, utc_time
+from .executions import valid_b3_trace_id
 from .identity import identity_value
 from .operations import utc_now
 from .storage import insert, transaction, update
@@ -72,12 +73,25 @@ class DailyRetryCalls:
         except Exception as exc:
             raise RuntimeError("cron_daily_retry_storage_unavailable") from exc
 
-    async def submit(self, source, *, task_scope="all", job_ids=None):
+    async def submit(
+        self,
+        source,
+        *,
+        task_scope="all",
+        job_ids=None,
+        b3_trace_id=None,
+    ):
         if not isinstance(source, str):
             raise ValueError("invalid_cron_source")
         identity_value(source)
-        filters = DailyRetryFilters(task_scope=task_scope, job_ids=job_ids)
-        filtered = filters.task_scope != "all" or filters.job_ids is not None
+        filters = DailyRetryContext(
+            task_scope=task_scope,
+            job_ids=job_ids,
+            b3_trace_id=valid_b3_trace_id(b3_trace_id),
+        )
+        has_context = (
+            filters.has_task_filter or filters.b3_trace_id is not None
+        )
         await self.ready()
         if filters.task_scope == FOLLOWED_BATCH:
             await self.db.fetch_all(
@@ -96,7 +110,7 @@ class DailyRetryCalls:
                 "cutoff_at": end,
                 "max_queue_order": int(maximum["maximum"] or 0),
                 "queue_cursor": 0,
-                "status": FILTERED_QUEUED if filtered else "queued",
+                "status": FILTERED_QUEUED if has_context else "queued",
                 "scanned_count": 0,
                 "queued_count": 0,
                 "skipped_count": 0,
@@ -111,7 +125,7 @@ class DailyRetryCalls:
                 "updated_at": end,
             }
             await insert(tx, CALLS, row)
-            if filtered:
+            if has_context:
                 await record_filters(tx, row, filters)
         return call_summary(row)
 

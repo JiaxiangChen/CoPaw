@@ -91,7 +91,7 @@ async def record_dispatch_execution(
             )
         execution_id = await sync_service.record_dispatch_execution(request)
         return RecordExecutionResponse(
-            recorded=True,
+            recorded=execution_id is not None,
             execution_id=execution_id,
         )
     except HTTPException:

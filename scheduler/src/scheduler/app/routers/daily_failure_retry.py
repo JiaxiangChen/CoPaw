@@ -13,6 +13,7 @@ from ..database.connection import get_db_connection
 from ..services.cron.managed.daily_retry_filters import DailyRetryFilters
 from ..services.cron.managed.daily_retry_service import DailyFailureRetry
 from ..services.cron.managed.diagnostics import format_management_error
+from ..services.cron.managed.executions import incoming_b3_trace_id
 from ..services.cron.managed.identity import identity_value
 
 logger = logging.getLogger(__name__)
@@ -110,6 +111,7 @@ async def submit(
             body.source_id,
             task_scope=body.task_scope,
             job_ids=body.job_ids,
+            b3_trace_id=incoming_b3_trace_id(request.headers),
         )
     except Exception as error:
         raise _error(error) from error

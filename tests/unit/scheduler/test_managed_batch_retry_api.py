@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """新重试接口只认可信 Header，拒绝 Body 注入权限。"""
 
+import json
+
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -13,8 +15,13 @@ from tests.unit.scheduler.test_managed_batch_retry import (
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retry_b3",
+    [None, "9267fd70bacf497704fec30eaa353979"],
+)
 async def test_batch_operations_headers_idempotency_and_strict_body(
     callback_setup,
+    retry_b3,
 ):
     from scheduler.app.routers import managed_batch_operations as api
     from scheduler.app.services.cron.managed.batch_retry import (
@@ -22,7 +29,12 @@ async def test_batch_operations_headers_idempotency_and_strict_body(
     )
 
     caller, batch = await failed_batch(callback_setup, category="auth_expired")
-    service = BatchRetryService(callback_setup[0])
+    db = callback_setup[0]
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET dispatch_meta_json=JSON_SET(dispatch_meta_json,'$.b3_trace_id',%s)",
+        ("8267fd70bacf497704fec30eaa353979",),
+    )
+    service = BatchRetryService(db)
     app = FastAPI()
     app.include_router(api.router, prefix="/api")
     app.dependency_overrides[api.batch_service] = lambda: service
@@ -61,14 +73,29 @@ async def test_batch_operations_headers_idempotency_and_strict_body(
         ).status_code == 422
         first = await client.post(
             path + "/retry",
-            headers=headers,
+            headers={
+                **headers,
+                **({"X-B3-Traceid": retry_b3} if retry_b3 else {}),
+            },
             json=command,
         )
         assert first.status_code == 200
         assert first.json()["queued"] == 1
         assert (
-            await client.post(path + "/retry", headers=headers, json=command)
+            await client.post(
+                path + "/retry",
+                headers={**headers, "X-B3-Traceid": "replay-context"},
+                json=command,
+            )
         ).json()["reused"]
+        run = await db.fetch_one(
+            "SELECT dispatch_meta_json FROM swe_cron_execution_runs WHERE execution_id=%s",
+            (first.json()["results"][0]["execution_id"],),
+        )
+        assert (
+            json.loads(run["dispatch_meta_json"]).get("b3_trace_id")
+            == retry_b3
+        )
         assert (
             await client.post(
                 path + "/retry",

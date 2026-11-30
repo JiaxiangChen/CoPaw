@@ -211,3 +211,59 @@ it("失败预览展示原始错误说明，而不只是公开错误码", async (
   expect(screen.queryByRole("columnheader", { name: "业务尝试" })).toBeNull();
   expect(screen.getByText("BusinessError")).toBeInTheDocument();
 });
+
+it("显示不可重试的派发失败，仅提交本组可重试成员", async () => {
+  const message = "派发失败，请检查技能配置";
+  api.failures.mockResolvedValue({
+    counts: [{ failure_type: "service_error", label: "服务异常", count: 2 }],
+    matched_count: 2,
+    items: [
+      {
+        ...candidate,
+        failure_type: "service_error",
+        error_message: message,
+        retryable: false,
+      },
+      {
+        ...candidate,
+        member_id: "retryable-member",
+        execution_id: "retryable-execution",
+        failure_type: "service_error",
+        retryable: true,
+      },
+    ],
+  });
+  api.retry.mockResolvedValue({ queued: 1, skipped: 0 });
+  render(
+    <FailurePanel
+      source="bank"
+      actor="manager"
+      batchId="batch"
+      onQueued={() => {}}
+    />,
+  );
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  expect(screen.getByText("不可重试")).toBeInTheDocument();
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "选择重试失败类型" }),
+  );
+  fireEvent.click(await screen.findByText("服务异常 (2)"));
+  const button = await screen.findByRole("button", {
+    name: "重试本组的 1 个失败成员",
+  });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(api.retry).toHaveBeenCalledWith(
+    "bank",
+    "batch",
+    expect.objectContaining({
+      candidates: [
+        {
+          ...candidate,
+          member_id: "retryable-member",
+          execution_id: "retryable-execution",
+        },
+      ],
+    }),
+  );
+});

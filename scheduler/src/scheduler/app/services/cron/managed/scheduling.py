@@ -120,7 +120,7 @@ class ManagedSchedulingService:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.calendar = calendar or CalendarService(store=CalendarStore(db))
 
-    async def accept(self, caller, body, kind):
+    async def accept(self, caller, body, kind, *, b3_trace_id=None):
         if kind not in {"ordinary", "batch"}:
             raise ValueError("invalid_cron_callback_kind")
         job_id = identity_value(
@@ -153,10 +153,11 @@ class ManagedSchedulingService:
             receipt_id,
             now,
             decision,
+            b3_trace_id=b3_trace_id,
         )
         return await self._record_trigger(caller, key, observation, identifier)
 
-    async def run_batch(self, caller, job_id):
+    async def run_batch(self, caller, job_id, *, b3_trace_id=None):
         root = await ManagedCronRepository(self.db)._authorized_row(
             caller,
             job_id,
@@ -177,6 +178,7 @@ class ManagedSchedulingService:
             receipt_id,
             now,
             {"allowed": True, "time_basis": "manual"},
+            b3_trace_id=b3_trace_id,
         )
         return await self._record_trigger(
             caller,
@@ -435,6 +437,7 @@ class ManagedSchedulingService:
             due = entry["due_at"]
             metadata = {
                 "protocol": PROTOCOL,
+                "b3_trace_id": observation.b3_trace_id,
                 "trigger_receipt_id": receipt_id,
                 "batch_id": batch_id,
                 "parent_scheduled_fire_at": logical.isoformat(),

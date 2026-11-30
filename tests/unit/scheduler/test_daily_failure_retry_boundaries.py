@@ -125,8 +125,15 @@ async def test_partial_item_failure_rolls_back_then_continues(
     await scenario.run()
     original = module.enqueue_retry
 
-    async def broken(tx, call, row, *args, **kwargs):
-        result = await original(tx, call, row, *args, **kwargs)
+    async def broken(tx, call, row, *args, receipt, max_attempts):
+        result = await original(
+            tx,
+            call,
+            row,
+            *args,
+            receipt=receipt,
+            max_attempts=max_attempts,
+        )
         if row["execution_id"] == first["execution_id"]:
             raise RuntimeError("private-sql private-token")
         return result
@@ -161,8 +168,12 @@ async def test_expired_worker_cannot_commit_enqueue_or_cursor(
     call = await service.calls.submit("bank")
     original = module.enqueue_retry
 
-    async def expire(*args, **kwargs):
-        result = await original(*args, **kwargs)
+    async def expire(*args, receipt, max_attempts):
+        result = await original(
+            *args,
+            receipt=receipt,
+            max_attempts=max_attempts,
+        )
         scenario.now[0] += timedelta(seconds=181)
         return result
 
@@ -272,6 +283,11 @@ async def test_page_failure_is_recorded_and_can_resume_after_backoff(
 @pytest.mark.asyncio
 async def test_batch_daily_retry_can_continue_beyond_native_budget(scenario):
     _, batch_id, original = await scenario.batch(attempts=3, children=True)
+    upstream_b3 = "8267fd70bacf497704fec30eaa353979"
+    await scenario.db.execute(
+        "UPDATE swe_cron_execution_runs SET dispatch_meta_json=JSON_SET(dispatch_meta_json,'$.b3_trace_id',%s) WHERE execution_id=%s",
+        (upstream_b3, original["execution_id"]),
+    )
     for count in range(1, 5):
         result = await scan(scenario)
         assert result["call"]["queued_count"] == 1
@@ -284,6 +300,7 @@ async def test_batch_daily_retry_can_continue_beyond_native_budget(scenario):
             "SELECT * FROM swe_cron_execution_runs WHERE execution_id=%s",
             (item["execution"]["execution_id"],),
         )
+        assert "b3_trace_id" not in json.loads(row["dispatch_meta_json"])
         await scenario.finish(row)
     member = await scenario.db.fetch_one(
         "SELECT * FROM swe_cron_managed_batch_members WHERE batch_id=%s AND job_id=%s",

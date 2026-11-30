@@ -22,6 +22,7 @@ from ...agents.hook_runtime.skill_loader import (
 from ...constant import WORKING_DIR
 from ...providers.provider_manager import ProviderManager
 from ...runtime_workers import run_runtime_state_work
+from ..b3_headers import B3_TRACE_ID_HEADER, without_b3_trace_id
 from ..source_system_config.runtime import get_system_prompt_injections
 from .query_contracts import (
     _QueryPreflight,
@@ -47,11 +48,34 @@ def build_runtime_mcp_clients(
     trace_id: str | None,
     frozen_tools_by_key: dict[str, list[dict[str, Any]]],
     build_lazy_clients: Any,
+    request: AgentRequest | None = None,
 ) -> None:
     """Attach this runtime's request-scoped lazy MCP clients."""
+    mcp_config = agent_config.mcp
+    if (
+        mcp_config is not None
+        and getattr(request, "cron_dispatch_protocol", None)
+        == "scheduler_managed_v1"
+    ):
+        # 新版定时任务的 X-B3-Traceid 以受理时捕获的值为准。
+        passthrough_headers = without_b3_trace_id(passthrough_headers)
+        if b3_trace_id := getattr(request, "b3_trace_id", None):
+            passthrough_headers[B3_TRACE_ID_HEADER] = b3_trace_id
+        mcp_config = mcp_config.model_copy(
+            update={
+                "clients": {
+                    name: client.model_copy(
+                        update={
+                            "headers": without_b3_trace_id(client.headers),
+                        },
+                    )
+                    for name, client in mcp_config.clients.items()
+                },
+            },
+        )
     clients.extend(
         build_lazy_clients(
-            agent_config.mcp,
+            mcp_config,
             tenant_id=tenant_id,
             user_id=user_id,
             passthrough_headers=passthrough_headers or None,

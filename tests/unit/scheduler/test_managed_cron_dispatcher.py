@@ -132,6 +132,110 @@ async def test_unconfirmed_dispatch_waits_for_each_retry_deadline(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("configured_limit", "unaccepted_attempts", "redeliveries"),
+    [(None, 0, 20), ("2", 3, 2)],
+)
+async def test_accepted_redelivery_budget_counts_only_after_acceptance(
+    execution_setup,
+    monkeypatch,
+    configured_limit,
+    unaccepted_attempts,
+    redeliveries,
+):
+    from scheduler.app.services.cron.managed.dispatcher import (
+        ExecutionDispatcher,
+    )
+    from scheduler.app.services.cron.managed.failure_policy import (
+        is_model_failure,
+    )
+    from swe.app.crons.managed_results import ExecutionWriter
+
+    env_name = "SCHEDULER_CRON_ACCEPTED_MAX_RETRIES"
+    monkeypatch.delenv(env_name, raising=False)
+    if configured_limit is not None:
+        monkeypatch.setenv(env_name, configured_limit)
+    db, caller, _ = execution_setup
+    row, _ = await enqueue(execution_setup)
+    execution_id = row["execution_id"]
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    client = SweClient(db, accept=False, lose_response=True)
+    dispatcher = ExecutionDispatcher(db, client, clock=lambda: now)
+    for _ in range(unaccepted_attempts):
+        await dispatcher.dispatch_registered(execution_id)
+        now += timedelta(minutes=2)
+
+    client.accept = True
+    result = await dispatcher.dispatch_registered(execution_id)
+    assert result["status"] == "accepted"
+    accepted_at = result["accepted_at"]
+    for retry in range(1, redeliveries + 1):
+        now += timedelta(seconds=5)
+        result = await dispatcher.dispatch_registered(execution_id)
+        assert result["status"] == "accepted"
+        assert result["dispatch_attempt"] == unaccepted_attempts + 1 + retry
+
+    now += timedelta(seconds=4)
+    result = await dispatcher.dispatch_registered(execution_id)
+    assert result["status"] == "accepted"
+    # A new Scheduler process must use the same persisted retry budget.
+    dispatcher = ExecutionDispatcher(db, client, clock=lambda: now)
+    now += timedelta(seconds=1)
+    result = await dispatcher.dispatch_registered(execution_id)
+    assert result["status"] == "error"
+    assert result["error_code"] == "cron_accepted_dispatch_retry_exhausted"
+    assert result["accepted_at"] == accepted_at
+    assert result["started_at"] is None
+    assert result["finished_at"] == now
+    assert result["dispatch_lease_until"] is None
+    assert not is_model_failure(result)
+    started = await ExecutionWriter(db).start(
+        execution_id,
+        caller.job_key(row["job_id"]),
+        "late-swe-worker",
+    )
+    assert started is None
+    duplicate = await dispatcher.dispatch_registered(execution_id)
+    assert duplicate["status"] == "error"
+    assert duplicate["version"] == result["version"]
+    assert client.calls == [execution_id] * (
+        unaccepted_attempts + 1 + redeliveries
+    )
+
+
+@pytest.mark.asyncio
+async def test_accepted_run_can_start_after_last_redelivery(
+    execution_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed.dispatcher import (
+        ExecutionDispatcher,
+    )
+    from swe.app.crons.managed_results import ExecutionWriter
+
+    monkeypatch.setenv("SCHEDULER_CRON_ACCEPTED_MAX_RETRIES", "1")
+    db, caller, _ = execution_setup
+    row, _ = await enqueue(execution_setup)
+    execution_id = row["execution_id"]
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    client = SweClient(db)
+    dispatcher = ExecutionDispatcher(db, client, clock=lambda: now)
+    await dispatcher.dispatch_registered(execution_id)
+    now += timedelta(seconds=5)
+    await dispatcher.dispatch_registered(execution_id)
+    started = await ExecutionWriter(db).start(
+        execution_id,
+        caller.job_key(row["job_id"]),
+        "swe-worker",
+    )
+    assert started["status"] == "running"
+    now += timedelta(seconds=5)
+    result = await dispatcher.dispatch_registered(execution_id)
+    assert result["status"] == "running"
+    assert len(client.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("previous_attempts", "requeue_status"),
     [(0, "queued"), (2, "dispatch_failed")],
 )
@@ -224,9 +328,14 @@ async def test_two_dispatch_workers_cannot_claim_same_run_simultaneously(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "upstream_b3",
+    [None, "8267fd70bacf497704fec30eaa353979"],
+)
 async def test_actual_http_client_and_swe_route_share_one_execution_record(
     execution_setup,
     monkeypatch,
+    upstream_b3,
 ):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -244,9 +353,19 @@ async def test_actual_http_client_and_swe_route_share_one_execution_record(
     row, _ = await enqueue(execution_setup)
     engine = Engine()
 
-    async def service(_request):
+    async def service(request):
+        assert request.headers.get("X-B3-Traceid") == upstream_b3
+        assert request.headers["b3"] == "client-context-single"
+        assert request.headers["X-B3-Spanid"] == "client-context-span"
         return ManagedExecutionService(ExecutionWriter(db), engine)
 
+    if upstream_b3 is not None:
+        meta = json.loads(row["dispatch_meta_json"])
+        meta["b3_trace_id"] = upstream_b3
+        await db.execute(
+            "UPDATE swe_cron_execution_runs SET dispatch_meta_json=%s WHERE execution_id=%s",
+            (json.dumps(meta), row["execution_id"]),
+        )
     monkeypatch.setattr(
         managed_execution_api,
         "get_execution_service",
@@ -262,7 +381,15 @@ async def test_actual_http_client_and_swe_route_share_one_execution_record(
     ) as client:
         dispatcher = ExecutionDispatcher(
             db,
-            ManagedSweExecutionClient("http://test", http=client),
+            ManagedSweExecutionClient(
+                "http://test",
+                http=client,
+                headers={
+                    "x-b3-traceid": "client-context-id",
+                    "b3": "client-context-single",
+                    "X-B3-Spanid": "client-context-span",
+                },
+            ),
         )
         accepted = await dispatcher.dispatch(
             caller,
@@ -277,3 +404,70 @@ async def test_actual_http_client_and_swe_route_share_one_execution_record(
     assert current["status"] == "success"
     assert current["history_execution_id"]
     assert len(engine.calls) == 1
+    dispatched_meta = engine.calls[0][1]
+    assert dispatched_meta.get("b3_trace_id") == upstream_b3
+    assert (
+        dispatched_meta["passthrough_headers"].get("x-b3-traceid")
+        == upstream_b3
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        (None, 20),
+        ("25", 25),
+        ("30", 30),
+        ("60", 30),
+        ("invalid", 20),
+        ("0", 20),
+    ],
+)
+async def test_managed_swe_requests_share_read_timeout(
+    monkeypatch,
+    configured,
+    expected,
+):
+    import httpx
+    from scheduler.app.services.cron.managed.dispatcher import (
+        ManagedSweExecutionClient,
+    )
+    from scheduler.app.services.cron.managed.identity import CallerIdentity
+
+    name = "SCHEDULER_MANAGED_SWE_READ_TIMEOUT_SECONDS"
+    if configured is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, configured)
+
+    def respond(request):
+        assert request.extensions["timeout"] == {
+            "connect": 10,
+            "read": expected,
+            "write": 10,
+            "pool": 10,
+        }
+        body = json.loads(request.content)
+        return httpx.Response(200, json=body)
+
+    async_client = httpx.AsyncClient
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: async_client(transport=transport, **kwargs),
+    )
+    client = ManagedSweExecutionClient("http://swe.example")
+    caller = CallerIdentity("tenant", "source", "default", "actor")
+    row = {
+        "job_id": "job",
+        "execution_id": "run",
+        "recheck_id": "recheck",
+        "dispatch_owner": "dispatch",
+    }
+
+    await client.execute(row, caller)
+    await client.recover(row, caller)
+    await client.recheck("execute", row, caller)
+    await client.recheck("recover", row, caller)

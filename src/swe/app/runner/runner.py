@@ -5688,6 +5688,7 @@ class AgentRunner(Runner):
                 inputs.agent_config,
             ),
             build_lazy_clients=_build_lazy_mcp_clients,
+            request=request,
         )
         return await query_runtime.complete_runtime_activation(
             request=request,

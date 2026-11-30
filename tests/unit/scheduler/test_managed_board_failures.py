@@ -209,6 +209,53 @@ async def test_retried_member_no_longer_counts_its_previous_failure(
 
 
 @pytest.mark.asyncio
+async def test_accepted_dispatch_exhaustion_is_visible_but_cannot_be_retried(
+    callback_setup,
+):
+    from monitor.app.models.managed_board import BoardDetailQuery
+    from scheduler.app.services.cron.managed.batch_retry import (
+        BatchRetryService,
+    )
+
+    code = "cron_accepted_dispatch_retry_exhausted"
+    message = "派发失败，请检查技能配置"
+    db = callback_setup[0]
+    caller, batch = await failed_batch(
+        callback_setup,
+        category="service_error",
+    )
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET error_code=%s,settled_error_code=%s,"
+        "history_execution_id=NULL,started_at=NULL",
+        (code, code),
+    )
+    retry = BatchRetryService(db)
+    preview = await retry.preview(caller, batch)
+    item = preview["items"][0]
+    assert item["error_message"] == message
+    assert item["retryable"] is False
+    result = await retry.retry(
+        caller,
+        batch,
+        retry_body(preview, stopped=True),
+    )
+    assert result["queued"] == 0
+    assert result["skipped"] == 1
+    assert result["results"][0]["reason"] == code
+    assert (
+        await db.fetch_one("SELECT COUNT(*) AS n FROM swe_cron_execution_runs")
+    )["n"] == 1
+
+    board = ManagedBoardQuery(db)
+    details = await board.detail("bank", batch, BoardDetailQuery())
+    assert details["members"][0]["error_message"] == message
+    summary = await board.failure_summary("bank")
+    assert summary["groups"][0]["details"] == [
+        {"message": message, "count": 1},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_invalid_relation_is_not_hidden_by_failure_status_filter(
     callback_setup,
 ):

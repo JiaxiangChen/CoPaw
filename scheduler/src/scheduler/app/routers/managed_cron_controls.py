@@ -28,6 +28,7 @@ from ..services.cron.managed.diagnostics import format_management_error
 from ..services.cron.managed.executions import (
     ExecutionConflict,
     ExecutionRequest,
+    incoming_b3_trace_id,
     ExecutionStore,
     execution_summary,
 )
@@ -287,6 +288,9 @@ async def run_job_now(
                 "manual",
                 body.request_id,
                 expected_definition_version=body.expected_definition_version,
+                dispatch_meta={
+                    "b3_trace_id": incoming_b3_trace_id(request.headers),
+                },
             ),
         )
         worker = getattr(request.app.state, "managed_cron_worker", None)

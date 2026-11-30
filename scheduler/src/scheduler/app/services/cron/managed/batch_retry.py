@@ -12,6 +12,7 @@ from .batch_failures import (
     is_failure,
     member_rows,
     read_batch,
+    retry_block_reason,
 )
 from .batch_members import MEMBERS
 from .batch_follow import read_batch_follow_level
@@ -92,7 +93,14 @@ class BatchRetryService:
             offset=offset,
         )
 
-    async def retry(self, caller, batch_id, command: ManagedBatchRetryRequest):
+    async def retry(
+        self,
+        caller,
+        batch_id,
+        command: ManagedBatchRetryRequest,
+        *,
+        b3_trace_id=None,
+    ):
         from .batch_retry_policy import (
             BatchRetryPolicyUnavailable,
             max_batch_attempts,
@@ -153,6 +161,7 @@ class BatchRetryService:
                 by_id,
                 digest,
                 retry_lane,
+                b3_trace_id,
             )
             await self._audit(tx, receipt, caller, digest, fingerprint, result)
         logger.info(
@@ -203,6 +212,7 @@ class BatchRetryService:
         rows,
         digest,
         retry_lane,
+        b3_trace_id,
     ):
         batch_id = receipt["batch_id"]
         follow_level = await read_batch_follow_level(tx, receipt)
@@ -235,7 +245,11 @@ class BatchRetryService:
                 new_run = await self._enqueue(
                     tx,
                     caller,
-                    {**row, "retry_dispatch_lane": retry_lane},
+                    {
+                        **row,
+                        "retry_dispatch_lane": retry_lane,
+                        "retry_b3_trace_id": b3_trace_id,
+                    },
                     batch_id,
                     digest,
                     follow_level=follow_level,
@@ -290,6 +304,9 @@ class BatchRetryService:
             return "cron_retry_preview_stale"
         if not is_failure(row):
             return "cron_retry_not_failed"
+        blocked = retry_block_reason(row)
+        if blocked:
+            return blocked
         if row["status"] == "dispatch_failed" and row.get("accepted_at"):
             return "cron_retry_acceptance_inconsistent"
         if failure_type(row) in STOP_TYPES and not confirmed:
@@ -316,9 +333,14 @@ class BatchRetryService:
         )
         store = ExecutionStore(tx, grant=grant or BatchRetryGrant(key))
         current = await store.grant.authorize(tx, target, row["job_id"])
-        from .executions import _ready
+        from .executions import _ready, valid_b3_trace_id
 
         original_meta = json.loads(row.get("dispatch_meta_json") or "{}")
+        # 人工请求的空 B3 同样替换旧值，系统重试沿用当前执行的元数据。
+        if "retry_b3_trace_id" in row:
+            original_meta.pop("b3_trace_id", None)
+            if b3_trace_id := valid_b3_trace_id(row["retry_b3_trace_id"]):
+                original_meta["b3_trace_id"] = b3_trace_id
         command = ExecutionRequest(
             "batch",
             request_hash([digest, row["member_id"]]),
@@ -328,7 +350,11 @@ class BatchRetryService:
             dispatch_meta={
                 **{
                     name: original_meta[name]
-                    for name in ("batch_created_at", "batch_queue_order")
+                    for name in (
+                        "batch_created_at",
+                        "batch_queue_order",
+                        "b3_trace_id",
+                    )
                     if name in original_meta
                 },
                 "batch_follow_level": follow_level,
