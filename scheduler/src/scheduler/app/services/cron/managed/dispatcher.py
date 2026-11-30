@@ -12,7 +12,13 @@ from .....config.constant import (
     cron_accepted_max_retries,
     managed_swe_read_timeout_seconds,
 )
-from .executions import ExecutionStore, RUN_TABLE, TERMINAL_STATUSES
+from .executions import (
+    B3_TRACE_ID_HEADER,
+    ExecutionStore,
+    RUN_TABLE,
+    TERMINAL_STATUSES,
+    valid_b3_trace_id,
+)
 from .contracts import ManagedCronNotFound
 from .identity import CallerIdentity, encode_scope, identity_value
 from .operations import utc_now
@@ -80,6 +86,15 @@ class ManagedSweExecutionClient:
         }
         if caller.is_manager:
             headers["X-User-Role"] = "manager"
+        if action == "execute":
+            meta = json.loads(row.get("dispatch_meta_json") or "{}")
+            headers = {
+                key: value
+                for key, value in headers.items()
+                if key.lower() != B3_TRACE_ID_HEADER.lower()
+            }
+            if b3_trace_id := valid_b3_trace_id(meta.get("b3_trace_id")):
+                headers[B3_TRACE_ID_HEADER] = b3_trace_id
         identity = (
             "recheck_id" if action.startswith("rechecks/") else "execution_id"
         )

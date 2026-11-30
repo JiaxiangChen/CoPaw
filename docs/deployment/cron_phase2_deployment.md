@@ -93,6 +93,10 @@ Worker 调整按子任务采样前，在共库核对并补齐 [反馈统计列](
 - 外部平台已确认只传注册参数解码后的固定 Body、不传 Header。新版回调也保留 jobParam 编码封装兼容。平台注册引用、完整任务身份及 scope 须匹配共库记录；平台入口沿用可信内网边界，数据库引用核验本身不是来源认证。平台未确认时区字段，注册 payload 沿用既有协议；本轮至少验证 Asia/Shanghai，不能据此承诺任意时区的平台触发正确。
 - 2026-10-17用户确认平台没有注册查询接口：无已保存平台ID按注册失败处理，错误码platform_registration_failed，原操作人工retry再次新增；已有ID只续办后续步骤。可能留下重复/孤立定时器，删除只能关闭已知ID，验收时须知晓此风险，不再等待平台查回协议。
 
+新版 Scheduler 从触发请求的 `X-B3-Traceid` 请求头取上游追踪 ID，并保存到执行元数据。同批成员共用触发请求的值，系统自动重试沿用当前执行的值。人工批重试和当日补跑使用各自请求的 `X-B3-Traceid`，请求缺失时留空。当日补跑随调用事件持久化该值，供后台扫描使用。SWE 启用追踪时，Agent、Text 和 Workflow 都把该值写入 `swe_tracing_traces.b3_trace_id`，各次执行仍使用独立的 `trace_id`。Scheduler 派发给 SWE、Agent 请求 HTTP/SSE MCP 以及 Workflow 请求配置的业务接口时，都用 `X-B3-Traceid` 透传已保存的值。
+
+新版执行的 `X-B3-Traceid` 以执行记录中的上游值为准，缺失时省略该头。`b3`、`X-B3-Spanid` 等其他请求头沿用各链路原有的转发规则。
+
 ## Postman 准备
 
 导入 [对接 Collection](../integrations/zhituo-scheduler-cron-api-v1.postman_collection.json)，配合 [完整接口契约](../integrations/zhituo-scheduler-cron-api-v1.md)。不要使用 Runner 一键执行全部请求，里面包含删除和真实平台写入。

@@ -69,6 +69,11 @@ async def test_auto_retry_waits_five_minutes_and_replaces_history_on_completion(
     db, caller, batch, original, now, worker = await failed_setup(
         callback_setup,
     )
+    upstream_b3 = "8267fd70bacf497704fec30eaa353979"
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET dispatch_meta_json=JSON_SET(dispatch_meta_json,'$.b3_trace_id',%s)",
+        (upstream_b3,),
+    )
     await set_batch_follow_level(db, caller, batch, 4)
     assert await worker.tick() == 1
     assert await worker.tick() == 0
@@ -81,6 +86,7 @@ async def test_auto_retry_waits_five_minutes_and_replaces_history_on_completion(
     )
     assert retry["actor_id"] == original["actor_id"]
     meta = json.loads(retry["dispatch_meta_json"])
+    assert meta["b3_trace_id"] == upstream_b3
     assert meta["previous_execution_id"] == original["execution_id"]
     assert meta["business_attempt"] == 2
     assert meta["batch_follow_level"] == 4

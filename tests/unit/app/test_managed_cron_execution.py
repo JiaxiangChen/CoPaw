@@ -47,6 +47,37 @@ class Engine:
         )
 
 
+@pytest.mark.parametrize(
+    "upstream_b3",
+    [None, "8267fd70bacf497704fec30eaa353979"],
+)
+def test_managed_execution_uses_trace_id_captured_at_admission(upstream_b3):
+    from swe.app.crons.managed_execution import ManagedExecutionService
+
+    meta = ManagedExecutionService._dispatch_meta(
+        {
+            "dispatch_meta_json": json.dumps({"b3_trace_id": upstream_b3}),
+            "execution_id": "run-one",
+        },
+        SimpleNamespace(id="job-one"),
+        {
+            "X-B3-Traceid": "gateway-trace",
+            "b3": "gateway-trace-gateway-span-1",
+            "X-B3-Spanid": "gateway-span",
+        },
+    )
+
+    assert meta.get("b3_trace_id") == upstream_b3
+    expected = {
+        "cron_job_id": "job-one",
+        "b3": "gateway-trace-gateway-span-1",
+        "x-b3-spanid": "gateway-span",
+    }
+    if upstream_b3:
+        expected["x-b3-traceid"] = upstream_b3
+    assert meta["passthrough_headers"] == expected
+
+
 @pytest.mark.asyncio
 async def test_date_expiring_after_enqueue_is_checked_at_atomic_start(
     execution_setup,

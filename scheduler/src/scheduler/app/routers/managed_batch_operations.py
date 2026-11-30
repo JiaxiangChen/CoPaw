@@ -25,6 +25,7 @@ from ..services.cron.managed.batch_retry import (
     ManagedBatchRetryRequest,
 )
 from ..services.cron.managed.contracts import BatchFollowRequest
+from ..services.cron.managed.executions import incoming_b3_trace_id
 from ..services.cron.managed.identity import CallerIdentity
 from ..services.cron.managed.worker_cleanup import (
     WorkerCleanupTargets,
@@ -118,7 +119,12 @@ async def retry(
 ):
     """共库事务受理、审计并返回；响应丢失重提原 Body。"""
     try:
-        result = await service.retry(caller, batch_id, body)
+        result = await service.retry(
+            caller,
+            batch_id,
+            body,
+            b3_trace_id=incoming_b3_trace_id(request.headers),
+        )
         worker = getattr(request.app.state, "managed_cron_worker", None)
         if worker is not None:
             background_tasks.add_task(

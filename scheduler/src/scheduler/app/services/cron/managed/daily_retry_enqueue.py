@@ -227,6 +227,7 @@ def retry_command(call, row, current, member):
         )
         if name in original
     }
+    metadata["b3_trace_id"] = call.get("b3_trace_id")
     metadata["previous_execution_id"] = row["execution_id"]
     metadata[MARKER] = {
         "call_id": call["call_id"],

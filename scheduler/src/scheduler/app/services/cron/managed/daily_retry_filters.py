@@ -28,6 +28,16 @@ class DailyRetryFilters(BaseModel):
         return list(dict.fromkeys(identity_value(value) for value in values))
 
 
+class DailyRetryContext(DailyRetryFilters):
+    """补跑受理时持久化的请求上下文。"""
+
+    b3_trace_id: str | None = None
+
+    @property
+    def has_task_filter(self) -> bool:
+        return self.task_scope != "all" or self.job_ids is not None
+
+
 _MEMBER_MATCH = "m.current_execution_id=r.execution_id AND " + " AND ".join(
     f"m.{field} COLLATE utf8mb4_bin=r.{field}" for field in IDENTITY_FIELDS
 )

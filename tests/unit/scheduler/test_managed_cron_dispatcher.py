@@ -328,9 +328,14 @@ async def test_two_dispatch_workers_cannot_claim_same_run_simultaneously(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "upstream_b3",
+    [None, "8267fd70bacf497704fec30eaa353979"],
+)
 async def test_actual_http_client_and_swe_route_share_one_execution_record(
     execution_setup,
     monkeypatch,
+    upstream_b3,
 ):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -348,9 +353,19 @@ async def test_actual_http_client_and_swe_route_share_one_execution_record(
     row, _ = await enqueue(execution_setup)
     engine = Engine()
 
-    async def service(_request):
+    async def service(request):
+        assert request.headers.get("X-B3-Traceid") == upstream_b3
+        assert request.headers["b3"] == "client-context-single"
+        assert request.headers["X-B3-Spanid"] == "client-context-span"
         return ManagedExecutionService(ExecutionWriter(db), engine)
 
+    if upstream_b3 is not None:
+        meta = json.loads(row["dispatch_meta_json"])
+        meta["b3_trace_id"] = upstream_b3
+        await db.execute(
+            "UPDATE swe_cron_execution_runs SET dispatch_meta_json=%s WHERE execution_id=%s",
+            (json.dumps(meta), row["execution_id"]),
+        )
     monkeypatch.setattr(
         managed_execution_api,
         "get_execution_service",
@@ -366,7 +381,15 @@ async def test_actual_http_client_and_swe_route_share_one_execution_record(
     ) as client:
         dispatcher = ExecutionDispatcher(
             db,
-            ManagedSweExecutionClient("http://test", http=client),
+            ManagedSweExecutionClient(
+                "http://test",
+                http=client,
+                headers={
+                    "x-b3-traceid": "client-context-id",
+                    "b3": "client-context-single",
+                    "X-B3-Spanid": "client-context-span",
+                },
+            ),
         )
         accepted = await dispatcher.dispatch(
             caller,
@@ -381,6 +404,12 @@ async def test_actual_http_client_and_swe_route_share_one_execution_record(
     assert current["status"] == "success"
     assert current["history_execution_id"]
     assert len(engine.calls) == 1
+    dispatched_meta = engine.calls[0][1]
+    assert dispatched_meta.get("b3_trace_id") == upstream_b3
+    assert (
+        dispatched_meta["passthrough_headers"].get("x-b3-traceid")
+        == upstream_b3
+    )
 
 
 @pytest.mark.asyncio

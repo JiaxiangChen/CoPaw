@@ -115,8 +115,10 @@ def body(db, created, *, kind="ordinary", trigger="platform-log-1"):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_b3_header", [False, True])
 async def test_ordinary_http_callback_dispatches_after_registration(
     callback_setup,
+    has_b3_header,
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -143,17 +145,29 @@ async def test_ordinary_http_callback_dispatches_after_registration(
     app.state.managed_cron_worker = SimpleNamespace(
         dispatcher=SimpleNamespace(dispatch_registered=dispatch),
     )
+    upstream_b3 = "8267fd70bacf497704fec30eaa353979"
+    params = body(db, created)
+    params["trace_id"] = "platform-body-id"
+    headers = {"x-user-id": "alice", "x-source-id": "bank"}
+    if has_b3_header:
+        headers["X-B3-Traceid"] = upstream_b3
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",
     ) as client:
         response = await client.post(
             "/scheduler/cron/ordinary/callback",
-            json=body(db, created),
-            headers={"x-user-id": "alice", "x-source-id": "bank"},
+            json=params,
+            headers=headers,
         )
     assert response.status_code == 202
     dispatch.assert_awaited_once_with(response.json()["execution_id"])
+    row = await db.fetch_one(
+        "SELECT dispatch_meta_json FROM swe_cron_execution_runs",
+    )
+    assert json.loads(row["dispatch_meta_json"]).get("b3_trace_id") == (
+        upstream_b3 if has_b3_header else None
+    )
 
 
 @pytest.mark.asyncio
@@ -188,8 +202,13 @@ async def test_normal_callback_is_independent_but_explicit_stale_time_is_rejecte
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "b3_trace_id",
+    [None, "8267fd70bacf497704fec30eaa353979"],
+)
 async def test_batch_freezes_members_and_preserves_pause_semantics(
     callback_setup,
+    b3_trace_id,
 ):
     from scheduler.app.services.cron.managed.distribution import BroadcastStore
     from scheduler.app.services.cron.managed.distribution_worker import (
@@ -217,7 +236,12 @@ async def test_batch_freezes_members_and_preserves_pause_semantics(
         db,
         clock=lambda: datetime(2026, 10, 15, 23, tzinfo=timezone.utc),
     )
-    result = await service.accept(caller, command, "batch")
+    result = await service.accept(
+        caller,
+        command,
+        "batch",
+        b3_trace_id=b3_trace_id,
+    )
     assert result["enqueued_intents"] == 3
     assert (
         db.conn.execute(
@@ -244,6 +268,13 @@ async def test_batch_freezes_members_and_preserves_pause_semantics(
             "SELECT dispatch_meta_json FROM swe_cron_execution_runs",
         ).fetchall()
     )
+    b3_ids = {
+        json.loads(row[0]).get("b3_trace_id")
+        for row in db.conn.execute(
+            "SELECT dispatch_meta_json FROM swe_cron_execution_runs",
+        )
+    }
+    assert b3_ids == {b3_trace_id}
 
 
 @pytest.mark.asyncio

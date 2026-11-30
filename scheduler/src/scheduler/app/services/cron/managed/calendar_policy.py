@@ -18,6 +18,7 @@ class TriggerObservation:
     receipt_id: str
     now: datetime
     calendar: dict
+    b3_trace_id: str | None = None
 
 
 async def admission(spec, logical, calendar, definition_version):

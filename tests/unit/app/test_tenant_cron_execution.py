@@ -250,7 +250,11 @@ async def test_prepare_agent_execution_uses_b3_dispatch_meta(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_prepare_agent_execution_splits_batch_trace_from_b3(monkeypatch):
+@pytest.mark.parametrize("managed", [False, True])
+async def test_prepare_agent_execution_splits_batch_trace_from_b3(
+    monkeypatch,
+    managed,
+):
     executor = CronExecutor(
         runner=_Runner(),
         channel_manager=_ChannelManager(),
@@ -278,7 +282,10 @@ async def test_prepare_agent_execution_splits_batch_trace_from_b3(monkeypatch):
             "user-a",
             "session-a",
             {
-                "source": " dispatch_service ",
+                "source": (
+                    "managed_scheduler" if managed else " dispatch_service "
+                ),
+                "protocol": "scheduler_managed_v1" if managed else "",
                 "intent_id": 7,
                 "batch_id": " batch-1 ",
                 "dispatch_attempt": 2,
@@ -295,7 +302,75 @@ async def test_prepare_agent_execution_splits_batch_trace_from_b3(monkeypatch):
     assert req["trace_id"] == observed["trace_id"]
     assert req["trace_attach_existing"] is True
     assert req["b3_trace_id"] == "8267fd70bacf497704fec30eaa353979"
-    assert req["passthrough_headers"] == passthrough_headers
+    assert req["passthrough_headers"] == (
+        {
+            "x-b3-traceid": observed["b3_trace_id"],
+            "X-B3-Spanid": "32befd146889a61a",
+        }
+        if managed
+        else passthrough_headers
+    )
+
+
+@pytest.mark.parametrize(
+    "upstream_b3",
+    [None, "8267fd70bacf497704fec30eaa353979"],
+)
+def test_managed_execution_discards_b3_from_job_definition(upstream_b3):
+    executor = CronExecutor(
+        runner=_Runner(),
+        channel_manager=_ChannelManager(),
+    )
+    job = _build_agent_job("/tmp/tenant-a/workspaces/alpha")
+    job = job.model_copy(
+        update={
+            "dispatch": job.dispatch.model_copy(
+                update={"meta": {"b3_trace_id": "stored-dispatch-id"}},
+            ),
+            "request": job.request.model_copy(
+                update={
+                    "b3_trace_id": "stored-request-id",
+                    "b3_context": {"X-B3-Traceid": "stored-context-id"},
+                    "channel_meta": {
+                        "b3_trace_id": "stored-channel-id",
+                        "b3_context": {"X-B3-Traceid": "stored-channel-id"},
+                        "passthrough_headers": {
+                            "X-Header-X-B3-Traceid": "stored-channel-id",
+                            "X-Other": "ok",
+                        },
+                        "other": "kept",
+                    },
+                },
+            ),
+        },
+    )
+    persisted_meta = {
+        "protocol": "scheduler_managed_v1",
+        "passthrough_headers": {"cron_job_id": job.id, "b3": "live-single"},
+    }
+    if upstream_b3 is not None:
+        persisted_meta["b3_trace_id"] = upstream_b3
+    context = executor._prepare_execution_context(job, persisted_meta)
+    _, traced_b3 = executor_module._resolve_dispatch_trace_ids(
+        context.dispatch_meta,
+    )
+    assert traced_b3 == upstream_b3
+
+    req = executor._build_base_agent_request(job, "user-a", "session-a")
+    executor_module._apply_dispatch_passthrough_headers(
+        req,
+        context.dispatch_meta,
+    )
+    assert req.get("b3_trace_id") == upstream_b3
+    assert "b3_context" not in req
+    assert req["channel_meta"] == {
+        "passthrough_headers": {"X-Other": "ok"},
+        "other": "kept",
+    }
+    expected = {"cron_job_id": job.id, "b3": "live-single"}
+    if upstream_b3:
+        expected["x-b3-traceid"] = upstream_b3
+    assert req["passthrough_headers"] == expected
 
 
 @pytest.mark.asyncio
@@ -415,6 +490,15 @@ def test_malformed_dispatch_identity_is_not_a_batch(dispatch_meta) -> None:
                 "external_execution_id": "trace-1",
             },
             False,
+        ),
+        (
+            {
+                "source": "managed_scheduler",
+                "protocol": "scheduler_managed_v1",
+                "cron_execution_key": "managed-run-1",
+                "b3_trace_id": "8267fd70bacf497704fec30eaa353979",
+            },
+            True,
         ),
     ],
 )

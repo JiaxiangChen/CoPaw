@@ -83,8 +83,10 @@ class _Trace:
 
     def __init__(self):
         self.ended = []
+        self.started = []
 
-    async def start_trace(self, **_kwargs):
+    async def start_trace(self, **kwargs):
+        self.started.append(kwargs)
         return "trace-1"
 
     async def emit_skill_invocation(self, **_kwargs):
@@ -128,6 +130,10 @@ async def test_workflow_adapter_persists_result_once_and_returns_cron_result(
             self.calls += 1
             assert _kwargs["secrets"] == {"auth_token": "target-token"}
             assert _kwargs["runtime"]["trace_id"] == "trace-1"
+            assert (
+                _kwargs["runtime"]["b3_trace_id"]
+                == "8267fd70bacf497704fec30eaa353979"
+            )
             assert _kwargs["runtime"]["cron_job_id"] == "job-1"
             assert _kwargs["runtime"]["job_id"] == "job-1"
             return WorkflowOutcome(
@@ -152,6 +158,8 @@ async def test_workflow_adapter_persists_result_once_and_returns_cron_result(
         trace_manager=lambda: trace,
     )
     dispatch_meta = {
+        "protocol": "scheduler_managed_v1",
+        "b3_trace_id": "8267fd70bacf497704fec30eaa353979",
         "scheduled_fire_at": "2026-09-24T09:00:00+08:00",
         "trace_id": "untrusted-trace",
         "cron_job_id": "untrusted-job",
@@ -161,6 +169,9 @@ async def test_workflow_adapter_persists_result_once_and_returns_cron_result(
     second = await executor.execute(_job(), dispatch_meta)
 
     assert first.trace_id == "trace-1"
+    assert (
+        trace.started[0]["b3_trace_id"] == "8267fd70bacf497704fec30eaa353979"
+    )
     assert first.output_preview == "报告已生成"
     assert first.execution_meta["workflow"]["version"] == 2
     assert len(session.state["task_messages"]) == 1
@@ -206,7 +217,7 @@ async def test_batch_workflow_without_frozen_version_fails_closed():
         session=_Session(),
         channel_manager=SimpleNamespace(),
         env_loader=lambda _job: {"sapId": "user-1"},
-        trace_manager=lambda: _Trace(),
+        trace_manager=_Trace,
     )
 
     with pytest.raises(ValueError, match="version"):
@@ -252,7 +263,7 @@ async def test_trace_cleanup_failure_keeps_workflow_success():
         channel_manager=SimpleNamespace(),
         engine=_Engine(),
         env_loader=lambda _job: {"sapId": "user-1"},
-        trace_manager=lambda: _FailingTrace(),
+        trace_manager=_FailingTrace,
     )
 
     result = await executor.execute(_job())
@@ -293,7 +304,7 @@ async def test_cancelled_trace_cleanup_preserves_completed_workflow():
         channel_manager=SimpleNamespace(),
         engine=_Engine(),
         env_loader=lambda _job: {"sapId": "user-1"},
-        trace_manager=lambda: _CancelledTrace(),
+        trace_manager=_CancelledTrace,
     )
 
     result = await executor.execute(_job())
@@ -480,7 +491,7 @@ async def test_workflow_success_updates_task_and_monitor_execution():
         channel_manager=SimpleNamespace(),
         engine=_Engine(),
         env_loader=lambda _job: {"sapId": "user-1"},
-        trace_manager=lambda: _Trace(),
+        trace_manager=_Trace,
     )
     monitor = _Monitor()
     manager._monitor_sync_client = monitor

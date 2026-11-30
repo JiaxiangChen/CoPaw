@@ -11,7 +11,10 @@ from .managed_cron import caller_identity
 from .managed_cron_management import require_managed_runtime
 from ..database import connection
 from ..services.cron.managed.contracts import ManagedCronNotFound
-from ..services.cron.managed.executions import ExecutionConflict
+from ..services.cron.managed.executions import (
+    ExecutionConflict,
+    incoming_b3_trace_id,
+)
 from ..services.cron.managed.external_query import ExternalManagedJobs
 from ..services.cron.managed.identity import (
     CallerIdentity,
@@ -93,12 +96,17 @@ async def list_external_jobs(request: Request):
 )
 async def run_external_batch(
     body: BatchRunRequest,
+    request: Request,
     caller: CallerIdentity = Depends(caller_identity),
     service: ManagedSchedulingService = Depends(scheduling_service),
 ):
     """沿用可信网关身份及任务归属，按父任务登记整批执行。"""
     try:
-        result = await service.run_batch(caller, body.job_id)
+        result = await service.run_batch(
+            caller,
+            body.job_id,
+            b3_trace_id=incoming_b3_trace_id(request.headers),
+        )
     except ManagedCronNotFound as error:
         raise HTTPException(404, "cron_job_not_found") from error
     except BatchAlreadyActive as error:

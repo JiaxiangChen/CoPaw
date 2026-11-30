@@ -8,7 +8,7 @@ import inspect
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping, cast
 from uuid import uuid4
 
 from swe.envs.runtime import load_tenant_runtime_env
@@ -148,6 +148,8 @@ class WorkflowCronExecutor:
         if job.task_type != "workflow" or not job.workflow_binding_id:
             raise ValueError("workflow job requires workflow_binding_id")
         meta = dict(dispatch_meta or {})
+        managed = meta.get("protocol") == "scheduler_managed_v1"
+        b3_trace_id = meta.get("b3_trace_id") if managed else None
         trace = self._trace_manager()
         trace_id = ""
         span_id = ""
@@ -167,7 +169,11 @@ class WorkflowCronExecutor:
             scope_id=job.scope_id,
         ):
             try:
-                trace_id = await self._start_trace(trace, job)
+                trace_id = await self._start_trace(
+                    trace,
+                    job,
+                    b3_trace_id=b3_trace_id,
+                )
                 config = await self._load_config(job, meta)
                 execution_meta["workflow"].update(
                     {
@@ -190,12 +196,13 @@ class WorkflowCronExecutor:
                 result = await self._engine.execute(
                     config,
                     env=env,
-                    secrets=secrets,
+                    secrets=cast(Mapping[str, str], secrets),
                     target_user_id=target.user_id,
                     runtime={
                         "job_id": job.id,
                         "cron_job_id": job.id,
                         "trace_id": trace_id,
+                        **({"b3_trace_id": b3_trace_id} if managed else {}),
                         "tenant_id": job.tenant_id,
                         "source_id": job.source_id,
                         "user_id": target.user_id,
@@ -249,7 +256,12 @@ class WorkflowCronExecutor:
         )
 
     @staticmethod
-    async def _start_trace(trace: Any, job: CronJobSpec) -> str:
+    async def _start_trace(
+        trace: Any,
+        job: CronJobSpec,
+        *,
+        b3_trace_id: str | None = None,
+    ) -> str:
         if trace is None or not getattr(trace, "enabled", False):
             return ""
         target = job.dispatch.target
@@ -262,6 +274,7 @@ class WorkflowCronExecutor:
                 user_name=job.tenant_name,
                 bbk_id=job.bbk_id,
                 session_name=job.name,
+                b3_trace_id=b3_trace_id,
             )
         except Exception:
             logger.warning(
