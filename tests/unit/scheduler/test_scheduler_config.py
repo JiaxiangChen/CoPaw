@@ -132,6 +132,7 @@ def test_scheduler_env_defaults_load_package_json(monkeypatch) -> None:
         "SCHEDULER_LOG_LEVEL",
         "SCHEDULER_OPENAPI_DOCS",
         "SCHEDULER_DB_NAME",
+        "SCHEDULER_CRON_DISPATCHED_STALE_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -141,6 +142,7 @@ def test_scheduler_env_defaults_load_package_json(monkeypatch) -> None:
     assert os.environ["SCHEDULER_LOG_LEVEL"] == "debug"
     assert os.environ["SCHEDULER_OPENAPI_DOCS"] == "true"
     assert os.environ["SCHEDULER_DB_NAME"] == "copaw_dev"
+    assert loaded["SCHEDULER_CRON_DISPATCHED_STALE_SECONDS"] == "7200"
 
 
 def test_scheduler_envs_load_without_overwriting_process_env(

@@ -4,6 +4,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
+from ..scheduling_service import configured_dispatched_stale_seconds
 from .batch_failures import display_error_messages, member_rows
 from .batch_follow import read_batch_follow_level
 from .batch_members import MEMBERS, RECEIPTS, BatchRelationUnavailable
@@ -20,7 +21,6 @@ from .storage import transaction, update
 
 logger = logging.getLogger(__name__)
 RETRY_DELAY_SECONDS = 300
-SUBTASK_TIMEOUT_SECONDS = 7800
 
 
 def _naive(value):
@@ -33,6 +33,9 @@ class AutoBatchRetry:
         self.db = db
         self.limit = limit
         self.clock = clock or utc_now
+        self.subtask_timeout = timedelta(
+            seconds=max(60, configured_dispatched_stale_seconds()),
+        )
         self.retry_overrides = retry_overrides
         self.after = 0
 
@@ -91,7 +94,7 @@ class AutoBatchRetry:
             (
                 after,
                 *params,
-                self.clock() - timedelta(seconds=SUBTASK_TIMEOUT_SECONDS),
+                self.clock() - self.subtask_timeout,
                 self.limit,
             ),
         )
@@ -178,8 +181,9 @@ class AutoBatchRetry:
         }:
             return False
         started = row["started_at"] or row["accepted_at"]
-        if started is None or self.clock() < _naive(started) + timedelta(
-            seconds=SUBTASK_TIMEOUT_SECONDS,
+        if (
+            started is None
+            or self.clock() < _naive(started) + self.subtask_timeout
         ):
             return False
         values = {

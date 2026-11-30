@@ -86,9 +86,16 @@ Worker 调整按子任务采样前，在共库核对并补齐 [反馈统计列](
 - `SCHEDULER_MANAGED_RECOVERY_LIMIT` 可选，默认 `32`，取值 `1`–`200`。每个模型池和直派队列每轮各最多取这么多条派发候选，广播、删除、暂停也使用该值作为分页上限。当日失败补跑的每页上限取该值与 `100` 中的较小值。模型池有效 Worker 大于 32 时建议调到不小于最大池容量。配置缺失时使用 32，非法值回退 32 并记录告警。
 - `SCHEDULER_MANAGED_RECOVERY_INTERVAL_SECONDS` 可选，默认 `2`，取值 `1`–`60`。恢复巡检每轮结束后等待的秒数，实际周期为本轮耗时加该值。调小让派发更快跟上 Worker 释放，调大降低数据库轮询频率；缺失或非法值回退 2 并打一条告警。
 - `SCHEDULER_MANAGED_SWE_READ_TIMEOUT_SECONDS` 可选，默认 `20`，接受正整数秒，超过 30 秒时按 30 秒计。Scheduler 发往 SWE 的 `/api/internal/cron/managed/execute`、`/recover`、`/rechecks/execute` 和 `/rechecks/recover` 共用此读取超时。缺失或非法值使用 20 秒。连接、写入和连接池等待各为 10 秒。调整后重启 Scheduler。调大时需核对网关超时，并为 30 秒的派发租约留出余量，否则可能出现跨实例重复发起请求。
+- `SCHEDULER_CRON_DISPATCHED_STALE_SECONDS` 同时用于旧版派发回收的默认阈值和新版批成员等待子任务的超时。单位为秒，默认 `7200`，有效最小值为 `60`。旧版有模型池策略时优先使用策略中的 `stale_execution_seconds`。新版从主任务开始时间计时，达到阈值后将符合条件的在途记录结算为 `cron_async_subtasks_timeout` 并释放 Worker 占用。调整后重启 Scheduler。
+- `SCHEDULER_CRON_ACCEPTED_MAX_RETRIES` 控制新版任务在 `accepted` 后可以使用同一个 `execution_id` 重派的次数。默认 `20`，最小值为 `1`，调整后重启 Scheduler。已有的 `transport_redelivery` 事件计入上限，首次受理及之前的派发不计入。最后一次重派的租约到期后，仍是 `accepted` 的记录会收敛为 `error`，错误码为 `cron_accepted_dispatch_retry_exhausted`，无需改表。该错误不允许批成员自动重试、人工重试或当日失败补跑。批调度看板显示「派发失败，请检查技能配置」。
+- 批调度看板的「当前 Worker 占用」支持来源管理员清理已确认的占用。模型池筛选作用于全部分页；提交时跳过已经结束或尝试次数已变化的记录。清理释放共享名额，将执行结果收敛为失败，原因显示「worker清理」。已启动的任务可能继续在后台执行。清理记录禁止自动重试、人工重试和当日失败补跑。部署 Scheduler、Monitor 和 Console，无需改表。
 - 沿用可信网关身份：X-User-Id 为真实操作者，X-Tenant-Id/X-Source-Id/X-Agent-Id 为目标任务。角色由网关核验，不手工伪造 manager/admin。三服务共库不代表工作区/会话/产物共盘，必须验证同一身份路由到可访问实际资源的 SWE 实例。
 - 外部平台已确认只传注册参数解码后的固定 Body、不传 Header。新版回调也保留 jobParam 编码封装兼容。平台注册引用、完整任务身份及 scope 须匹配共库记录；平台入口沿用可信内网边界，数据库引用核验本身不是来源认证。平台未确认时区字段，注册 payload 沿用既有协议；本轮至少验证 Asia/Shanghai，不能据此承诺任意时区的平台触发正确。
 - 2026-10-17用户确认平台没有注册查询接口：无已保存平台ID按注册失败处理，错误码platform_registration_failed，原操作人工retry再次新增；已有ID只续办后续步骤。可能留下重复/孤立定时器，删除只能关闭已知ID，验收时须知晓此风险，不再等待平台查回协议。
+
+新版 Scheduler 从触发请求的 `X-B3-Traceid` 请求头取上游追踪 ID，并保存到执行元数据。同批成员共用触发请求的值，系统自动重试沿用当前执行的值。人工批重试和当日补跑使用各自请求的 `X-B3-Traceid`，请求缺失时留空。当日补跑随调用事件持久化该值，供后台扫描使用。SWE 启用追踪时，Agent、Text 和 Workflow 都把该值写入 `swe_tracing_traces.b3_trace_id`，各次执行仍使用独立的 `trace_id`。Scheduler 派发给 SWE、Agent 请求 HTTP/SSE MCP 以及 Workflow 请求配置的业务接口时，都用 `X-B3-Traceid` 透传已保存的值。
+
+新版执行的 `X-B3-Traceid` 以执行记录中的上游值为准，缺失时省略该头。`b3`、`X-B3-Spanid` 等其他请求头沿用各链路原有的转发规则。
 
 ## Postman 准备
 

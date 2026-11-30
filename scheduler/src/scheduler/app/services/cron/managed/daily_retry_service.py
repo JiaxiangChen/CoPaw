@@ -161,11 +161,13 @@ class DailyFailureRetry:
             max_attempts = max_batch_attempts(overrides, row["source_id"])
             async with transaction(self.db) as tx:
                 call = await self.calls.locked(tx, call_id, owner)
+                call["b3_trace_id"] = filters.b3_trace_id if filters else None
                 current, locked, member, receipt = await lock_retry(
                     tx,
                     row,
                     prepared,
-                    verify_membership=filters is not None,
+                    verify_membership=filters is not None
+                    and filters.has_task_filter,
                 )
                 if locked is None:
                     reason = "cron_daily_retry_execution_missing"

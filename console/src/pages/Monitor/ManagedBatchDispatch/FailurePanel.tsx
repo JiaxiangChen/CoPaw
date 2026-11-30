@@ -96,7 +96,9 @@ export default function FailurePanel({
 
   const startInGroup = firstRow - offset;
   const pageItems = group?.slice(startInGroup, startInGroup + pageSize);
-  const danger = group?.some((item) =>
+  const retryableItems =
+    group?.filter((item) => item.retryable !== false) ?? [];
+  const danger = retryableItems.some((item) =>
     [
       "other",
       "outcome_unknown",
@@ -109,16 +111,16 @@ export default function FailurePanel({
     (!pending &&
       (preview.loading ||
         !types.length ||
-        !group?.length ||
+        !retryableItems.length ||
         (danger && !stopped)));
   const retryLabel = pending
     ? "核对并重提原请求"
-    : `重试本组的 ${group?.length || 0} 个失败成员`;
+    : `重试本组的 ${retryableItems.length} 个失败成员`;
   const retry = async () => {
     if (blocked || locked.current) return;
     const command = pending || {
       request_id: crypto.randomUUID(),
-      candidates: retryCandidates(group!),
+      candidates: retryCandidates(retryableItems),
       confirm_stopped: stopped,
     };
     locked.current = true;
@@ -191,7 +193,7 @@ export default function FailurePanel({
         {matchedCount > RETRY_GROUP_SIZE && !!group?.length && (
           <Alert
             type="info"
-            message={`共 ${matchedCount} 个匹配成员。当前重试范围为第 ${
+            message={`共 ${matchedCount} 个匹配成员。当前分组为第 ${
               offset + 1
             }–${offset + group.length} 条，每次最多 ${RETRY_GROUP_SIZE} 个。`}
           />
@@ -295,10 +297,12 @@ export default function FailurePanel({
                 title: "类型",
                 width: 180,
                 ellipsis: true,
-                render: (_, item) =>
-                  item.transport_only
+                render: (_, item) => {
+                  if (item.retryable === false) return "不可重试";
+                  return item.transport_only
                     ? "运输重投（保留快照）"
-                    : "业务重试（新快照）",
+                    : "业务重试（新快照）";
+                },
               },
             ]}
           />

@@ -10,6 +10,7 @@ from starlette.background import BackgroundTask
 
 from .managed_cron_management import management_database
 from ..services.cron.managed.contracts import ManagedCronNotFound
+from ..services.cron.managed.executions import incoming_b3_trace_id
 from ..services.cron.managed.identity import CallerIdentity
 from ..services.cron.managed.scheduling import ManagedSchedulingService
 
@@ -81,7 +82,12 @@ async def accept_callback(request, body, kind, service):
     try:
         params = callback_params(body)
         caller = callback_caller(request.headers, params)
-        result = await service.accept(caller, params, kind)
+        result = await service.accept(
+            caller,
+            params,
+            kind,
+            b3_trace_id=incoming_b3_trace_id(request.headers),
+        )
         worker = getattr(request.app.state, "managed_cron_worker", None)
         dispatch = None
         if (

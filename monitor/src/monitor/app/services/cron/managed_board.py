@@ -6,6 +6,11 @@ import json
 from . import managed_board_sql as sql
 from ...models.managed_board import BoardDetailQuery
 
+ACCEPTED_DISPATCH_RETRY_EXHAUSTED = "cron_accepted_dispatch_retry_exhausted"
+ACCEPTED_DISPATCH_FAILURE_MESSAGE = "派发失败，请检查技能配置"
+WORKER_CLEARED = "cron_worker_cleared"
+WORKER_CLEARED_MESSAGE = "worker清理"
+
 
 class ManagedBoardUnavailable(RuntimeError):
     """关系或表不可用时不能返回假空数据。"""
@@ -110,6 +115,10 @@ def member_item(row):
 
 def member_error_message(row):
     code = row.get("settled_error_code") or row.get("error_code")
+    if code == WORKER_CLEARED:
+        return WORKER_CLEARED_MESSAGE
+    if row.get("error_code") == ACCEPTED_DISPATCH_RETRY_EXHAUSTED:
+        return ACCEPTED_DISPATCH_FAILURE_MESSAGE
     if code == "cron_async_subtasks_failed":
         code = "子任务执行失败"
     if (

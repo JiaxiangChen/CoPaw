@@ -702,6 +702,74 @@ def test_runtime_module_builds_mcp_clients_with_request_scope() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "upstream_b3",
+    [None, "8267fd70bacf497704fec30eaa353979"],
+)
+def test_managed_cron_mcp_uses_captured_upstream_b3_trace_id(
+    upstream_b3,
+) -> None:
+    from swe.app.runner import query_runtime
+    from swe.config.config import MCPClientConfig, MCPConfig
+
+    config = MCPConfig(
+        clients={
+            "tool": MCPClientConfig(
+                name="tool",
+                transport="streamable_http",
+                url="https://mcp.example.test/mcp",
+                headers={
+                    "x-b3-traceid": "configured-id",
+                    "B3": "configured-single",
+                    "X-B3-Spanid": "configured-span",
+                    "X-Static": "static",
+                },
+            ),
+        },
+    )
+    request = query_runtime.AgentRequest.model_validate(
+        {
+            "input": [],
+            "session_id": "session-1",
+            "user_id": "user-1",
+            "cron_dispatch_protocol": "scheduler_managed_v1",
+            "b3_trace_id": upstream_b3,
+        },
+    )
+
+    def build_clients(mcp_config, **kwargs):
+        assert mcp_config.clients["tool"].headers == {
+            "B3": "configured-single",
+            "X-B3-Spanid": "configured-span",
+            "X-Static": "static",
+        }
+        expected = {"b3": "gateway-single"}
+        if upstream_b3:
+            expected["X-B3-Traceid"] = upstream_b3
+        assert kwargs["passthrough_headers"] == expected
+        return ["mcp"]
+
+    clients = []
+    query_runtime.build_runtime_mcp_clients(
+        clients,
+        agent_config=SimpleNamespace(mcp=config),
+        tenant_id="tenant-1",
+        user_id="user-1",
+        passthrough_headers={
+            "X-B3-Traceid": "gateway-id",
+            "b3": "gateway-single",
+        },
+        session_id="session-1",
+        chat_id="chat-1",
+        trace_id="local-trace-id",
+        frozen_tools_by_key={},
+        build_lazy_clients=build_clients,
+        request=request,
+    )
+    assert clients == ["mcp"]
+    assert config.clients["tool"].headers["x-b3-traceid"] == "configured-id"
+
+
 @pytest.mark.asyncio
 async def test_blocked_runtime_cleanup_updates_chat_before_closing_mcp(
     monkeypatch,

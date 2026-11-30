@@ -1,6 +1,8 @@
+# -*- coding: utf-8 -*-
 """Source-scoped failure previews and audited single-attempt manual retries."""
 
 import json
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Mapping
 
@@ -9,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from scheduler.app.database import get_db_connection
 from .dispatch_gate import lock_batch_control, read_batch_identity
 from .batch_run_state import RunStateNotReady
+from .managed.dispatch_events import WORKER_CLEARED_MESSAGE
 
 # Ordered, narrow signatures shared by Python classification and SQL counts.
 FAILURE_RULES = (
@@ -149,7 +152,10 @@ async def failure_preview(source: str, batch: str, types: list[str]) -> dict:
 
 
 async def retry_failed(
-    source: str, batch: str, actor: str, body: RetryRequest
+    source: str,
+    batch: str,
+    actor: str,
+    body: RetryRequest,
 ) -> dict:
     db = get_db_connection()
     identity = await read_batch_identity(db, batch, source)
@@ -219,6 +225,8 @@ async def _retry_candidate(cur, source, batch, actor, candidate, body, now):
         if isinstance(rows[0], Mapping)
         else rows[0][0]
     ) or ""
+    if error == WORKER_CLEARED_MESSAGE:
+        return 0
     category = classify_failure(error)
     if category in STOP_TYPES and not body.confirm_stopped:
         raise ValueError("请核对旧执行，并确认旧执行已停止")
@@ -255,34 +263,11 @@ async def _retry_candidate(cur, source, batch, actor, candidate, body, now):
     return 1
 
 
-async def _refresh_batch(cur, source, batch, now):
-    await cur.execute(
-        "SELECT COUNT(*) AS total, "
-        "SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS done, "
-        "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed, "
-        "SUM(CASE WHEN status IN ('skipped','cancelled') THEN 1 ELSE 0 END) AS skipped, "
-        "SUM(CASE WHEN status IN ('claimed','acknowledged','dispatched') "
-        "THEN 1 ELSE 0 END) AS running, "
-        "SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending "
-        "FROM swe_cron_dispatch_intents WHERE source_id=%s AND batch_id=%s",
-        (source, batch),
-    )
-    rows = await cur.fetchall()
-    row = rows[0]
+async def _refresh_batch(cur, source, batch, now, *, current_read=False):
     values = (
-        [
-            row[k]
-            for k in (
-                "total",
-                "done",
-                "failed",
-                "skipped",
-                "running",
-                "pending",
-            )
-        ]
-        if isinstance(row, Mapping)
-        else row
+        await _locked_batch_counts(cur, source, batch)
+        if current_read
+        else await _batch_counts(cur, source, batch)
     )
     total, done, failed, skipped, running, pending = (
         int(v or 0) for v in values
@@ -318,6 +303,59 @@ async def _refresh_batch(cur, source, batch, now):
             source,
             batch,
         ),
+    )
+
+
+async def _batch_counts(cur, source, batch):
+    await cur.execute(
+        "SELECT COUNT(*) AS total, "
+        "SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS done, "
+        "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed, "
+        "SUM(CASE WHEN status IN ('skipped','cancelled') THEN 1 ELSE 0 END) AS skipped, "
+        "SUM(CASE WHEN status IN ('claimed','acknowledged','dispatched') "
+        "THEN 1 ELSE 0 END) AS running, "
+        "SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending "
+        "FROM swe_cron_dispatch_intents WHERE source_id=%s AND batch_id=%s",
+        (source, batch),
+    )
+    rows = await cur.fetchall()
+    row = rows[0]
+    return (
+        [
+            row[k]
+            for k in (
+                "total",
+                "done",
+                "failed",
+                "skipped",
+                "running",
+                "pending",
+            )
+        ]
+        if isinstance(row, Mapping)
+        else row
+    )
+
+
+async def _locked_batch_counts(cur, source, batch):
+    # 清理事务可能已有旧读视图，用当前记录重算批次结果。
+    await cur.execute(
+        "SELECT status FROM swe_cron_dispatch_intents "
+        "WHERE source_id=%s AND batch_id=%s "
+        "AND source_id COLLATE utf8mb4_bin=%s FOR UPDATE",
+        (source, batch, source),
+    )
+    rows = await cur.fetchall()
+    counts = Counter(
+        row["status"] if isinstance(row, Mapping) else row[0] for row in rows
+    )
+    return (
+        len(rows),
+        counts["completed"],
+        counts["failed"],
+        counts["skipped"] + counts["cancelled"],
+        counts["claimed"] + counts["acknowledged"] + counts["dispatched"],
+        counts["pending"],
     )
 
 

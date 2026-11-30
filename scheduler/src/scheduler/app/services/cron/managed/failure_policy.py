@@ -3,13 +3,18 @@
 
 import json
 
-from .dispatch_events import failure_type
+from .dispatch_events import (
+    ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
+    WORKER_CLEARED,
+    failure_type,
+)
 
 MODEL_ERROR_TYPE = "Prompt"
 MAIN_ERROR_EXCLUSIONS = (
     "cron auth user_info is expired",
     "workflow sapid does not match target user",
     "技能任务结果不可用",
+    ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
 )
 
 
@@ -41,6 +46,11 @@ def _history_matches(run, history):
 
 def is_model_failure(run, history=None):
     """A correlated Prompt subtask failure or an existing retryable main error."""
+    if WORKER_CLEARED in (
+        run.get("error_code"),
+        run.get("settled_error_code"),
+    ):
+        return False
     child_failed_with_model = (
         _history_matches(run, history)
         and history.get("status") == "success"
@@ -107,7 +117,11 @@ def worker_model_failure_sql(run_alias="r", history_alias="h"):
         f"AND {history_alias}.async_status='error' "
         f"AND INSTR(COALESCE({history_alias}.error_type,'') COLLATE utf8mb4_bin,'Prompt')>0)"
     )
-    return f"COALESCE(({main_error} OR {child_error}),0)"
+    cleared = " OR ".join(
+        f"COALESCE({run_alias}.{name},'')='{WORKER_CLEARED}'"
+        for name in ("error_code", "settled_error_code")
+    )
+    return f"COALESCE((NOT ({cleared}) AND ({main_error} OR {child_error})),0)"
 
 
 def worker_history_join_sql(run_alias="r", history_alias="h"):

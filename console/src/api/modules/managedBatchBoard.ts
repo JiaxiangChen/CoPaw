@@ -152,6 +152,7 @@ export interface FailureMember extends RetryCandidate {
   failure_type: string;
   status: string;
   transport_only: boolean;
+  retryable?: boolean;
   execution_definition_version: number;
 }
 export interface ManagedFailurePreview {
@@ -181,6 +182,10 @@ export interface ManagedRetryResult {
 export interface ManagedWorkerPool {
   provider_id: string;
   model_id: string;
+}
+export interface WorkerCleanupTargets {
+  managed: string[];
+  legacy: { id: string; attempt_count: number; batch_id: string }[];
 }
 
 export interface ManagedWorkerOccupant extends ManagedWorkerPool {
@@ -219,6 +224,7 @@ export interface ManagedWorkerTrends {
 type Filters = Record<string, string | number | boolean | undefined>;
 const MONITOR = "/monitor/cron/managed-dispatch";
 const SCHEDULER = "/scheduler/cron/managed-dispatch/batches";
+const WORKER_CLEANUP = "/scheduler/cron/managed-dispatch/workers/cleanup";
 const idPath = (id: string) => encodeURIComponent(id);
 function call<T>(
   source: string,
@@ -311,6 +317,14 @@ export const managedBatchBoard = {
       filters,
       signal,
     ),
+  previewWorkerCleanup: (source: string, pool?: ManagedWorkerPool) =>
+    call<WorkerCleanupTargets>(source, WORKER_CLEANUP, { ...pool }),
+  cleanupWorkers: (source: string, targets: WorkerCleanupTargets) =>
+    request<{ cleared: number; skipped: number }>(WORKER_CLEANUP, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+      body: JSON.stringify(targets),
+    }),
   workerTrends: (source: string, filters: Filters, signal?: AbortSignal) =>
     call<ManagedWorkerTrends>(
       source,

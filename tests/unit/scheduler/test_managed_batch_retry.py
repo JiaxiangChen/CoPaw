@@ -86,10 +86,21 @@ async def test_new_result_switches_final_history_only_after_business_retry_finis
 
     db = callback_setup[0]
     caller, batch = await failed_batch(callback_setup)
+    upstream_b3 = "8267fd70bacf497704fec30eaa353979"
+    retry_b3 = "9267fd70bacf497704fec30eaa353979"
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET dispatch_meta_json=JSON_SET(dispatch_meta_json,'$.b3_trace_id',%s)",
+        (upstream_b3,),
+    )
     service = BatchRetryService(db)
     preview = await service.preview(caller, batch)
     command = retry_body(preview)
-    accepted = await service.retry(caller, batch, command)
+    accepted = await service.retry(
+        caller,
+        batch,
+        command,
+        b3_trace_id=retry_b3,
+    )
     assert accepted["queued"] == 1
     assert (
         db.conn.execute("SELECT is_final FROM swe_cron_executions").fetchone()[
@@ -102,6 +113,7 @@ async def test_new_result_switches_final_history_only_after_business_retry_finis
         "SELECT * FROM swe_cron_execution_runs WHERE execution_id=%s",
         (execution_id,),
     )
+    assert json.loads(run["dispatch_meta_json"])["b3_trace_id"] == retry_b3
     key = tuple(
         run[name] for name in ("tenant_id", "source_id", "agent_id", "job_id")
     )

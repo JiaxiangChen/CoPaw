@@ -6,6 +6,7 @@ import json
 import logging
 from uuid import uuid4
 
+from ..b3_headers import B3_TRACE_ID_META_KEY
 from .managed_results import ExecutionOutcome, TERMINAL, run_lease_expired
 from .models import CronJobSpec
 from .managed_models import load_managed_spec
@@ -207,10 +208,19 @@ class ManagedExecutionService:
                 "authorization",
                 "x-header-cookie",
                 "b3",
-                "x-b3-traceid",
                 "x-b3-spanid",
             }
         }
+        # 同次执行及重试都使用 Scheduler 已持久化的上游追踪 ID。
+        b3_trace_id = meta.get(B3_TRACE_ID_META_KEY)
+        if (
+            isinstance(b3_trace_id, str)
+            and 0 < len(b3_trace_id) <= 64
+            and all("!" <= char <= "~" for char in b3_trace_id)
+        ):
+            headers["x-b3-traceid"] = b3_trace_id
+        else:
+            meta.pop(B3_TRACE_ID_META_KEY, None)
         headers["cron_job_id"] = spec.id
         meta["passthrough_headers"] = headers
         meta["cron_execution_key"] = run["execution_id"]

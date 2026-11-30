@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """One synchronous JSON HTTP call for one workflow Scheduled Run attempt."""
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 
 from .models import WorkflowConfig, WorkflowValueMapping
+from ...b3_headers import B3_TRACE_ID_HEADER, is_b3_trace_id_header
 
 Renderer = Callable[[dict[str, Any]], str]
 ClientFactory = Callable[[float], httpx.AsyncClient]
@@ -63,13 +65,13 @@ def _read_path(document: Any, path: list[str | int]) -> Any:
         if isinstance(current, dict) and isinstance(segment, str):
             if segment not in current:
                 raise RuntimeError(
-                    f"workflow response field missing: {segment}"
+                    f"workflow response field missing: {segment}",
                 )
             current = current[segment]
         elif isinstance(current, list) and isinstance(segment, int):
             if segment < 0 or segment >= len(current):
                 raise RuntimeError(
-                    f"workflow response index missing: {segment}"
+                    f"workflow response index missing: {segment}",
                 )
             current = current[segment]
         else:
@@ -253,17 +255,24 @@ class WorkflowEngine:
         )
         if renderer is None:
             raise ValueError(
-                f"workflow renderer unavailable: {config.renderer_key}"
+                f"workflow renderer unavailable: {config.renderer_key}",
             )
 
         runtime_values = runtime or {}
         secret_values = secrets or {}
+        # 新版运行参数中的空值表示上游未提供 B3。
+        b3_trace_id = runtime_values.get("b3_trace_id")
         headers = {
             name: str(
-                _resolve_value(value, env, runtime_values, secret_values)
+                _resolve_value(value, env, runtime_values, secret_values),
             )
             for name, value in config.headers.items()
+            if not (
+                "b3_trace_id" in runtime_values and is_b3_trace_id_header(name)
+            )
         }
+        if b3_trace_id:
+            headers[B3_TRACE_ID_HEADER] = str(b3_trace_id)
         query = {
             name: _resolve_value(value, env, runtime_values, secret_values)
             for name, value in config.query.items()

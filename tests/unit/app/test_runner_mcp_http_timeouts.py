@@ -102,9 +102,14 @@ async def test_http_mcp_connect_uses_merged_headers(
                 name="demo",
                 transport=transport,
                 url=f"https://mcp.example.test/{transport}",
-                headers={"X-Static": "static"},
+                headers={
+                    "X-Static": "static",
+                },
             ),
-            passthrough_headers={"Authorization": "Bearer test-token"},
+            passthrough_headers={
+                "Authorization": "Bearer test-token",
+                "X-B3-Traceid": "8267fd70bacf497704fec30eaa353979",
+            },
         )
 
     await client.connect()
@@ -112,6 +117,7 @@ async def test_http_mcp_connect_uses_merged_headers(
         expected_headers = {
             "X-Static": "static",
             "Authorization": "Bearer test-token",
+            "X-B3-Traceid": "8267fd70bacf497704fec30eaa353979",
             "x-swe-tenant-id": "tenant-a",
             "tenantid": "tenant-a",
             "x-swe-source-id": "source-a",

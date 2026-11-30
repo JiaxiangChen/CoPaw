@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 HEADER_PREFIX = "x-header-"
@@ -27,6 +28,19 @@ B3_HEADER_NAMES = {
     "x-b3-timestamp": "X-B3-Timestamp",
     "x-b3-traceid": B3_TRACE_ID_HEADER,
 }
+
+
+def is_b3_trace_id_header(name: str) -> bool:
+    name = name.strip().lower().removeprefix(HEADER_PREFIX)
+    return name == B3_TRACE_ID_HEADER.lower()
+
+
+def without_b3_trace_id(headers: Mapping[str, str] | None) -> dict[str, str]:
+    return {
+        name: value
+        for name, value in (headers or {}).items()
+        if not is_b3_trace_id_header(name)
+    }
 
 
 def extract_b3_headers(headers: Any) -> dict[str, str]:
