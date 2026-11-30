@@ -106,13 +106,13 @@ function FilePreviewModal(props: FilePreviewModalProps) {
   const iframeState = useIframeStore((state) => state);
   const { userId, bbk, pageSource, platformSource } = iframeState;
   // 从当前页面 url 上获取 actvId（活动ID）
-  const {actvId, actvTyp} = useMemo(() => {
-    const params = new URLSearchParams(window.location.search);
-    return {
-      actvId: params.get("actvId") || "",
-      actvTyp: params.get("actvTyp") || "",
-    }
-  }, []);
+  const { actvId, actvTyp } = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      actvId: params.get("actvId") || "",
+      actvTyp: params.get("actvTyp") || "",
+    }
+  }, []);
   const [copied, setCopied] = useState(false);
   const [fullscreen, setFullscreen] = useState(presentation === "modal");
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -181,8 +181,8 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     ? activeTemplate?.templateId
       ? String(activeTemplate.templateId)
       : clawPlanFailed
-      ? templateId
-      : ""
+        ? templateId
+        : ""
     : templateId;
   const effectiveResultId = custUid
     ? activeTemplate?.resultId ?? (clawPlanFailed ? resultId : "")
@@ -338,21 +338,32 @@ function FilePreviewModal(props: FilePreviewModalProps) {
         bbkOrgId: urlParams?.bbkOrgId || bbk || "",
         custUid,
         pageSource: pageSource || "default",
-        platformSource: platformSource || "default",
-        actvId: actvId || "",
-        actvTyp: actvTyp || "",
+        platformSource: platformSource || "default",
+        actvId: actvId || "",
+        actvTyp: actvTyp || "",
       });
       if (res.data?.length) {
-        const sorted = [...res.data].sort((a, b) => a.sortOrder - b.sortOrder);
         const _curTemplateId = parseInt(templateId, 10);
-        sorted.forEach((item, index) => {
+        const currentExit = res.data.find((item) => item.templateId === _curTemplateId);
+        const planList = [...res.data].sort((a, b) => a.sortOrder - b.sortOrder);
+        if (!currentExit) {
+          planList.unshift(
+            {
+              templateId: _curTemplateId,
+              skillName: '客户个人方案',
+              resultId,
+              skillId: _curTemplateId + '',
+              sortOrder: 0,
+              failed: true
+            }
+          );
+        }
+        planList.forEach((item, index) => {
           item.key = item.templateId + item.resultId + index;
         });
-        setClawFilePlanList(sorted);
-        const initial =
-          sorted.find((item) => item.templateId === _curTemplateId) ||
-          sorted[0];
+        const initial = planList.find((item) => item.templateId === _curTemplateId);
         setActiveTemplate(initial);
+        setClawFilePlanList(planList);
         setClawPlanFailed(false);
       } else {
         setClawFilePlanList([]);
@@ -737,7 +748,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
         click: annotationController.annotationMode
           ? null
           : isHtmlPreview && enableClickTracking
-          ? {
+            ? {
               reporter: recordingEnabled
                 ? htmlPreviewEventsApi.recordClick
                 : () => undefined,
@@ -752,12 +763,12 @@ function FilePreviewModal(props: FilePreviewModalProps) {
                 )?.templateName;
               },
             }
-          : null,
+            : null,
         exposure:
           isHtmlPreview && recordingEnabled
             ? {
-                reporter: htmlPreviewEventsApi.recordClick,
-              }
+              reporter: htmlPreviewEventsApi.recordClick,
+            }
             : null,
       },
       [isHtmlPreview, enableClickTracking, enableListSnapshotTracking],
@@ -775,8 +786,8 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     presentation === "drawer" || presentation === "workspace"
       ? "100%"
       : fullscreen
-      ? "90vh"
-      : "500px";
+        ? "90vh"
+        : "500px";
 
   const renderPreviewContent = useMemo(() => {
     if (fileType === "previewable") {
@@ -784,8 +795,8 @@ function FilePreviewModal(props: FilePreviewModalProps) {
         const tip = isFileGenerating
           ? "文件正在生成中，内容准备完成后，页面会自动展示最新预览"
           : dynamicRenderLoading
-          ? "正在渲染报告..."
-          : "加载中...";
+            ? "正在渲染报告..."
+            : "加载中...";
         return <Spin tip={tip} />;
       }
       if (error) {
@@ -1021,7 +1032,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
           <Spin size="small" />
         </div>
       )}
-      {showClawPlanEmpty ? (
+      {showClawPlanEmpty && (
         <div className={styles.emptyWrapper}>
           <div className={styles.emptyIcon}>
             <svg
@@ -1043,9 +1054,26 @@ function FilePreviewModal(props: FilePreviewModalProps) {
             当前暂无可用报告模板，请确认信息后重试
           </div>
         </div>
-      ) : (
-        renderPreviewContent
       )}
+      {activeTemplate?.failed && !showClawPlanEmpty && <div className={styles.emptyWrapper}>
+        <div className={styles.emptyIcon}>
+          <svg
+            className={styles.emptyIconSvg}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </div>
+        <div className={styles.emptyTitle}>报告文件生成失败</div>
+      </div>}
+      {!activeTemplate?.failed && !showClawPlanEmpty && renderPreviewContent}
     </>
   );
 
