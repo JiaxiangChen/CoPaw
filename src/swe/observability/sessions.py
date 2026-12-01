@@ -529,20 +529,16 @@ def _turn_projection(
     next_id: str | None,
 ) -> dict[str, Any]:
     business_status = _BUSINESS_STATUS.get(turn["status"], "unknown")
-    anomalies, policy_blocked = _classify_spans(
-        [
-            row
-            for run in linked
-            for row in spans_by_run.get(str(run.get("run_id")), [])
-        ],
-    )
+    anomalies: list[str] = []
+    policy_blocked = False
     if business_status in {"failed", "timed_out"}:
-        anomalies.insert(0, "business_failed")
+        anomalies.append("business_failed")
     run_items = []
     for run in linked:
-        run_anomalies, _ = _classify_spans(
+        run_anomalies, run_policy = _classify_spans(
             spans_by_run.get(str(run.get("run_id")), []),
         )
+        policy_blocked = policy_blocked or run_policy
         if run.get("status") in {"failed", "timed_out"}:
             run_anomalies.append("run_failed")
         run_anomalies = list(dict.fromkeys(run_anomalies))
