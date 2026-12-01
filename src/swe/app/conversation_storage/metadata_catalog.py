@@ -30,6 +30,7 @@ CHAT_FROM = (
     "AND s.agent_key=c.agent_key AND s.user_key=c.user_key "
     "AND s.channel_key=c.channel_key "
 )
+ORDINARY_CHAT = "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.metadata_text, '$.session_kind')) AS BINARY), '') <> 'task'"
 PROJECTED_STATUS = "c.status AS projected_status "
 STATUS_FROM = CHAT_FROM + "WHERE "
 SELECT_CHAT = (
@@ -177,6 +178,37 @@ class MetadataCatalog(BaseChatRepository):
         )
         return int(row["total"])
 
+    async def search_content_chats(
+        self,
+        chat_ids,
+        *,
+        query,
+        user_id,
+        source_id,
+        agent_id,
+    ):
+        from ..runner.chat_search import title_pattern
+
+        if not chat_ids or (source_id, agent_id) != (
+            self.scope.source_id,
+            self.scope.agent_id,
+        ):
+            return []
+        where, params = self._where(user_id=user_id, channel="console")
+        placeholders = ",".join(["%s"] * len(chat_ids))
+        rows = await self.db.fetch_all(
+            self.select_summary
+            + where
+            + f" AND {ORDINARY_CHAT} AND LOWER(c.title) NOT LIKE %s ESCAPE '!'"
+            + f" AND c.external_chat_key IN ({placeholders})",
+            (
+                *params,
+                title_pattern(query),
+                *(chat_key_bytes(key) for key in chat_ids),
+            ),
+        )
+        return [self._summary(row) for row in rows]
+
     async def search_titles(
         self,
         *,
@@ -193,6 +225,7 @@ class MetadataCatalog(BaseChatRepository):
             decode_cursor,
             encode_cursor,
             search_scope,
+            title_pattern,
         )
 
         scope = search_scope(
@@ -224,15 +257,8 @@ class MetadataCatalog(BaseChatRepository):
                 ),
             )
         where, params = self._where(user_id=user_id, channel="console")
-        escaped = (
-            query.lower()
-            .replace("!", "!!")
-            .replace("%", "!%")
-            .replace("_", "!_")
-        )
-        where += " AND LOWER(c.title) LIKE %s ESCAPE '!'"
-        params.append("%" + escaped + "%")
-        where += " AND COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.metadata_text, '$.session_kind')) AS BINARY), '') <> 'task'"
+        where += f" AND {ORDINARY_CHAT} AND LOWER(c.title) LIKE %s ESCAPE '!'"
+        params.append(title_pattern(query))
         if cursor:
             version, (stamp, key) = self._decode_cursor(encoded_boundary)
             if version != "v2":

@@ -98,3 +98,135 @@ async def test_title_search_scopes_paginates_and_tracks_mutations(
         ]
     finally:
         runtime.reset_runtime()
+
+
+@pytest.mark.asyncio
+async def test_search_combines_live_mysql_and_elasticsearch(
+    conversation_test_database,
+    tmp_path,
+    monkeypatch,
+):
+    import asyncio
+    from datetime import datetime, timezone
+    from os import environ
+    from uuid import uuid4
+
+    import httpx
+    from swe.app.runner.api import ChatSearchRequest, search_chats
+    from swe.app.runner.manager import ChatManager
+    from swe.content import store
+    from swe.content.store import ChatDocument, ContentScope, ContentStore
+
+    url = environ.get("SWE_TEST_CONTENT_ES_URL")
+    if not url:
+        pytest.skip(
+            "Set SWE_TEST_CONTENT_ES_URL to an isolated ES 6.6 instance"
+        )
+    await apply_sql_script(
+        conversation_test_database,
+        SQL_ROOT / "conversation_mysql_metadata.sql",
+    )
+    service = "search-" + uuid4().hex
+    monkeypatch.setenv(runtime.AUTHORITY_ENV, runtime.METADATA_AUTHORITY)
+    monkeypatch.setenv("CMB_CAAS_SERVICEUNITID", service)
+    monkeypatch.setenv("SWE_CHAT_SEARCH_ENABLED", "true")
+    await runtime.configure_runtime(conversation_test_database)
+    workspace = SimpleNamespace(
+        workspace_dir=tmp_path,
+        tenant_id=encode_scope_id("tenant", "source"),
+        agent_id="agent",
+    )
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            user_id="alice",
+            source_id="source",
+            agent_id="agent",
+        )
+    )
+    scope = ContentScope(service, "source", "tenant", "agent")
+    try:
+        repo = await runtime.workspace_metadata_repository(workspace)
+        mgr = ChatManager(repo=repo)
+        title = ChatSpec(
+            user_id="alice",
+            channel="console",
+            session_id="title",
+            name="alpha beta",
+        )
+        body = ChatSpec(
+            user_id="alice",
+            channel="console",
+            session_id="body",
+            name="current title",
+        )
+        bob = ChatSpec(
+            user_id="bob",
+            channel="console",
+            session_id="bob",
+            name="private title",
+        )
+        for chat in (title, body, bob):
+            await repo.upsert_chat(chat)
+        now = datetime.now(timezone.utc)
+        async with httpx.AsyncClient(base_url=url) as client:
+            async with ContentStore(client) as content:
+                monkeypatch.setattr(store, "_content_store", content)
+                for chat in (title, body, bob):
+                    doc = ChatDocument(
+                        scope, chat.id, chat.user_id, "message", "user", now
+                    )
+                    reservation = content.reserve(doc)
+                    assert reservation.submit(
+                        {"text": "😀 alpha beta & <example>"}
+                    )
+                await asyncio.wait_for(content._idle.wait(), 3)
+                result = await client.post(
+                    f"/{store.index_for_day(now)}/_refresh"
+                )
+                result.raise_for_status()
+                first = await search_chats(
+                    request,
+                    ChatSearchRequest(query="alpha beta", limit=1),
+                    mgr,
+                    workspace,
+                )
+                assert [item.id for item in first.items] == [title.id]
+                second = await search_chats(
+                    request,
+                    ChatSearchRequest(
+                        query="alpha beta", cursor=first.next_cursor
+                    ),
+                    mgr,
+                    workspace,
+                )
+                assert [item.id for item in second.items] == [body.id]
+                item = second.model_dump()["items"][0]
+                assert item["name"] == "current title"
+                assert item["snippet"]["text"] == "😀 alpha beta & <example>"
+                assert item["snippet"]["highlights"] == [
+                    {"start": 3, "end": 8},
+                    {"start": 9, "end": 13},
+                ]
+                await repo.delete_chats([body.id])
+                deleted = await search_chats(
+                    request,
+                    ChatSearchRequest(query="alpha beta"),
+                    mgr,
+                    workspace,
+                )
+                assert [item.id for item in deleted.items] == [title.id]
+
+                async def unavailable(*args):
+                    raise store.ContentUnavailable
+
+                monkeypatch.setattr(content, "search_messages", unavailable)
+                degraded = await search_chats(
+                    request,
+                    ChatSearchRequest(query="alpha beta"),
+                    mgr,
+                    workspace,
+                )
+                assert [item.id for item in degraded.items] == [title.id]
+                assert degraded.content_unavailable
+    finally:
+        runtime.reset_runtime()

@@ -209,6 +209,9 @@ class ChatManager:
     async def search_titles(self, **kwargs):
         return await self._repo.search_titles(**kwargs)
 
+    async def search_content_chats(self, chat_ids, **kwargs):
+        return await self._repo.search_content_chats(chat_ids, **kwargs)
+
     async def list_summaries(
         self,
         *,

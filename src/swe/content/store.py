@@ -378,6 +378,19 @@ class ContentStore:
                 monotonic() - item.queued_at,
             )
 
+    async def search_messages(self, scope, user_id, query, offset, size):
+        from .search import search_messages
+
+        return await search_messages(
+            self._client,
+            self._timeout,
+            scope,
+            user_id,
+            query,
+            offset,
+            size,
+        )
+
     async def read_model(self, document: ModelDocument) -> dict | None:
         try:
             response = await asyncio.wait_for(

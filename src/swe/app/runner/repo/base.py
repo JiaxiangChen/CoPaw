@@ -312,6 +312,31 @@ class BaseChatRepository(ABC):
             raise ValueError("Invalid chat pagination cursor")
         return version, (timestamp, chat_id)
 
+    async def search_content_chats(
+        self,
+        chat_ids,
+        *,
+        query,
+        user_id,
+        source_id,
+        agent_id,
+    ):
+        if not chat_ids:
+            return []
+        ids = set(chat_ids)
+        folded_query = query.lower()
+        return [
+            ChatSummary.from_chat(chat)
+            for chat in await self.filter_chats(
+                user_id=user_id, channel="console"
+            )
+            if chat.id in ids
+            and (chat.meta.get("source_id") or source_id) == source_id
+            and (chat.meta.get("agent_id") or agent_id) == agent_id
+            and chat.meta.get("session_kind") != "task"
+            and folded_query not in chat.name.lower()
+        ]
+
     async def search_titles(
         self,
         *,

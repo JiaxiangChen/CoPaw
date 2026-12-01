@@ -7,10 +7,37 @@ interface SearchItem {
   session_id: string;
   name: string;
   updated_at: string;
+  snippet?: {
+    text: string;
+    highlights: { start: number; end: number }[];
+  } | null;
 }
 interface SearchPage {
   items: SearchItem[];
   next_cursor: string | null;
+  content_unavailable?: boolean;
+}
+
+function HighlightedSnippet({
+  text,
+  highlights,
+}: NonNullable<SearchItem["snippet"]>) {
+  let position = 0;
+  return (
+    <div style={{ marginTop: 4 }}>
+      {highlights.map(({ start, end }) => {
+        const before = text.slice(position, start);
+        position = end;
+        return (
+          <span key={start}>
+            {before}
+            <mark>{text.slice(start, end)}</mark>
+          </span>
+        );
+      })}
+      {text.slice(position)}
+    </div>
+  );
 }
 
 export default function ChatSearchModal({
@@ -27,6 +54,7 @@ export default function ChatSearchModal({
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [contentUnavailable, setContentUnavailable] = useState(false);
   const version = useRef(0);
   const controller = useRef<AbortController | null>(null);
 
@@ -56,6 +84,7 @@ export default function ChatSearchModal({
         );
       });
       setCursor(page.next_cursor);
+      setContentUnavailable(Boolean(page.content_unavailable));
     } catch {
       if (current === version.current) setFailed(true);
     } finally {
@@ -74,6 +103,7 @@ export default function ChatSearchModal({
     }
     setItems([]);
     setCursor(null);
+    setContentUnavailable(false);
     const timer = window.setTimeout(() => void load(query), 250);
     return () => {
       window.clearTimeout(timer);
@@ -92,8 +122,8 @@ export default function ChatSearchModal({
     >
       <Input
         autoFocus
-        aria-label="搜索会话标题"
-        placeholder="搜索会话标题"
+        aria-label="搜索会话"
+        placeholder="搜索标题或消息"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
@@ -118,7 +148,7 @@ export default function ChatSearchModal({
               cursor: "pointer",
             }}
           >
-            <span style={{ overflowWrap: "anywhere" }}>
+            <div style={{ overflowWrap: "anywhere", minWidth: 0 }}>
               {query.trim() &&
               item.name.toLowerCase().includes(query.trim().toLowerCase())
                 ? (() => {
@@ -136,7 +166,8 @@ export default function ChatSearchModal({
                     );
                   })()
                 : item.name}
-            </span>
+              {item.snippet && <HighlightedSnippet {...item.snippet} />}
+            </div>
             <time style={{ flexShrink: 0 }}>
               {new Date(item.updated_at).toLocaleDateString()}
             </time>
@@ -151,9 +182,18 @@ export default function ChatSearchModal({
             </Button>
           </div>
         )}
-        {!loading && !failed && items.length === 0 && <div>暂无会话</div>}
+        {!loading && !failed && contentUnavailable && (
+          <div role="status">消息正文暂时无法搜索</div>
+        )}
+        {!loading &&
+          !failed &&
+          !contentUnavailable &&
+          !cursor &&
+          items.length === 0 && <div>暂无会话</div>}
         {cursor && !loading && !failed && (
-          <Button onClick={() => void load(query, cursor)}>加载更多</Button>
+          <Button onClick={() => void load(query, cursor)}>
+            {contentUnavailable ? "重试正文搜索" : "加载更多"}
+          </Button>
         )}
       </div>
     </Modal>

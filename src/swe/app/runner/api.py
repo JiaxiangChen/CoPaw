@@ -1129,7 +1129,7 @@ async def search_chats(
     mgr: ChatManager = Depends(get_chat_manager),
     workspace=Depends(get_workspace),
 ):
-    from .chat_search import chat_search_enabled
+    from .chat_search import chat_search_enabled, search_page
 
     if not chat_search_enabled():
         raise HTTPException(status_code=404, detail="Chat search is disabled")
@@ -1139,7 +1139,9 @@ async def search_chats(
     query = body.query.strip()
     try:
         return await _storage_call(
-            mgr.search_titles,
+            search_page,
+            mgr,
+            workspace,
             query=query,
             user_id=user_id,
             source_id=_request_source_id(request),
