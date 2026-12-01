@@ -57,6 +57,18 @@ def capture_enabled() -> bool:
     }
 
 
+def model_io_enabled() -> bool:
+    return os.environ.get(
+        "SWE_AGENTOBS_MODEL_IO_ENABLED",
+        "false",
+    ).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 @dataclass(frozen=True)
 class EmitterConfig:
     max_event_bytes: int = 24 * 1024

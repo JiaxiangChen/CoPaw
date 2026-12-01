@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from typing import Any, Literal
 
 from ..utils.close_aware_stream import CloseAwareStream
-from .config import capture_enabled
+from .config import capture_enabled, model_io_enabled
 from .context import bind_context, current_context
 from .emitter import JsonlEmitter, _TOKEN_PATTERN, default_emitter
 from .models import (
@@ -670,6 +670,9 @@ class _ModelCall:
         self.retried_requests: list[SpanHandle] = []
         self.started_requests = 0
         self.metrics: dict[str, Any] = {}
+        from .model_io import ModelCapture
+
+        self.capture = ModelCapture(handle)
 
     @contextmanager
     def bind(self):
@@ -680,6 +683,7 @@ class _ModelCall:
             _current_model_call.reset(token)
 
     def observe_response(self, value: Any) -> None:
+        self.capture.observe(value)
         try:
             usage = _usage_metrics(value)
             if self.request is not None and not self.request.span._ended:
@@ -698,6 +702,7 @@ class _ModelCall:
             pass
 
     def end(self, **attributes: Any) -> None:
+        self.capture.finish(attributes.get("status") == "succeeded")
         if self.request is not None:
             successful = (
                 attributes.get("status") == "succeeded"
@@ -772,6 +777,7 @@ def record_model_request_attempt(
             attempt if attempt is not None else call.started_requests
         ),
         "streaming": streaming,
+        "model_io_capture": "unsupported",
     }
     if previous is not None:
         previous.end(
@@ -902,6 +908,9 @@ class ObservabilityModelWrapper:
             "provider_key": self._provider_key,
             "request_model_key": self._model_key,
             "streaming": bool(getattr(self._model, "stream", False)),
+            "model_io_capture": (
+                "enabled" if context.model_io_enabled else "disabled"
+            ),
         }
         step_index = current_agent_step_index()
         if step_index is not None:
@@ -952,6 +961,7 @@ class ObservabilityModelWrapper:
                 reference_id=handle.span_id,
             )
         call = _ModelCall(handle, self._count_requests)
+        call.capture.input(messages, args, kwargs)
         try:
             with call.bind():
                 result = await self._model(messages, *args, **kwargs)
@@ -1219,6 +1229,10 @@ class Observability:
         return ObservabilityContext.new_run(
             capture_enabled=capture_enabled() if enabled is None else enabled,
             scope=scope,
+            model_io_enabled=(
+                capture_enabled() if enabled is None else enabled
+            )
+            and model_io_enabled(),
             business_ref=business_ref,
         )
 

@@ -1283,6 +1283,7 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
         result["checkpoint_id"] = metadata.get("checkpoint_id")
         return result
     if span_type == "LLM":
+        result["model_io_capture"] = metadata.get("model_io_capture")
         if result.get("operation") == "request_attempt":
             ordinal = metadata.get("request_attempt_index")
             result["request_attempt_index"] = (

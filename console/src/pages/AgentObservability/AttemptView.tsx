@@ -3,6 +3,7 @@ import { Alert, Button, Input, Spin, Tabs, Tag } from "antd";
 import { useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import SpanEvidence from "./SpanEvidence";
+import ModelIO from "./ModelIO";
 import { useRunRefresh, type PageState } from "./useRunRefresh";
 import SpanRecords from "./SpanRecords";
 import styles from "./attempt.module.less";
@@ -673,6 +674,11 @@ export default function AttemptView({
   );
   const selectedSpan = spans.find((s) => s.span_id === selected);
   const select = (id: string) => {
+    setTab(
+      spans.find((span) => span.span_id === id)?.span_type === "LLM"
+        ? "model-io"
+        : "details",
+    );
     setSelected(id);
     setTarget(null);
     updateLink(selectedAttempt || null, id);
@@ -698,6 +704,9 @@ export default function AttemptView({
         onChange={setTab}
         items={[
           { key: "details", label: "详情" },
+          ...(selectedSpan.span_type === "LLM"
+            ? [{ key: "model-io", label: "模型输入输出" }]
+            : []),
           { key: "evidence", label: "正文证据" },
           { key: "events", label: "事件与关联" },
           { key: "assets", label: "资产" },
@@ -792,6 +801,13 @@ export default function AttemptView({
             </div>
           )}
         </dl>
+      ) : tab === "model-io" ? (
+        <ModelIO
+          key={JSON.stringify([runId, selectedSpan.span_id, sourceKey])}
+          runId={runId}
+          spanId={selectedSpan.span_id}
+          sourceKey={sourceKey}
+        />
       ) : tab === "evidence" ? (
         <SpanEvidence
           runId={runId}

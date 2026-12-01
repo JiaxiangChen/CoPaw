@@ -59,6 +59,7 @@ class ObservabilityContext:
     run_started_at: str
     capture_enabled: bool
     scope: Scope
+    model_io_enabled: bool = False
     business_ref: dict[str, str] = field(default_factory=dict)
     obs_attempt_id: str | None = None
     parent_obs_span_id: str | None = None
@@ -75,6 +76,7 @@ class ObservabilityContext:
         *,
         capture_enabled: bool,
         scope: Scope,
+        model_io_enabled: bool = False,
         business_ref: dict[str, str] | None = None,
     ) -> "ObservabilityContext":
         return cls(
@@ -82,6 +84,7 @@ class ObservabilityContext:
             run_started_at=utc_now(),
             capture_enabled=capture_enabled,
             scope=scope,
+            model_io_enabled=model_io_enabled,
             business_ref=dict(business_ref or {}),
             run_started_monotonic_ns=time.monotonic_ns(),
             run_clock_producer_id=producer_id(),
@@ -105,6 +108,10 @@ class ObservabilityContext:
                 self.capture_enabled,
             ),
             scope=updates.get("scope", self.scope),
+            model_io_enabled=updates.get(
+                "model_io_enabled",
+                self.model_io_enabled,
+            ),
             business_ref=updates.get("business_ref", dict(self.business_ref)),
             obs_attempt_id=updates.get("obs_attempt_id", self.obs_attempt_id),
             parent_obs_span_id=updates.get(
@@ -141,6 +148,7 @@ class ObservabilityContext:
             "obs_run_id": self.obs_run_id,
             "run_started_at": self.run_started_at,
             "capture_enabled": self.capture_enabled,
+            "model_io_enabled": self.model_io_enabled,
             "scope": self.scope.to_dict(),
             "business_ref": dict(self.business_ref),
             "obs_attempt_id": self.obs_attempt_id,
@@ -172,6 +180,7 @@ class ObservabilityContext:
             obs_run_id=str(carrier["obs_run_id"]),
             run_started_at=str(carrier["run_started_at"]),
             capture_enabled=bool(carrier["capture_enabled"]),
+            model_io_enabled=carrier.get("model_io_enabled") is True,
             scope=Scope(
                 service_unit_id=str(scope["service_unit_id"]),
                 source_id=str(scope["source_id"]),

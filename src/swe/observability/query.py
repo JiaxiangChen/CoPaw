@@ -10,10 +10,10 @@ import json
 import math
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
@@ -2321,6 +2321,134 @@ def _set_evidence_content(
             else None
         ),
     )
+
+
+@router.get("/runs/{run_id}/spans/{span_id}/model-io")
+async def span_model_io(  # pylint: disable=too-many-statements
+    run_id: str,
+    span_id: str,
+    request: Request,
+    response: Response,
+    direction: Literal["input", "output"] = Query(...),
+):
+    """Read a model snapshot after rechecking its Run and current Chat."""
+    from ..app.conversation_storage.runtime import resolved_scope
+    from ..app.runner.api import _authorize_chat, get_workspace
+    from ..content.store import (
+        ContentIdentityMismatch,
+        ContentScope,
+        ContentUnavailable,
+        ModelDocument,
+        get_content_store,
+    )
+    from .identity import same_tenant_scope
+
+    response.headers["Cache-Control"] = "no-store"
+    _require_observability_reader(request)
+    try:
+        UUID(run_id)
+        UUID(span_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    store = getattr(request.app.state, "agent_observability_store", None)
+    if not isinstance(store, ObservabilityStore):
+        raise HTTPException(
+            status_code=503,
+            detail="Agent observability storage unavailable",
+        )
+    run = await store.get_run(
+        service_unit_id=service_unit_id(),
+        run_id=run_id,
+        source_ids=_authorized_sources(request, None),
+        tenant_id=_request_tenant_id(request),
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    ancestors = await store.list_span_ancestors(
+        run_id=run_id,
+        span_id=span_id,
+        limit=1,
+    )
+    spans = ancestors["items"]
+    if not spans or spans[0].get("span_type") != "LLM":
+        raise HTTPException(status_code=404, detail="Not found")
+    span = spans[0]
+
+    def text(value):
+        return value.decode("utf-8") if isinstance(value, bytes) else value
+
+    try:
+        workspace = await get_workspace(request)
+        scope = resolved_scope(
+            workspace,
+            service_unit_id=text(run.get("service_unit_key")),
+        )
+        if any(
+            getattr(scope, field) != text(run.get(column))
+            for field, column in (
+                ("service_unit_id", "service_unit_key"),
+                ("source_id", "source_key"),
+                ("agent_id", "agent_key"),
+            )
+        ) or not same_tenant_scope(
+            scope.tenant_id,
+            text(run.get("tenant_key")),
+            scope.source_id,
+        ):
+            raise KeyError("scope mismatch")
+        chat_id = text(run.get("chat_key"))
+        chat = await workspace.chat_manager.get_chat(chat_id)
+        if (
+            chat is None
+            or chat.id != chat_id
+            or chat.session_id != text(run.get("session_key"))
+        ):
+            raise KeyError("chat missing")
+        _authorize_chat(request, chat, workspace)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    started_at = _population_time(span.get("started_at"))
+    if started_at is None or not span.get("attempt_id"):
+        raise HTTPException(status_code=404, detail="Not found")
+    document = ModelDocument(
+        scope=ContentScope(
+            text(run["service_unit_key"]),
+            text(run["source_key"]),
+            text(run["tenant_key"]),
+            text(run["agent_key"]),
+        ),
+        chat_id=chat_id,
+        run_id=run_id,
+        attempt_id=span["attempt_id"],
+        span_id=span_id,
+        direction=direction,
+        occurred_at=started_at,
+    )
+    content_store = get_content_store()
+    if content_store is None:
+        return {"status": "unavailable"}
+    try:
+        payload = await content_store.read_model(document)
+    except ContentIdentityMismatch as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    except ContentUnavailable:
+        return {"status": "unavailable"}
+    current_chat = await workspace.chat_manager.get_chat(chat_id)
+    if current_chat is None or current_chat != chat:
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        _authorize_chat(request, current_chat, workspace)
+    except HTTPException as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    if payload is not None:
+        return {"status": "available", "payload": payload}
+    capture = span.get("model_io_capture")
+    recent = datetime.now(timezone.utc) - started_at < timedelta(minutes=2)
+    return {
+        "status": (
+            "pending" if capture == "enabled" and recent else "not_saved"
+        ),
+    }
 
 
 @router.get(
