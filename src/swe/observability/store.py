@@ -1005,18 +1005,30 @@ class ObservabilityStore:
         """
         if not run_ids:
             return []
-        placeholders = ",".join(["%s"] * len(run_ids))
         query = (
             "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,span_id,span_type,"
             "operation,status,technical_status,has_error,error_type,"
-            "metadata_text FROM swe_agentobs_spans WHERE run_id IN ("
-            + placeholders
-            + ") AND (has_error=1 OR status IN ('failed','timed_out') "
+            "JSON_UNQUOTE(JSON_EXTRACT(metadata_text,'$.reason_code')) "
+            "AS reason_code,CAST(JSON_EXTRACT(metadata_text,'$.hook') AS CHAR) "
+            "AS hook_text FROM swe_agentobs_spans WHERE run_id IN ({}) "
+            "AND (has_error=1 OR status IN ('failed','timed_out') "
             "OR span_type='Guard') ORDER BY run_id,started_at,span_id LIMIT %s"
         )
-        params = [*run_ids, limit + 1]
+        rows: list[dict[str, Any]] = []
         async with self.connection.acquire() as session:
-            return await session.fetch_all(query, tuple(params))
+            for start in range(0, len(run_ids), 500):
+                chunk = run_ids[start : start + 500]
+                placeholders = ",".join(["%s"] * len(chunk))
+                remaining = limit + 1 - len(rows)
+                if remaining <= 0:
+                    break
+                rows.extend(
+                    await session.fetch_all(
+                        query.format(placeholders),
+                        (*chunk, remaining),
+                    ),
+                )
+        return rows
 
     async def list_span_ancestors(
         self,

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """会话列表与诊断时间线的授权查询与投影测试。"""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -166,14 +167,13 @@ def test_classify_spans_separates_policy_from_technical_anomalies():
         {
             "span_type": "Guard",
             "status": "rejected",
-            "metadata_text": b'{"reason_code":"hook_denied"}',
+            "reason_code": "hook_denied",
         },
         {
             "span_type": "Tool",
             "status": "failed",
             "error_type": "tool_timeout",
             "has_error": 1,
-            "metadata_text": b"{}",
         },
         {
             "span_type": "LLM",
@@ -181,7 +181,6 @@ def test_classify_spans_separates_policy_from_technical_anomalies():
             "status": "failed",
             "error_type": "model_retry",
             "has_error": 1,
-            "metadata_text": b"{}",
         },
     ]
     anomalies, policy_blocked = sessions._classify_spans(spans)
@@ -194,9 +193,8 @@ def test_classify_spans_hook_failure_is_anomaly():
         {
             "span_type": "Guard",
             "status": "rejected",
-            "metadata_text": (
-                b'{"reason_code":"hook_denied","hook":{"failed":true}}'
-            ),
+            "reason_code": "hook_denied",
+            "hook_text": '{"failed":true}',
         },
     ]
     anomalies, policy_blocked = sessions._classify_spans(spans)
@@ -225,7 +223,6 @@ async def test_session_turns_paginates_and_links_runs(monkeypatch):
                 "status": "failed",
                 "error_type": "TimeoutError",
                 "has_error": 1,
-                "metadata_text": b"{}",
             },
         ],
     )
@@ -477,3 +474,80 @@ async def test_session_turns_focus_returns_the_containing_page(monkeypatch):
     assert [item.question_id for item in page.items] == ["q3", "q4"]
     assert page.items[1].previous_question_id == "q3"
     assert page.items[1].next_question_id == "q5"
+
+
+@pytest.mark.asyncio
+async def test_session_runs_sql_uses_chat_and_workspace_scope():
+    class Session:
+        query = ""
+        params = ()
+
+        async def fetch_all(self, query, params):
+            self.query = query
+            self.params = params
+            return []
+
+    session = Session()
+
+    @asynccontextmanager
+    async def acquire():
+        yield session
+
+    store = ObservabilityStore(SimpleNamespace(acquire=acquire))
+    await store.session_runs(
+        service_unit_id="swe",
+        tenant_id="tenant-a",
+        source_id="source-a",
+        agent_id="agent-a",
+        chat_key="chat-a",
+        limit=100,
+    )
+
+    assert all(
+        f"{field}=%s" in session.query
+        for field in (
+            "service_unit_key",
+            "tenant_key",
+            "source_key",
+            "agent_key",
+            "chat_key",
+        )
+    )
+    assert "MAX_EXECUTION_TIME(5000)" in session.query
+    assert session.params[:5] == (
+        b"swe",
+        b"tenant-a",
+        b"source-a",
+        b"agent-a",
+        b"chat-a",
+    )
+    assert session.params[-1] == 101
+
+
+@pytest.mark.asyncio
+async def test_session_span_diagnostics_chunks_run_ids_and_projects_fields():
+    calls = []
+
+    class Session:
+        async def fetch_all(self, query, params):
+            calls.append((query, params))
+            return [{"run_id": "run-1"}]
+
+    @asynccontextmanager
+    async def acquire():
+        yield Session()
+
+    store = ObservabilityStore(SimpleNamespace(acquire=acquire))
+    rows = await store.session_span_diagnostics(
+        run_ids=[f"run-{index}" for index in range(700)],
+        limit=10,
+    )
+
+    assert rows == [{"run_id": "run-1"}, {"run_id": "run-1"}]
+    # 700 个 Run 按 500 一批拆分，第二批带上剩余行数上限。
+    assert len(calls) == 2
+    query, params = calls[0]
+    assert "JSON_EXTRACT(metadata_text,'$.reason_code')" in query
+    assert "JSON_EXTRACT(metadata_text,'$.hook')" in query
+    assert len(params) == 501
+    assert len(calls[1][1]) == 201

@@ -401,8 +401,8 @@ async def _load_runs(request: Request, scope: Any, chat: Any):
     return store, rows
 
 
-def _span_metadata(row: dict[str, Any]) -> dict[str, Any]:
-    raw = row.get("metadata_text")
+def _hook_metadata(row: dict[str, Any]) -> dict[str, Any]:
+    raw = row.get("hook_text")
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", errors="replace")
     if not isinstance(raw, str):
@@ -424,9 +424,8 @@ def _classify_spans(
         span_type = row.get("span_type")
         status = row.get("status")
         error_type = row.get("error_type")
-        metadata = _span_metadata(row)
-        reason_code = metadata.get("reason_code")
-        hook = metadata.get("hook")
+        reason_code = row.get("reason_code")
+        hook = _hook_metadata(row)
         if span_type == "Guard":
             if status == "failed":
                 anomalies.append("guard_failure")
@@ -525,24 +524,26 @@ def _observation_status(
 def _turn_projection(
     turn: dict[str, Any],
     linked: list[dict[str, Any]],
-    span_rows: list[dict[str, Any]],
+    spans_by_run: dict[str, list[dict[str, Any]]],
     observation_available: bool,
     *,
     previous_id: str | None,
     next_id: str | None,
 ) -> dict[str, Any]:
     business_status = _BUSINESS_STATUS.get(turn["status"], "unknown")
-    anomalies, policy_blocked = _classify_spans(span_rows)
+    anomalies, policy_blocked = _classify_spans(
+        [
+            row
+            for run in linked
+            for row in spans_by_run.get(str(run.get("run_id")), [])
+        ],
+    )
     if business_status in {"failed", "timed_out"}:
         anomalies.insert(0, "business_failed")
     run_items = []
     for run in linked:
         run_anomalies, _ = _classify_spans(
-            [
-                row
-                for row in span_rows
-                if row.get("run_id") == run.get("run_id")
-            ],
+            spans_by_run.get(str(run.get("run_id")), []),
         )
         run_items.append(
             {
@@ -674,12 +675,15 @@ async def session_turns(
             span_rows = []
     projections = []
     total = len(turns)
+    spans_by_run: dict[str, list[dict[str, Any]]] = {}
+    for row in span_rows:
+        spans_by_run.setdefault(str(row.get("run_id")), []).append(row)
     for index, turn in enumerate(turns):
         projections.append(
             _turn_projection(
                 turn,
                 linked[turn["question_id"]],
-                span_rows,
+                spans_by_run,
                 observation_available,
                 previous_id=turns[index - 1]["question_id"] if index else None,
                 next_id=(
