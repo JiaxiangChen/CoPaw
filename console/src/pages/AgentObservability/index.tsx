@@ -12,6 +12,9 @@ import RunOverview from "./RunOverview";
 type Run = {
   run_id: string;
   agent_key: string | null;
+  chat_key?: string | null;
+  session_key?: string | null;
+  root_question_key?: string | null;
   started_at: string | null;
   status: string | null;
   quality: string | null;
@@ -291,7 +294,13 @@ function ObservabilityView({
         </>
       ) : (
         <>
-          <h1>Agent 可观测</h1>
+          <h1>智能体观测</h1>
+          <p className={styles.viewSwitch}>
+            <span aria-current="page">执行记录</span>
+            <Link to={`/agent-observability/sessions${embedded}`}>
+              会话列表
+            </Link>
+          </p>
           <p>执行记录 · 默认最近 24 小时，精确 ID 可查询历史</p>
         </>
       )}
@@ -464,6 +473,25 @@ function ObservabilityView({
             <Button onClick={() => setExceptionRequest((n) => n + 1)}>
               定位异常
             </Button>
+            {detail.run.chat_key && (
+              <Button
+                onClick={() => {
+                  const query = new URLSearchParams(
+                    embedded ? { hideMenu: "true" } : {},
+                  );
+                  if (detail.run.root_question_key) {
+                    query.set("focus", detail.run.root_question_key);
+                  }
+                  navigate(
+                    `/agent-observability/sessions/${encodeURIComponent(
+                      detail.run.chat_key || "",
+                    )}?${query}`,
+                  );
+                }}
+              >
+                打开会话时间线
+              </Button>
+            )}
           </section>
           <AttemptView
             runId={detail.run.run_id}

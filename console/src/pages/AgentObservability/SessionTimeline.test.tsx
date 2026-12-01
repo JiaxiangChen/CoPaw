@@ -1,0 +1,185 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import Page from "./SessionTimeline";
+
+const state = vi.hoisted(() => ({
+  source: "source-a",
+  manager: true,
+  isSuperManager: false,
+}));
+const request = vi.hoisted(() => vi.fn());
+vi.mock("../../stores/iframeStore", () => ({
+  useIframeStore: (select: (s: typeof state) => unknown) => select(state),
+}));
+vi.mock("../../api/request", () => ({ request }));
+
+const chat = {
+  chat_id: "chat-1",
+  session_id: "session-1",
+  title: "会话标题",
+  agent_id: "agent-a",
+  source_id: "source-a",
+  updated_at: "2026-12-01T00:00:00Z",
+  status: "idle",
+};
+const turn = {
+  question_id: "q1",
+  order: 0,
+  business_status: "succeeded",
+  turn_status: "completed",
+  observation_status: "linked",
+  question_preview: "帮我分析",
+  created_at: "2026-12-01T00:00:00Z",
+  runs: [
+    {
+      obs_run_id: "run-1",
+      status: "succeeded",
+      quality: "observed",
+      capture_enabled: true,
+      started_at: "2026-12-01T00:00:00Z",
+      ended_at: "2026-12-01T00:01:00Z",
+      error_span_count: 1,
+      anomalies: ["model_retry"],
+    },
+  ],
+  anomalies: ["model_retry"],
+  policy_blocked: false,
+  user_stopped: false,
+  has_anomaly: true,
+  previous_question_id: null,
+  next_question_id: "q2",
+};
+const page = {
+  chat,
+  observation_status: "available",
+  items: [turn],
+  next_cursor: null,
+  total_turn_count: 2,
+  filtered_turn_count: 1,
+  has_anomaly_filter: false,
+  unlinked_run_count: 0,
+  generated_at: "2026-12-01T00:00:00Z",
+};
+
+function mount(path = "/agent-observability/sessions/chat-1?hideMenu=true") {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route
+          path="/agent-observability/sessions/:chatId"
+          element={<Page />}
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function mockApi(overrides: Partial<typeof page> = {}) {
+  request.mockImplementation((path: string) =>
+    path.includes("/unlinked-runs")
+      ? Promise.resolve({ observation_status: "available", items: [] })
+      : Promise.resolve({ ...page, ...overrides }),
+  );
+}
+
+beforeEach(() => {
+  request.mockReset();
+  state.manager = true;
+  state.isSuperManager = false;
+});
+afterEach(cleanup);
+
+it("renders a turn with business, observation and anomaly states", async () => {
+  mockApi();
+  mount();
+  expect(await screen.findByText("第 1 轮")).toBeInTheDocument();
+  expect(screen.getByText("成功")).toBeInTheDocument();
+  expect(screen.getByText("已关联")).toBeInTheDocument();
+  expect(screen.getByText("模型重试")).toBeInTheDocument();
+  expect(screen.getByText("run-1")).toBeInTheDocument();
+  expect(screen.getByText("帮我分析")).toBeInTheDocument();
+});
+
+it("filters for anomalous turns across the session", async () => {
+  mockApi();
+  mount();
+  await screen.findByText("第 1 轮");
+  fireEvent.click(screen.getByRole("checkbox", { name: "只看有异常" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      expect.stringContaining("anomaly=true"),
+    ),
+  );
+});
+
+it("pages the timeline with the signed cursor", async () => {
+  mockApi({ next_cursor: "cursor-1" });
+  mount();
+  await screen.findByText("第 1 轮");
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      expect.stringContaining("cursor=cursor-1"),
+    ),
+  );
+});
+
+it("focuses the previous and next turn", async () => {
+  mockApi();
+  mount();
+  await screen.findByText("第 1 轮");
+  fireEvent.click(screen.getByRole("button", { name: "下一轮" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(expect.stringContaining("focus=q2")),
+  );
+});
+
+it("shows unlinked runs separately", async () => {
+  request.mockImplementation((path: string) =>
+    path.includes("/unlinked-runs")
+      ? Promise.resolve({
+          observation_status: "available",
+          items: [
+            {
+              obs_run_id: "run-unlinked",
+              status: "failed",
+              quality: "observed",
+              session_id: "session-1",
+              question_id: "missing",
+              reason: "unmatched_question",
+            },
+          ],
+        })
+      : Promise.resolve(page),
+  );
+  mount();
+  expect(
+    await screen.findByRole("region", { name: "未关联到轮次的执行" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("问题标识不匹配")).toBeInTheDocument();
+});
+
+it("shows an explicit unknown state when observation storage is unavailable", async () => {
+  mockApi({
+    observation_status: "unavailable",
+    items: [{ ...turn, observation_status: "unknown", runs: [] }],
+  });
+  mount();
+  expect(
+    await screen.findByText("观测存储暂不可用，仅展示已留存的业务轮次。"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("未知")).toBeInTheDocument();
+});
+
+it("reports a missing chat", async () => {
+  request.mockRejectedValue(Object.assign(new Error(), { status: 404 }));
+  mount();
+  expect(await screen.findByText("未找到此会话")).toBeInTheDocument();
+});

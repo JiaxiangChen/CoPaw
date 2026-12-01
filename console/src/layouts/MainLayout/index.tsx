@@ -53,6 +53,8 @@ import WPlusSopWorkspace from "../../pages/WPlusSopWorkspace";
 import ExpertsPage from "../../pages/Experts";
 import ExpertCommunityPage from "../../pages/ExpertCommunity";
 import AgentObservability from "../../pages/AgentObservability";
+import AgentObservabilitySessions from "../../pages/AgentObservability/Sessions";
+import AgentObservabilityTimeline from "../../pages/AgentObservability/SessionTimeline";
 
 import { useDynamicRender } from "@/components/agentscope-chat/DynamicRenderContext";
 
@@ -60,6 +62,7 @@ const { Content } = Layout;
 
 const pathToKey: Record<string, string> = {
   "/agent-observability/runs": "agent-observability",
+  "/agent-observability/sessions": "agent-observability",
   "/chat": "chat",
   "/channels": "channels",
   "/sessions": "sessions",
@@ -114,7 +117,7 @@ const pathToKey: Record<string, string> = {
 export default function MainLayout() {
   const location = useLocation();
   const currentPath = location.pathname;
-  const selectedKey = currentPath.startsWith("/agent-observability/runs/")
+  const selectedKey = currentPath.startsWith("/agent-observability/")
     ? "agent-observability"
     : pathToKey[currentPath] || "chat";
 
@@ -136,7 +139,10 @@ export default function MainLayout() {
     (state) => state.loadEffectiveConfig,
   );
   const hideGlobalShell = hideMenu || showContentOnly;
-  const hideHeader = hideGlobalShell || activeSourceId === "ruice" || activeSourceId === "pfmind";
+  const hideHeader =
+    hideGlobalShell ||
+    activeSourceId === "ruice" ||
+    activeSourceId === "pfmind";
 
   useEffect(() => {
     loadEffectiveConfig(activeSourceId);
@@ -179,7 +185,10 @@ export default function MainLayout() {
               <Route path="/channels" element={<ChannelsPage />} />
               <Route path="/sessions" element={<SessionsPage />} />
               <Route path="/cron-jobs" element={<CronJobsPage />} />
-              <Route path="/channel-cron-migration" element={<ChannelCronMigration />} />
+              <Route
+                path="/channel-cron-migration"
+                element={<ChannelCronMigration />}
+              />
               <Route
                 path="/scheduler-cron-jobs"
                 element={<SchedulerCronJobsPage />}
@@ -211,6 +220,14 @@ export default function MainLayout() {
               <Route
                 path="/agent-observability/runs/:runId"
                 element={<AgentObservability />}
+              />
+              <Route
+                path="/agent-observability/sessions"
+                element={<AgentObservabilitySessions />}
+              />
+              <Route
+                path="/agent-observability/sessions/:chatId"
+                element={<AgentObservabilityTimeline />}
               />
               <Route
                 path="/system-config-page"

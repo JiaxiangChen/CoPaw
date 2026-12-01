@@ -1,0 +1,257 @@
+import { useEffect, useState } from "react";
+import { Alert, Button, Input, Spin, Table, Tag } from "antd";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { request } from "../../api/request";
+import { useIframeStore } from "../../stores/iframeStore";
+import { DEFAULT_SOURCE_ID } from "../../constants/identity";
+import styles from "./index.module.less";
+
+type SessionItem = {
+  chat_id: string;
+  session_id: string;
+  title: string;
+  agent_id: string;
+  source_id: string;
+  updated_at: string;
+  status: string;
+};
+type SessionList = {
+  items: SessionItem[];
+  next_cursor: string | null;
+  history_total: number | null;
+};
+const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
+
+export default function Sessions() {
+  const source = useIframeStore((s) => s.source);
+  const manager = useIframeStore((s) => s.manager);
+  const admin = useIframeStore((s) => s.isSuperManager);
+  const allowed = manager || admin;
+  return (
+    <SessionListView allowed={allowed} source={source || DEFAULT_SOURCE_ID} />
+  );
+}
+
+function SessionListView({
+  allowed,
+  source,
+}: {
+  allowed: boolean;
+  source: string;
+}) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const params = new URLSearchParams(location.search);
+  const embedded = params.get("hideMenu") === "true" ? "?hideMenu=true" : "";
+  const [draft, setDraft] = useState(params.get("session_id") || "");
+  const [list, setList] = useState<SessionList | null>(null);
+  const [error, setError] = useState<
+    "invalid" | "forbidden" | "unavailable" | null
+  >(null);
+  const [retry, setRetry] = useState(0);
+  const sessionId = params.get("session_id") || "";
+  const cursor = params.get("cursor") || "";
+  useEffect(() => {
+    setDraft(sessionId);
+  }, [sessionId]);
+  useEffect(() => {
+    if (!allowed) return;
+    let active = true;
+    setList(null);
+    setError(null);
+    const query = new URLSearchParams({ limit: "50" });
+    if (sessionId) query.set("session_id", sessionId);
+    if (cursor) query.set("cursor", cursor);
+    request<SessionList>(`/agent-observability/sessions?${query}`)
+      .then((value) => {
+        if (!active) return;
+        if (
+          sessionId &&
+          value.items.length === 1 &&
+          !value.next_cursor &&
+          !cursor
+        ) {
+          navigate(
+            `/agent-observability/sessions/${encodeURIComponent(
+              value.items[0].chat_id,
+            )}${embedded}`,
+            { replace: true },
+          );
+          return;
+        }
+        setList(value);
+      })
+      .catch((e: Error & { status?: number }) => {
+        if (!active) return;
+        setError(
+          e.status === 400
+            ? "invalid"
+            : e.status === 403
+            ? "forbidden"
+            : "unavailable",
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [allowed, cursor, embedded, navigate, retry, sessionId]);
+  const updateQuery = (next: URLSearchParams) =>
+    navigate({
+      pathname: "/agent-observability/sessions",
+      search: next.toString(),
+    });
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const next = new URLSearchParams(embedded);
+    if (draft.trim()) next.set("session_id", draft.trim());
+    updateQuery(next);
+  };
+  if (!allowed)
+    return (
+      <main className={styles.page}>
+        <Alert type="warning" message="无权访问智能体观测" />
+      </main>
+    );
+  return (
+    <main className={styles.page}>
+      <h1>智能体观测</h1>
+      <p className={styles.viewSwitch}>
+        <Link to={`/agent-observability/runs${embedded}`}>执行记录</Link>
+        <span aria-current="page">会话列表</span>
+      </p>
+      <p>当前 Source：{source}</p>
+      <form className={styles.filters} onSubmit={submit}>
+        <label>
+          会话 ID
+          <Input
+            aria-label="会话 ID"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="完整 Session ID"
+          />
+        </label>
+        <Button type="primary" htmlType="submit">
+          查找
+        </Button>
+        <Button onClick={() => updateQuery(new URLSearchParams(embedded))}>
+          重置
+        </Button>
+      </form>
+      {error === "invalid" ? (
+        <div className={styles.state}>
+          <p>请求参数无效</p>
+          <Button onClick={() => updateQuery(new URLSearchParams(embedded))}>
+            清除筛选
+          </Button>
+        </div>
+      ) : error === "forbidden" ? (
+        <div className={styles.state}>
+          <p>无权访问可观测数据</p>
+        </div>
+      ) : error === "unavailable" ? (
+        <div className={styles.state}>
+          <p>会话存储或查询暂不可用</p>
+          <Button onClick={() => setRetry((n) => n + 1)}>重试</Button>
+        </div>
+      ) : !list ? (
+        <div className={styles.state}>
+          <Spin tip="正在加载" />
+        </div>
+      ) : (
+        <>
+          <Table<SessionItem>
+            rowKey="chat_id"
+            dataSource={list.items}
+            pagination={false}
+            scroll={{ x: 880 }}
+            onRow={(item) => ({
+              tabIndex: 0,
+              "aria-label": `打开会话 ${item.chat_id}`,
+              className: styles.runRow,
+              onClick: () =>
+                navigate(
+                  `/agent-observability/sessions/${encodeURIComponent(
+                    item.chat_id,
+                  )}${embedded}`,
+                ),
+              onKeyDown: (event) => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  navigate(
+                    `/agent-observability/sessions/${encodeURIComponent(
+                      item.chat_id,
+                    )}${embedded}`,
+                  );
+                }
+              },
+            })}
+            locale={{
+              emptyText: (
+                <span>
+                  没有可查看的会话{" "}
+                  {sessionId && (
+                    <Button
+                      onClick={() => updateQuery(new URLSearchParams(embedded))}
+                    >
+                      清除筛选
+                    </Button>
+                  )}
+                </span>
+              ),
+            }}
+            columns={[
+              { title: "会话标题", dataIndex: "title" },
+              {
+                title: "会话 ID",
+                render: (_, item) => (
+                  <span className={styles.mono}>{item.session_id}</span>
+                ),
+              },
+              { title: "Source", dataIndex: "source_id" },
+              { title: "Agent", dataIndex: "agent_id" },
+              {
+                title: "最近更新",
+                render: (_, item) => date(item.updated_at),
+              },
+              { title: "状态", render: (_, item) => <Tag>{item.status}</Tag> },
+            ]}
+          />
+          <div className={styles.pagination}>
+            <span>
+              本页 {list.items.length} 条
+              {list.history_total != null &&
+                ` · 共 ${list.history_total} 个会话`}
+            </span>
+            <Button
+              disabled={!params.has("previous")}
+              onClick={() => {
+                const next = new URLSearchParams(location.search);
+                const previous = next.getAll("previous");
+                const cursor = previous.pop();
+                next.delete("previous");
+                previous.forEach((v) => next.append("previous", v));
+                if (cursor) next.set("cursor", cursor);
+                else next.delete("cursor");
+                updateQuery(next);
+              }}
+            >
+              上一页
+            </Button>
+            <Button
+              disabled={!list.next_cursor}
+              onClick={() => {
+                const next = new URLSearchParams(location.search);
+                next.append("previous", next.get("cursor") || "");
+                next.set("cursor", list.next_cursor || "");
+                updateQuery(next);
+              }}
+            >
+              下一页
+            </Button>
+          </div>
+        </>
+      )}
+    </main>
+  );
+}

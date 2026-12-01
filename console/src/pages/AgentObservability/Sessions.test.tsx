@@ -1,0 +1,129 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import Page from "./Sessions";
+
+const state = vi.hoisted(() => ({
+  source: "source-a",
+  manager: true,
+  isSuperManager: false,
+}));
+const request = vi.hoisted(() => vi.fn());
+vi.mock("../../stores/iframeStore", () => ({
+  useIframeStore: (select: (s: typeof state) => unknown) => select(state),
+}));
+vi.mock("../../api/request", () => ({ request }));
+
+const session = {
+  chat_id: "chat-1",
+  session_id: "session-1",
+  title: "会话标题唯一",
+  agent_id: "agent-a",
+  source_id: "source-a",
+  updated_at: "2026-12-01T00:00:00Z",
+  status: "idle",
+};
+
+function mount(path = "/agent-observability/sessions?hideMenu=true") {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path="/agent-observability/sessions" element={<Page />} />
+        <Route
+          path="/agent-observability/sessions/:chatId"
+          element={<div>timeline-page</div>}
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  request.mockReset();
+  state.manager = true;
+  state.isSuperManager = false;
+});
+afterEach(cleanup);
+
+it("lists authorized chats with source and agent", async () => {
+  request.mockResolvedValue({
+    items: [session],
+    next_cursor: null,
+    history_total: 1,
+  });
+  mount();
+  expect(await screen.findByText("会话标题唯一")).toBeInTheDocument();
+  expect(screen.getByText("session-1")).toBeInTheDocument();
+  expect(screen.getAllByText("source-a").length).toBeGreaterThan(0);
+  expect(screen.getByText("agent-a")).toBeInTheDocument();
+});
+
+it("opens the unique session match directly", async () => {
+  request.mockResolvedValue({
+    items: [session],
+    next_cursor: null,
+    history_total: 1,
+  });
+  mount("/agent-observability/sessions?session_id=session-1&hideMenu=true");
+  expect(await screen.findByText("timeline-page")).toBeInTheDocument();
+});
+
+it("keeps a candidate list when multiple chats share the session", async () => {
+  request.mockResolvedValue({
+    items: [session, { ...session, chat_id: "chat-2", title: "另一个会话" }],
+    next_cursor: null,
+    history_total: 2,
+  });
+  mount("/agent-observability/sessions?session_id=session-1");
+  expect(await screen.findByText("另一个会话")).toBeInTheDocument();
+  expect(screen.queryByText("timeline-page")).not.toBeInTheDocument();
+});
+
+it("navigates to a chat timeline when a row is selected", async () => {
+  request.mockResolvedValue({
+    items: [session],
+    next_cursor: null,
+    history_total: 1,
+  });
+  mount();
+  const row = await screen.findByRole("row", { name: "打开会话 chat-1" });
+  fireEvent.click(row);
+  expect(await screen.findByText("timeline-page")).toBeInTheDocument();
+});
+
+it("pages the session list with the repository cursor", async () => {
+  request
+    .mockResolvedValueOnce({
+      items: [session],
+      next_cursor: "next-1",
+      history_total: 2,
+    })
+    .mockResolvedValueOnce({
+      items: [{ ...session, chat_id: "chat-2", title: "第二页" }],
+      next_cursor: null,
+      history_total: 2,
+    });
+  mount();
+  const next = await screen.findByRole("button", { name: "下一页" });
+  fireEvent.click(next);
+  expect(await screen.findByText("第二页")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      expect.stringContaining("cursor=next-1"),
+    ),
+  );
+});
+
+it("denies access without a manager or admin role", async () => {
+  state.manager = false;
+  state.isSuperManager = false;
+  mount();
+  expect(await screen.findByText("无权访问智能体观测")).toBeInTheDocument();
+  expect(request).not.toHaveBeenCalled();
+});

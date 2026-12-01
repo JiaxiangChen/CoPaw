@@ -1,0 +1,405 @@
+import { useEffect, useState } from "react";
+import { Alert, Button, Checkbox, Spin, Tag } from "antd";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { request } from "../../api/request";
+import { useIframeStore } from "../../stores/iframeStore";
+import { DEFAULT_SOURCE_ID } from "../../constants/identity";
+import styles from "./index.module.less";
+
+type SessionItem = {
+  chat_id: string;
+  session_id: string;
+  title: string;
+  agent_id: string;
+  source_id: string;
+  updated_at: string;
+  status: string;
+};
+type TurnRun = {
+  obs_run_id: string;
+  status: string | null;
+  quality: string | null;
+  capture_enabled: boolean;
+  started_at: string | null;
+  ended_at: string | null;
+  error_span_count: number | null;
+  anomalies: string[];
+};
+type TurnItem = {
+  question_id: string;
+  order: number;
+  business_status: string;
+  turn_status: string;
+  observation_status: string;
+  question_preview: string | null;
+  created_at: string | null;
+  runs: TurnRun[];
+  anomalies: string[];
+  policy_blocked: boolean;
+  user_stopped: boolean;
+  has_anomaly: boolean;
+  previous_question_id: string | null;
+  next_question_id: string | null;
+};
+type TurnPage = {
+  chat: SessionItem;
+  observation_status: "available" | "unavailable";
+  items: TurnItem[];
+  next_cursor: string | null;
+  total_turn_count: number;
+  filtered_turn_count: number;
+  has_anomaly_filter: boolean;
+  unlinked_run_count: number;
+  generated_at: string;
+};
+type UnlinkedRun = {
+  obs_run_id: string;
+  status: string | null;
+  quality: string | null;
+  session_id: string | null;
+  question_id: string | null;
+  reason: string;
+};
+type UnlinkedRuns = {
+  observation_status: string;
+  items: UnlinkedRun[];
+};
+
+const BUSINESS_LABEL: Record<string, string> = {
+  succeeded: "成功",
+  failed: "失败",
+  timed_out: "超时",
+  rejected: "已拒绝",
+  cancelled: "已停止",
+  running: "执行中",
+  unknown: "未知",
+};
+const OBSERVATION_LABEL: Record<string, string> = {
+  linked: "已关联",
+  not_collected: "未关联",
+  capture_disabled: "采集关闭",
+  pending: "等待结束",
+  unknown: "未知",
+};
+const ANOMALY_LABEL: Record<string, string> = {
+  business_failed: "业务失败",
+  model_timeout: "模型超时",
+  model_retry: "模型重试",
+  model_error: "模型错误",
+  tool_timeout: "工具超时",
+  tool_failure: "工具失败",
+  hook_failure: "Hook 异常",
+  guard_failure: "Guard 异常",
+};
+const REASON_LABEL: Record<string, string> = {
+  unmatched_question: "问题标识不匹配",
+  session_mismatch: "会话标识不匹配",
+  missing_question_identity: "缺少问题标识",
+};
+const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
+
+export default function SessionTimeline() {
+  const source = useIframeStore((s) => s.source);
+  const manager = useIframeStore((s) => s.manager);
+  const admin = useIframeStore((s) => s.isSuperManager);
+  return (
+    <TimelineView
+      allowed={manager || admin}
+      source={source || DEFAULT_SOURCE_ID}
+    />
+  );
+}
+
+function TimelineView({
+  allowed,
+  source,
+}: {
+  allowed: boolean;
+  source: string;
+}) {
+  const { chatId = "" } = useParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const params = new URLSearchParams(location.search);
+  const embedded = params.get("hideMenu") === "true" ? "?hideMenu=true" : "";
+  const anomaly = params.get("anomaly") === "true";
+  const focus = params.get("focus") || "";
+  const cursor = params.get("cursor") || "";
+  const [page, setPage] = useState<TurnPage | null>(null);
+  const [unlinked, setUnlinked] = useState<UnlinkedRuns | null>(null);
+  const [error, setError] = useState<
+    "missing" | "invalid" | "forbidden" | "unavailable" | null
+  >(null);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!allowed || !chatId) return;
+    let active = true;
+    setPage(null);
+    setUnlinked(null);
+    setError(null);
+    const query = new URLSearchParams({ limit: "50" });
+    if (anomaly) query.set("anomaly", "true");
+    if (focus) query.set("focus", focus);
+    if (cursor) query.set("cursor", cursor);
+    const base = `/agent-observability/sessions/${encodeURIComponent(chatId)}`;
+    request<TurnPage>(`${base}/turns?${query}`)
+      .then((value) => {
+        if (active) setPage(value);
+      })
+      .catch((e: Error & { status?: number }) => {
+        if (!active) return;
+        setError(
+          e.status === 404
+            ? "missing"
+            : e.status === 400
+            ? "invalid"
+            : e.status === 403
+            ? "forbidden"
+            : "unavailable",
+        );
+      });
+    request<UnlinkedRuns>(`${base}/unlinked-runs?limit=100`)
+      .then((value) => {
+        if (active) setUnlinked(value);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [allowed, anomaly, chatId, cursor, focus, retry]);
+  const updateQuery = (next: URLSearchParams) =>
+    navigate({
+      pathname: `/agent-observability/sessions/${encodeURIComponent(chatId)}`,
+      search: next.toString(),
+    });
+  const goToTurn = (questionId: string) => {
+    const next = new URLSearchParams();
+    if (embedded) next.set("hideMenu", "true");
+    if (anomaly) next.set("anomaly", "true");
+    next.set("focus", questionId);
+    updateQuery(next);
+  };
+  const back = (
+    <Link to={`/agent-observability/sessions${embedded}`}>返回会话列表</Link>
+  );
+  if (!allowed)
+    return (
+      <main className={styles.page}>
+        <Alert type="warning" message="无权访问智能体观测" />
+      </main>
+    );
+  return (
+    <main className={styles.page}>
+      {back}
+      <p className={styles.viewSwitch}>
+        <Link to={`/agent-observability/runs${embedded}`}>执行记录</Link>
+        <Link to={`/agent-observability/sessions${embedded}`}>会话列表</Link>
+        <span aria-current="page">会话诊断</span>
+      </p>
+      {error === "missing" ? (
+        <div className={styles.state}>
+          <p>未找到此会话</p>
+          {back}
+        </div>
+      ) : error === "invalid" ? (
+        <div className={styles.state}>
+          <p>请求参数无效</p>
+          {back}
+        </div>
+      ) : error === "forbidden" ? (
+        <div className={styles.state}>
+          <p>无权访问可观测数据</p>
+        </div>
+      ) : error === "unavailable" ? (
+        <div className={styles.state}>
+          <p>会话存储或查询暂不可用</p>
+          <Button onClick={() => setRetry((n) => n + 1)}>重试</Button>
+        </div>
+      ) : !page ? (
+        <div className={styles.state}>
+          <Spin tip="正在加载" />
+        </div>
+      ) : (
+        <>
+          <h1>{page.chat.title || "未命名会话"}</h1>
+          <p className={styles.sessionMeta}>
+            会话 ID：<span className={styles.mono}>{page.chat.session_id}</span>
+            {" · "}Source：{page.chat.source_id}
+            {" · "}Agent：{page.chat.agent_id}
+            {" · "}最近更新：{date(page.chat.updated_at)}
+          </p>
+          <p>当前 Source：{source}</p>
+          {page.observation_status === "unavailable" && (
+            <Alert
+              type="info"
+              showIcon
+              message="观测存储暂不可用，仅展示已留存的业务轮次。"
+            />
+          )}
+          <div className={styles.timelineToolbar}>
+            <span>
+              业务轮次 {page.total_turn_count} 条
+              {anomaly && ` · 异常 ${page.filtered_turn_count} 条`}
+            </span>
+            <Checkbox
+              checked={anomaly}
+              onChange={(event) => {
+                const next = new URLSearchParams();
+                if (embedded) next.set("hideMenu", "true");
+                if (event.target.checked) next.set("anomaly", "true");
+                updateQuery(next);
+              }}
+            >
+              只看有异常
+            </Checkbox>
+          </div>
+          {page.items.length === 0 ? (
+            <div className={styles.state}>
+              <p>
+                {anomaly ? "当前筛选下没有异常轮次" : "此会话暂无已留存轮次"}
+              </p>
+            </div>
+          ) : (
+            <ol className={styles.turnList} aria-label="会话诊断时间线">
+              {page.items.map((turn) => (
+                <li
+                  key={turn.question_id}
+                  className={
+                    focus === turn.question_id
+                      ? `${styles.turn} ${styles.turnFocused}`
+                      : styles.turn
+                  }
+                >
+                  <div className={styles.turnHead}>
+                    <strong>第 {turn.order + 1} 轮</strong>
+                    <span>{date(turn.created_at)}</span>
+                    <div className={styles.turnTags}>
+                      <Tag color={turn.has_anomaly ? "red" : "green"}>
+                        {BUSINESS_LABEL[turn.business_status] ||
+                          turn.business_status}
+                      </Tag>
+                      <Tag>
+                        {OBSERVATION_LABEL[turn.observation_status] ||
+                          turn.observation_status}
+                      </Tag>
+                      {turn.policy_blocked && (
+                        <Tag color="orange">策略拦截</Tag>
+                      )}
+                      {turn.user_stopped && <Tag color="default">主动停止</Tag>}
+                      {turn.anomalies.map((kind) => (
+                        <Tag key={kind} color="red">
+                          {ANOMALY_LABEL[kind] || kind}
+                        </Tag>
+                      ))}
+                    </div>
+                  </div>
+                  {turn.question_preview && (
+                    <p className={styles.turnQuestion}>
+                      {turn.question_preview}
+                    </p>
+                  )}
+                  <div className={styles.turnRuns}>
+                    {turn.runs.length === 0 ? (
+                      <span className={styles.muted}>无关联执行</span>
+                    ) : (
+                      turn.runs.map((run) => (
+                        <Link
+                          key={run.obs_run_id}
+                          className={styles.runLink}
+                          to={`/agent-observability/runs/${encodeURIComponent(
+                            run.obs_run_id,
+                          )}${embedded}`}
+                        >
+                          <span className={styles.mono}>{run.obs_run_id}</span>
+                          <Tag>{run.status || "unknown"}</Tag>
+                        </Link>
+                      ))
+                    )}
+                  </div>
+                  <div className={styles.turnNav}>
+                    <Button
+                      size="small"
+                      disabled={!turn.previous_question_id}
+                      onClick={() =>
+                        turn.previous_question_id &&
+                        goToTurn(turn.previous_question_id)
+                      }
+                    >
+                      上一轮
+                    </Button>
+                    <Button
+                      size="small"
+                      disabled={!turn.next_question_id}
+                      onClick={() =>
+                        turn.next_question_id && goToTurn(turn.next_question_id)
+                      }
+                    >
+                      下一轮
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+          <div className={styles.pagination}>
+            <Button
+              disabled={!params.has("previous")}
+              onClick={() => {
+                const next = new URLSearchParams(location.search);
+                const previous = next.getAll("previous");
+                const cursor = previous.pop();
+                next.delete("previous");
+                previous.forEach((v) => next.append("previous", v));
+                if (cursor) next.set("cursor", cursor);
+                else next.delete("cursor");
+                updateQuery(next);
+              }}
+            >
+              上一页
+            </Button>
+            <Button
+              disabled={!page.next_cursor}
+              onClick={() => {
+                const next = new URLSearchParams(location.search);
+                next.append("previous", next.get("cursor") || "");
+                next.set("cursor", page.next_cursor || "");
+                updateQuery(next);
+              }}
+            >
+              下一页
+            </Button>
+          </div>
+          {unlinked && unlinked.items.length > 0 && (
+            <section
+              className={styles.unlinked}
+              aria-label="未关联到轮次的执行"
+            >
+              <h2>未关联到轮次的执行</h2>
+              <p className={styles.muted}>
+                这些 Run 能确认属于当前 Chat，但无法关联到已留存的业务轮次。
+              </p>
+              <ul>
+                {unlinked.items.map((run) => (
+                  <li key={run.obs_run_id}>
+                    <Link
+                      className={styles.runLink}
+                      to={`/agent-observability/runs/${encodeURIComponent(
+                        run.obs_run_id,
+                      )}${embedded}`}
+                    >
+                      <span className={styles.mono}>{run.obs_run_id}</span>
+                    </Link>
+                    <Tag>{run.status || "unknown"}</Tag>
+                    <Tag color="orange">
+                      {REASON_LABEL[run.reason] || run.reason}
+                    </Tag>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+    </main>
+  );
+}
