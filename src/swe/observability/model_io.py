@@ -7,6 +7,8 @@ from pydantic import BaseModel
 
 from swe.content.store import ContentScope, ModelDocument, get_content_store
 
+from .model_media import media_descriptor
+
 
 class _BudgetExceeded(Exception):
     pass
@@ -14,6 +16,9 @@ class _BudgetExceeded(Exception):
 
 def _copy(value, reservation, seen=None):
     """Copy supported values while charging before retaining each value."""
+    descriptor = media_descriptor(value)
+    if descriptor is not None:
+        value = descriptor
     if seen is None:
         seen = set()
     if value is None or isinstance(value, (bool, int, float)):
@@ -46,16 +51,14 @@ def _copy(value, reservation, seen=None):
                 if isinstance(key, str):
                     if not reservation.grow(len(key) * 4 + 16):
                         raise _BudgetExceeded
+                    if key == "audio" and isinstance(item, dict) and "data" in item:
+                        item = {"type": "audio", **item}
                     result[key] = _copy(item, reservation, seen)
             return result
         fields = getattr(value, "__dict__", None)
         if isinstance(fields, dict):
             return _copy(
-                {
-                    key: item
-                    for key, item in fields.items()
-                    if not key.startswith("_")
-                },
+                {key: item for key, item in fields.items() if not key.startswith("_")},
                 reservation,
                 seen,
             )
@@ -72,9 +75,7 @@ class ModelCapture:
         self.finished = False
         context = span._context
         try:
-            self.store = (
-                get_content_store() if context.model_io_enabled else None
-            )
+            self.store = get_content_store() if context.model_io_enabled else None
         except Exception:
             self.store = None
 

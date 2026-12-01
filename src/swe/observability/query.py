@@ -2456,6 +2456,41 @@ async def span_model_io(  # pylint: disable=too-many-statements
     }
 
 
+@router.get("/runs/{run_id}/spans/{span_id}/model-io/media")
+async def span_model_io_media(
+    run_id: str,
+    span_id: str,
+    request: Request,
+    response: Response,
+    direction: Literal["input", "output"] = Query(...),
+    reference: str = Query(..., max_length=4096),
+):
+    """Read a referenced workspace attachment after checking the snapshot."""
+    from pathlib import Path
+
+    from ..app.routers.files import preview_file
+    from ..app.runner.api import get_workspace
+    from .model_media import contains_media_reference
+
+    result = await span_model_io(run_id, span_id, request, response, direction)
+    if result.get("status") != "available" or not contains_media_reference(
+        result.get("payload"), reference
+    ):
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        workspace = await get_workspace(request)
+        workspace_dir = Path(workspace.workspace_dir).resolve()
+        media_dir = (workspace_dir / "media").resolve()
+        media_dir.relative_to(workspace_dir)
+        path = Path(reference).resolve()
+        path.relative_to(media_dir)
+        file_response = await preview_file(str(path))
+    except (ValueError, OSError, AttributeError, HTTPException) as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    file_response.headers["Cache-Control"] = "no-store"
+    return file_response
+
+
 @router.get(
     "/runs/{run_id}/spans/{span_id}/evidence",
     response_model=EvidenceResponse,

@@ -99,6 +99,7 @@ async def api(monkeypatch):
             content_store=content_store,
             obs=obs,
             now=now,
+            workspace=workspace,
         )
 
 
@@ -162,3 +163,57 @@ async def test_model_io_missing_and_backend_failure_states(api):
     assert (await api.client.get(api.path, headers=headers)).json()[
         "status"
     ] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_media_read_rechecks_chat_and_limits_reference(
+    api, tmp_path, monkeypatch
+):
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    image = media_dir / "image.png"
+    image.write_bytes(b"image")
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"private")
+    api.workspace.workspace_dir = str(tmp_path)
+    api.content_store.read_model.return_value = {
+        "messages": [{"type": "image", "media_reference": str(image)}]
+    }
+    path = api.path.replace("model-io?", "model-io/media?")
+    headers = {"X-User-Role": "manager"}
+    response = await api.client.get(
+        path, params={"direction": "input", "reference": str(image)}, headers=headers
+    )
+    assert response.status_code == 200
+    assert response.content == b"image"
+    assert response.headers["cache-control"] == "no-store"
+    assert (
+        await api.client.get(
+            path,
+            params={"direction": "input", "reference": str(image)},
+            headers={**headers, "x-user": "other"},
+        )
+    ).status_code == 404
+    api.content_store.read_model.return_value = {
+        "type": "image",
+        "media_reference": str(outside),
+    }
+    assert (
+        await api.client.get(
+            path,
+            params={"direction": "input", "reference": str(outside)},
+            headers=headers,
+        )
+    ).status_code == 404
+    image.unlink()
+    api.content_store.read_model.return_value = {
+        "type": "image",
+        "media_reference": str(image),
+    }
+    assert (
+        await api.client.get(
+            path,
+            params={"direction": "input", "reference": str(image)},
+            headers=headers,
+        )
+    ).status_code == 404

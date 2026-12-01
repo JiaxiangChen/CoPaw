@@ -140,22 +140,15 @@ async def test_actual_openai_boundary_captures_kwargs_and_response(
             count_requests=True,
         )([{"role": "user", "content": "question"}])
     request_docs = [
-        (d, p)
-        for d, p in snapshots
-        if p["boundary"] == "model.request_attempt"
+        (d, p) for d, p in snapshots if p["boundary"] == "model.request_attempt"
     ]
     assert len(request_docs) == 2
     assert request_docs[0][1]["kwargs"]["temperature"] == 0.2
     assert (
-        request_docs[0][1]["kwargs"]["response_format"]["properties"]["value"][
-            "type"
-        ]
+        request_docs[0][1]["kwargs"]["response_format"]["properties"]["value"]["type"]
         == "string"
     )
-    assert (
-        request_docs[1][1]["result"]["choices"][0]["message"]["content"]
-        == "answer"
-    )
+    assert request_docs[1][1]["result"]["choices"][0]["message"]["content"] == "answer"
     assert request_docs[0][0].span_id == request_docs[1][0].span_id
 
 
@@ -225,9 +218,7 @@ async def test_retry_and_partial_tool_deltas_are_isolated(snapshots):
                 count_requests=True,
             )([])
     attempts = [
-        (d, p)
-        for d, p in snapshots
-        if p["boundary"] == "model.request_attempt"
+        (d, p) for d, p in snapshots if p["boundary"] == "model.request_attempt"
     ]
     assert len(attempts) == 4
     assert attempts[0][0].span_id != attempts[2][0].span_id
@@ -236,9 +227,9 @@ async def test_retry_and_partial_tool_deltas_are_isolated(snapshots):
     assert attempts[1][1]["result"]["choices"] == []
     assert attempts[1][1]["completeness"] == "complete"
     assert (
-        attempts[3][1]["result"]["choices"][0]["message"]["tool_calls"][0][
-            "function"
-        ]["arguments"]
+        attempts[3][1]["result"]["choices"][0]["message"]["tool_calls"][0]["function"][
+            "arguments"
+        ]
         == '{"x":1}'
     )
     assert attempts[3][1]["completeness"] == "partial"
@@ -283,14 +274,10 @@ async def test_parallel_requests_keep_their_own_documents(snapshots):
 
     await asyncio.gather(invoke("one"), invoke("two"))
     attempts = [
-        (d, p)
-        for d, p in snapshots
-        if p["boundary"] == "model.request_attempt"
+        (d, p) for d, p in snapshots if p["boundary"] == "model.request_attempt"
     ]
     inputs = {
-        d.span_id: p["kwargs"]["model"]
-        for d, p in attempts
-        if d.direction == "input"
+        d.span_id: p["kwargs"]["model"] for d, p in attempts if d.direction == "input"
     }
     outputs = {
         d.span_id: p["result"]["choices"][0]["message"]["content"]
@@ -347,13 +334,11 @@ async def test_successful_retry_keeps_empty_and_successful_outputs(snapshots):
     outputs = [p for d, p in snapshots if d.direction == "output"]
     attempts = [p for p in outputs if p["boundary"] == "model.request_attempt"]
     assert attempts[0]["result"]["choices"] == []
+    assert attempts[1]["result"]["choices"][0]["message"]["content"] == "success"
     assert (
-        attempts[1]["result"]["choices"][0]["message"]["content"] == "success"
-    )
-    assert (
-        next(p for p in outputs if p["boundary"] == "model.call")["result"][
-            "content"
-        ][0]["text"]
+        next(p for p in outputs if p["boundary"] == "model.call")["result"]["content"][
+            0
+        ]["text"]
         == "success"
     )
 
@@ -396,15 +381,10 @@ async def test_real_compat_model_records_request_before_normalization(
         )([{"role": "user", "content": "question"}], temperature=0.3)
     assert result.content[0]["text"] == "raw answer"
     requests = [
-        (d, p)
-        for d, p in snapshots
-        if p["boundary"] == "model.request_attempt"
+        (d, p) for d, p in snapshots if p["boundary"] == "model.request_attempt"
     ]
     assert requests[0][1]["kwargs"]["temperature"] == 0.3
-    assert (
-        requests[1][1]["result"]["choices"][0]["message"]["content"]
-        == "raw answer"
-    )
+    assert requests[1][1]["result"]["choices"][0]["message"]["content"] == "raw answer"
 
 
 @pytest.mark.asyncio
@@ -465,7 +445,60 @@ async def test_real_compat_stream_merges_chunks(snapshots):
         for d, p in snapshots
         if d.direction == "output" and p["boundary"] == "model.request_attempt"
     )
-    assert (
-        output["result"]["choices"][0]["message"]["content"] == "hello world"
-    )
+    assert output["result"]["choices"][0]["message"]["content"] == "hello world"
     assert output["completeness"] == "complete"
+
+
+@pytest.mark.asyncio
+async def test_openai_media_payloads_are_sanitized(snapshots):
+    class SDK:
+        async def create(self, **kwargs):
+            return Obj(
+                choices=[Obj(message=Obj(audio={"data": "output-secret"}))],
+            )
+
+    completion = _ObservableOpenAICompletions(SDK())
+
+    class Model:
+        stream = False
+
+        async def __call__(self, messages):
+            return await completion.create(model="model", messages=messages)
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,input-secret"},
+                },
+                {
+                    "type": "input_audio",
+                    "input_audio": {"data": "audio-secret", "format": "wav"},
+                },
+            ],
+        }
+    ]
+    with bind_context(context()):
+        await ObservabilityModelWrapper(
+            Model(),
+            provider_key="p",
+            model_key="m",
+            count_requests=True,
+        )(messages)
+
+    request_payloads = [
+        p for _, p in snapshots if p["boundary"] == "model.request_attempt"
+    ]
+    assert len(request_payloads) == 2
+    assert "secret" not in repr(request_payloads)
+    blocks = request_payloads[0]["kwargs"]["messages"][0]["content"]
+    assert blocks == [
+        {"type": "image", "media_reference": None},
+        {"type": "audio", "media_reference": None},
+    ]
+    assert request_payloads[1]["result"]["choices"][0]["message"]["audio"] == {
+        "type": "audio",
+        "media_reference": None,
+    }
