@@ -275,7 +275,17 @@ function TimelineView({
                     <strong>第 {turn.order + 1} 轮</strong>
                     <span>{date(turn.created_at)}</span>
                     <div className={styles.turnTags}>
-                      <Tag color={turn.has_anomaly ? "red" : "green"}>
+                      <Tag
+                        color={
+                          turn.business_status === "succeeded"
+                            ? "green"
+                            : turn.business_status === "rejected"
+                            ? "orange"
+                            : turn.business_status === "cancelled"
+                            ? "default"
+                            : "red"
+                        }
+                      >
                         {BUSINESS_LABEL[turn.business_status] ||
                           turn.business_status}
                       </Tag>
