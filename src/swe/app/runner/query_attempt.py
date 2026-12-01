@@ -890,6 +890,12 @@ async def _save_and_close_session_execution(
             session_id=session_id,
             session_execution=session_execution,
         )
+        if committed and commit_attempted and not idempotent_replay:
+            from .chat_index import index_committed
+
+            index_committed(
+                owner, session_execution, getattr(cleanup_runtime, "chat", None),
+            )
         if committed:
             (
                 assistant_message_count,

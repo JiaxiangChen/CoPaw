@@ -65,6 +65,10 @@ async def stream_admission(
                 user_id=user_id,
                 query=query,
             )
+            from ..chat_index import begin_capture
+
+            if not is_command:
+                begin_capture(session_execution, request)
             turn_id, run_context = await _admit_observed_turn(
                 owner,
                 session_execution,
@@ -156,6 +160,7 @@ async def _admit_observed_turn(
         or approval_decision == "unresolved"
     ):
         return None, None
+    from ..chat_index import admitted
     candidate_context = prepare_query_run(owner, request, msgs)
     turn_id, is_new_turn, run_context = await admit_user_turn_with_creation(
         session_execution,
@@ -163,6 +168,7 @@ async def _admit_observed_turn(
         request=request,
         observability_context=candidate_context,
     )
+    admitted(session_execution, turn_id, is_new_turn)
     if is_new_turn:
         accept_query_run(run_context)
     if hasattr(session_execution, "observed_turn_id"):
