@@ -136,6 +136,12 @@ type HookHandler = {
   failed?: boolean;
   failure_type?: string;
 };
+type ToolSummary = {
+  tool_key?: string;
+  tool_call_id?: string;
+  tool_execution_id?: string;
+  executor_kind?: string;
+};
 type HookSummary = {
   hook_event?: string;
   decision?: string;
@@ -752,6 +758,25 @@ export default function AttemptView({
               </dd>
             </div>
           ))}
+          {selectedSpan.tool != null && (
+            <div>
+              <dt>工具调用</dt>
+              <dd>
+                {(() => {
+                  const tool = selectedSpan.tool as ToolSummary;
+                  return (
+                    <>
+                      <div>{tool.tool_key || "未知工具"}</div>
+                      <div>调用 ID：{tool.tool_call_id || "未获取"}</div>
+                      {tool.executor_kind && (
+                        <div>执行器：{tool.executor_kind}</div>
+                      )}
+                    </>
+                  );
+                })()}
+              </dd>
+            </div>
+          )}
           {selectedSpan.hook != null && (
             <div>
               <dt>Hook 判定</dt>

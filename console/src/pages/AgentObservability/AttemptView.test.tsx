@@ -237,6 +237,11 @@ it("shows linked hook decisions beside the blocked tool call", async () => {
         ...span("hook-guard", null),
         span_type: "Guard",
         status: "rejected",
+        tool: {
+          tool_key: "execute_shell_command",
+          tool_call_id: "call-1",
+          executor_kind: "agent_tool",
+        },
         hook: {
           hook_event: "PreToolUse",
           decision: "deny",
@@ -276,6 +281,9 @@ it("shows linked hook decisions beside the blocked tool call", async () => {
   expect(label.nextSibling).toHaveTextContent("handler timed out");
   expect(label.nextSibling).toHaveTextContent("handler-1");
   expect(label.nextSibling).toHaveTextContent("故障（timeout）");
+  const toolLabel = screen.getByText("工具调用");
+  expect(toolLabel.nextSibling).toHaveTextContent("execute_shell_command");
+  expect(toolLabel.nextSibling).toHaveTextContent("call-1");
 });
 
 it("shows compaction estimates and checkpoint actions in the selected span", async () => {
