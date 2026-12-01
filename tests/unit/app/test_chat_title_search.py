@@ -62,7 +62,38 @@ async def test_title_search_scopes_pages_and_reflects_mutations():
     assert [item.id for item in (await repo.search_titles(**args)).items] == []
     assert [
         item.id
-        for item in (
-            await repo.search_titles(**{**args, "query": "Renamed"})
-        ).items
+        for item in (await repo.search_titles(**{**args, "query": "Renamed"})).items
     ] == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_search_api_requires_switch_and_user(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from swe.app.runner.api import ChatSearchRequest, search_chats
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(user_id="alice", source_id="source", agent_id="agent")
+    )
+    workspace = SimpleNamespace(agent_id="agent")
+    repo = MemoryRepository([chat("a", "Title")])
+    from swe.app.runner.manager import ChatManager
+
+    manager = ChatManager(repo=repo)
+    monkeypatch.delenv("SWE_CHAT_SEARCH_ENABLED", raising=False)
+    with pytest.raises(HTTPException) as error:
+        await search_chats(
+            request, ChatSearchRequest(query="Title"), manager, workspace
+        )
+    assert error.value.status_code == 404
+    monkeypatch.setenv("SWE_CHAT_SEARCH_ENABLED", "true")
+    result = await search_chats(
+        request, ChatSearchRequest(query="Title"), manager, workspace
+    )
+    assert [item.id for item in result.items] == ["a"]
+    request.state.user_id = None
+    with pytest.raises(HTTPException) as error:
+        await search_chats(
+            request, ChatSearchRequest(query="Title"), manager, workspace
+        )
+    assert error.value.status_code == 401
