@@ -3,6 +3,7 @@
 
 import asyncio
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -178,31 +179,75 @@ class Reservation:
         self._state = "finished"
 
 
+class _BodyTooLarge(ValueError):
+    pass
+
+
+_JSON = json.JSONEncoder(ensure_ascii=False, allow_nan=False)
+
+
+def _json_parts(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield '"'
+        for offset in range(0, len(value), 4096):
+            yield _JSON.encode(value[offset : offset + 4096])[1:-1]
+        yield '"'
+    elif isinstance(value, dict):
+        yield "{"
+        for index, (key, item) in enumerate(value.items()):
+            if not isinstance(key, str):
+                raise TypeError("JSON object keys must be strings")
+            if index:
+                yield ","
+            yield from _json_parts(key)
+            yield ":"
+            yield from _json_parts(item)
+        yield "}"
+    elif isinstance(value, (tuple, list)):
+        yield "["
+        for index, item in enumerate(value):
+            if index:
+                yield ","
+            yield from _json_parts(item)
+        yield "]"
+    else:
+        yield _JSON.encode(value)
+
+
 @dataclass(frozen=True)
 class _Write:
     reservation: Reservation
     payload: dict[str, Any]
     queued_at: float
 
-    def encode(self) -> bytes:
+    def encode(self, deadline: float) -> bytes:
         document = self.reservation.document
         fields = (
             {"payload": self.payload}
             if isinstance(document, ModelDocument)
             else {"text": self.payload["text"]}
         )
-        return json.dumps(
+        body = bytearray()
+        limit = min(
+            document.body_limit,
+            self.reservation._size + _BASE_RESERVATION // _BUFFER_FACTOR,
+        )
+        for part in _json_parts(
             {
                 **document.identity,
                 "occurred_at": document.occurred_at.astimezone(
-                    timezone.utc,
+                    timezone.utc
                 ).isoformat(),
                 **fields,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
+            }
+        ):
+            if monotonic() >= deadline:
+                raise TimeoutError
+            data = part.encode("utf-8")
+            if len(body) + len(data) > limit:
+                raise _BodyTooLarge
+            body.extend(data)
+        return bytes(body)
 
 
 class ContentStore:
@@ -295,10 +340,11 @@ class ContentStore:
         document = item.reservation.document
         reason = "shutdown"
         try:
-            body = await asyncio.to_thread(item.encode)
-            if len(body) > document.body_limit:
-                reason = "budget"
-                return
+            deadline = monotonic() + self._timeout
+            body = await asyncio.to_thread(item.encode, deadline)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError
             response = await asyncio.wait_for(
                 self._client.put(
                     document.path,
@@ -306,19 +352,24 @@ class ContentStore:
                     content=body,
                     headers={"Content-Type": "application/json"},
                 ),
-                self._timeout,
+                remaining,
             )
             reason = (
                 None
                 if response.is_success or response.status_code == 409
                 else "http"
             )
-        except (asyncio.TimeoutError, httpx.TimeoutException):
+        except _BodyTooLarge:
+            reason = "budget"
+        except (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException):
             reason = "timeout"
         except httpx.HTTPError:
             reason = "connection"
         except (TypeError, ValueError, RecursionError, KeyError):
             reason = "encoding"
+        except Exception:
+            reason = "unexpected"
+            logger.warning("Unexpected content writer failure")
         finally:
             item.reservation._finish(reason)
             METRICS.record_content_timing(

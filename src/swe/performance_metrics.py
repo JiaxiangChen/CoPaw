@@ -57,6 +57,7 @@ _CONTENT_DROP_REASONS = (
     "http",
     "shutdown",
     "timeout",
+    "unexpected",
 )
 _COUNTERS += tuple(
     f"content_{kind}_dropped_{reason}"
