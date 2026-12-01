@@ -4,7 +4,6 @@ import { request } from "@/api/request";
 
 interface SearchItem {
   id: string;
-  session_id: string;
   name: string;
   updated_at: string;
   snippet?: {
@@ -58,6 +57,11 @@ export default function ChatSearchModal({
   const version = useRef(0);
   const controller = useRef<AbortController | null>(null);
 
+  const cancelSearch = () => {
+    ++version.current;
+    controller.current?.abort();
+  };
+
   const load = async (value: string, next?: string) => {
     const current = ++version.current;
     controller.current?.abort();
@@ -94,8 +98,7 @@ export default function ChatSearchModal({
 
   useEffect(() => {
     if (!open) {
-      ++version.current;
-      controller.current?.abort();
+      cancelSearch();
       setQuery("");
       setItems([]);
       setCursor(null);
@@ -107,8 +110,7 @@ export default function ChatSearchModal({
     const timer = window.setTimeout(() => void load(query), 250);
     return () => {
       window.clearTimeout(timer);
-      ++version.current;
-      controller.current?.abort();
+      cancelSearch();
     };
   }, [open, query]);
 
@@ -118,7 +120,7 @@ export default function ChatSearchModal({
       open={open}
       onCancel={onClose}
       footer={null}
-      destroyOnClose
+      destroyOnHidden
     >
       <Input
         autoFocus
@@ -134,7 +136,7 @@ export default function ChatSearchModal({
             type="button"
             onClick={() => {
               onClose();
-              onOpenChat(item.session_id);
+              onOpenChat(item.id);
             }}
             style={{
               display: "flex",

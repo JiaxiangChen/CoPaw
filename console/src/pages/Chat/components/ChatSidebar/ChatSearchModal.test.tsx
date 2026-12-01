@@ -17,7 +17,7 @@ vi.mock("antd", () => ({
   Spin: () => <span>Loading</span>,
 }));
 
-it("loads recent sessions, pages, and opens a selected session", async () => {
+it("loads recent sessions, pages, and opens the selected Chat when two results share a session", async () => {
   request.mockResolvedValueOnce({
     items: [
       {
@@ -33,7 +33,7 @@ it("loads recent sessions, pages, and opens a selected session", async () => {
     items: [
       {
         id: "2",
-        session_id: "session-2",
+        session_id: "session-1",
         name: "Second",
         updated_at: "2026-01-02",
       },
@@ -45,7 +45,7 @@ it("loads recent sessions, pages, and opens a selected session", async () => {
   expect(await screen.findByRole("button", { name: /First/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
   fireEvent.click(await screen.findByRole("button", { name: /Second/ }));
-  expect(openChat).toHaveBeenCalledWith("session-2");
+  expect(openChat).toHaveBeenCalledWith("2");
 });
 
 it("discards a delayed response when the scope changes", async () => {
@@ -88,4 +88,25 @@ it("discards a delayed response when the scope changes", async () => {
   });
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByText("Old scope")).toBeNull();
+});
+
+it("renders the snippet as text with UTF-16 highlights", async () => {
+  request.mockResolvedValueOnce({
+    items: [
+      {
+        id: "chat",
+        name: "Title",
+        updated_at: "2026-01-01",
+        snippet: {
+          text: "😀 alpha <example>",
+          highlights: [{ start: 3, end: 8 }],
+        },
+      },
+    ],
+    next_cursor: null,
+  });
+  render(<ChatSearchModal open onClose={vi.fn()} onOpenChat={vi.fn()} />);
+  const result = await screen.findByRole("button", { name: /Title/ });
+  expect(result.querySelector("mark")?.textContent).toBe("alpha");
+  expect(result.textContent).toContain("😀 alpha <example>");
 });
