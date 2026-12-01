@@ -54,11 +54,7 @@ def iter_chat_uploads(media_dir: Path) -> Iterator[Path]:
             continue
         try:
             for path in upload.iterdir():
-                if (
-                    path.name != ".upload-owner.json"
-                    and not path.is_symlink()
-                    and path.is_file()
-                ):
+                if not path.is_symlink() and path.is_file():
                     yield path
         except (FileNotFoundError, NotADirectoryError):
             continue
@@ -73,6 +69,7 @@ def iter_other_media_paths(media_dir: Path) -> Iterator[Path]:
             subdirs[:] = [name for name in subdirs if not name.startswith(".upload-")]
             files = [name for name in files if name != LEGACY_CHAT_UPLOAD_LOCK]
         if parent.parent == uploads_root and _UPLOAD_ID.fullmatch(parent.name):
+            subdirs[:] = [name for name in subdirs if name != ".upload-owner"]
             files = [name for name in files if (parent / name).is_symlink()]
         yield from (parent / name for name in files)
 
@@ -215,7 +212,9 @@ def sign_upload_owner(path: Path, workspace, user_id: str) -> None:
         "path": str(path.resolve()),
     }
     record = sign_event(event)
-    marker = path.parent / ".upload-owner.json"
+    owner_dir = path.parent / ".upload-owner"
+    owner_dir.mkdir(mode=0o700)
+    marker = owner_dir / "record.json"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     with os.fdopen(os.open(marker, flags, 0o600), "w", encoding="utf-8") as stream:
         json.dump(record, stream)
@@ -242,9 +241,9 @@ def read_owned_upload(path: Path, workspace, user_id: str) -> bytes | None:
         for part in ("media", CHAT_UPLOADS_DIR, relative.parts[0]):
             directory = os.open(part, flags, dir_fd=directory)
             descriptors.append(directory)
-        marker = os.open(
-            ".upload-owner.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
-        )
+        owner_dir = os.open(".upload-owner", flags, dir_fd=directory)
+        descriptors.append(owner_dir)
+        marker = os.open("record.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=owner_dir)
         with os.fdopen(marker, encoding="utf-8") as stream:
             record = json.load(stream)
         scope = resolved_scope(workspace, service_unit_id=service_unit_id())

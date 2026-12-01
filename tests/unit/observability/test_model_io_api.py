@@ -199,7 +199,7 @@ async def test_media_read_rechecks_chat_and_limits_reference(
         )
     ).status_code == 404
     api.chat_manager.get_chat.return_value.user_id = "user"
-    marker = media_dir / ".upload-owner.json"
+    marker = media_dir / ".upload-owner" / "record.json"
     marker.write_text(marker.read_text().replace('"user"', '"other"'))
     assert (
         await api.client.get(
