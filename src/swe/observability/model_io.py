@@ -3,6 +3,8 @@
 
 from datetime import datetime
 
+from pydantic import BaseModel
+
 from swe.content.store import ContentScope, ModelDocument, get_content_store
 
 
@@ -25,6 +27,8 @@ def _copy(value, reservation, seen=None):
     if isinstance(value, bytes):
         # Binary content is represented by its type, never copied into ES.
         return {"type": "binary", "available": False}
+    if isinstance(value, type) and issubclass(value, BaseModel):
+        return _copy(value.model_json_schema(), reservation, seen)
     identity = id(value)
     if identity in seen:
         return None

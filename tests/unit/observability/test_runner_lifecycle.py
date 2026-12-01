@@ -179,6 +179,7 @@ def test_query_waiting_for_approval_does_not_end_run(monkeypatch):
 
 
 def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
+    monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "true")
     emitter = _setup(monkeypatch)
     owner = SimpleNamespace(agent_id="agent-a")
     approval_id = "550e8400-e29b-41d4-a716-446655440000"
@@ -219,6 +220,7 @@ def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
         },
     )
 
+    monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "false")
     restored = runner_lifecycle.restore_approval_context(
         owner,
         request,
@@ -238,6 +240,8 @@ def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
     assert carrier["obs_run_id"] == context.obs_run_id
     assert resolved_context is not None
     assert restored is not None and restored.obs_run_id == context.obs_run_id
+    assert restored.model_io_enabled
+    assert restored.new_attempt().model_io_enabled
     assert denied is None
     requested, resolved = emitter.events[-2:]
     assert (requested["event_name"], requested["phase_key"]) == (

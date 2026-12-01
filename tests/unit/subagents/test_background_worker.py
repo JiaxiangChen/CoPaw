@@ -1561,11 +1561,13 @@ async def test_worker_emits_subagent_span_from_scope_checked_carrier(
                 "agent_observability_context" not in kwargs["request_context"]
             )
             observed["parent_span_id"] = current_context().parent_obs_span_id
+            observed["model_io_enabled"] = current_context().model_io_enabled
             return _result(kwargs["run"].run_id, status=business_status)
 
     launch_path, run_id, run_store_dir = await _write_launch_spec(tmp_path)
     carrier_context = ObservabilityContext.new_run(
         capture_enabled=True,
+        model_io_enabled=True,
         scope=Scope(
             service_unit_id="swe",
             source_id="source-1",
@@ -1621,6 +1623,7 @@ async def test_worker_emits_subagent_span_from_scope_checked_carrier(
     assert record.result is not None
     assert record.result.status == business_status
     assert observed["parent_span_id"] == parent_span.span_id
+    assert observed["model_io_enabled"] is True
     assert emitter.dropped_count == 0
     from swe.observability.projector import _validate_payload
 

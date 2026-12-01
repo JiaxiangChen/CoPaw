@@ -5,6 +5,69 @@ import styles from "./evidence.module.less";
 
 type Result = { status: string; payload?: Record<string, unknown> };
 
+function ContentBlock({ label, value }: { label: string; value: unknown }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{label}</summary>
+      {open && <pre>{JSON.stringify(value, null, 2)}</pre>}
+    </details>
+  );
+}
+
+function Payload({
+  payload,
+  direction,
+}: {
+  payload: Record<string, unknown>;
+  direction: "input" | "output";
+}) {
+  if (direction === "input") {
+    const messages = Array.isArray(payload.messages) ? payload.messages : [];
+    return (
+      <>
+        {messages.map((message, index) => {
+          const role =
+            typeof message === "object" && message !== null && "role" in message
+              ? String(message.role)
+              : "消息";
+          return (
+            <ContentBlock
+              key={index}
+              label={`${index + 1}. ${role}`}
+              value={message}
+            />
+          );
+        })}
+        {payload.args != null && (
+          <ContentBlock label="位置参数" value={payload.args} />
+        )}
+        {payload.kwargs != null && (
+          <ContentBlock label="工具与生成参数" value={payload.kwargs} />
+        )}
+      </>
+    );
+  }
+  const output = payload.result;
+  if (output == null) return <p>模型返回空内容</p>;
+  const content =
+    typeof output === "object" && output !== null && "content" in output
+      ? output.content
+      : undefined;
+  if (Array.isArray(content)) {
+    if (content.length === 0) return <p>模型返回空内容</p>;
+    return (
+      <>
+        {content.map((block, index) => (
+          <ContentBlock key={index} label={`内容 ${index + 1}`} value={block} />
+        ))}
+        <ContentBlock label="完整结果" value={output} />
+      </>
+    );
+  }
+  return <ContentBlock label="结果" value={output} />;
+}
+
 export default function ModelIO({
   runId,
   spanId,
@@ -26,7 +89,8 @@ export default function ModelIO({
   }, [identity]);
 
   useEffect(() => {
-    const version = ++generation.current;
+    const currentGeneration = generation;
+    const version = ++currentGeneration.current;
     setResult(null);
     setLoading(true);
     const base = `/agent-observability/runs/${encodeURIComponent(
@@ -44,7 +108,7 @@ export default function ModelIO({
         if (generation.current === version) setLoading(false);
       });
     return () => {
-      generation.current++;
+      currentGeneration.current++;
     };
   }, [identity, runId, spanId, direction, retry]);
 
@@ -72,10 +136,10 @@ export default function ModelIO({
         </Button>
       </div>
       {loading && (
-        <p>
+        <div role="status">
           <Spin size="small" /> 正在加载模型
           {direction === "input" ? "输入" : "输出"}
-        </p>
+        </div>
       )}
       {!loading && result && result.status !== "available" && (
         <p role="status">
@@ -90,13 +154,8 @@ export default function ModelIO({
       {!loading && result?.status === "available" && (
         <>
           {result.payload?.completeness === "partial" && <p>部分输出</p>}
-          {direction === "output" && result.payload?.result == null ? (
-            <p>模型返回空内容</p>
-          ) : (
-            <details open>
-              <summary>正文</summary>
-              <pre>{JSON.stringify(result.payload, null, 2)}</pre>
-            </details>
+          {result.payload && (
+            <Payload payload={result.payload} direction={direction} />
           )}
         </>
       )}

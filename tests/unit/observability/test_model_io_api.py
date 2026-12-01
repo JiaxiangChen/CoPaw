@@ -1,0 +1,159 @@
+# -*- coding: utf-8 -*-
+"""Exercise the public model body route with scoped storage doubles."""
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+
+from swe.observability.query import router
+from swe.observability.store import ObservabilityStore
+
+
+@pytest.fixture
+async def api(monkeypatch):
+    from swe.app.runner import api as runner_api
+    from swe.content import store as content
+    from swe.observability import query
+
+    run_id, span_id, attempt_id = (str(uuid4()) for _ in range(3))
+    now = datetime.now(timezone.utc)
+    run = {
+        "service_unit_key": b"svc",
+        "source_key": b"source",
+        "tenant_key": b"tenant",
+        "agent_key": b"agent",
+        "chat_key": b"chat",
+        "session_key": b"session",
+    }
+    span = {
+        "span_id": span_id,
+        "run_id": run_id,
+        "attempt_id": attempt_id,
+        "span_type": "LLM",
+        "started_at": now,
+        "model_io_capture": "enabled",
+    }
+    obs = ObservabilityStore.__new__(ObservabilityStore)
+
+    async def get_run(**kwargs):
+        if (
+            kwargs["source_ids"] != ["source"]
+            or kwargs["tenant_id"] != "tenant"
+        ):
+            return None
+        return run
+
+    obs.get_run = get_run
+    obs.list_span_ancestors = AsyncMock(return_value={"items": [span]})
+    chat = SimpleNamespace(
+        id="chat",
+        session_id="session",
+        user_id="user",
+        meta={"source_id": "source", "agent_id": "agent"},
+    )
+    chat_manager = SimpleNamespace(get_chat=AsyncMock(return_value=chat))
+    workspace = SimpleNamespace(
+        agent_id="agent",
+        tenant_id="tenant",
+        source_id="source",
+        chat_manager=chat_manager,
+    )
+
+    async def get_workspace(_request):
+        return workspace
+
+    monkeypatch.setattr(runner_api, "get_workspace", get_workspace)
+    monkeypatch.setattr(query, "service_unit_id", lambda: "svc")
+    content_store = SimpleNamespace(
+        read_model=AsyncMock(return_value={"messages": ["secret"]})
+    )
+    monkeypatch.setattr(content, "get_content_store", lambda: content_store)
+    app = FastAPI()
+    app.state.agent_observability_store = obs
+
+    @app.middleware("http")
+    async def identity(request: Request, call_next):
+        request.state.source_id = request.headers.get("x-source", "source")
+        request.state.effective_tenant_id = request.headers.get(
+            "x-tenant", "tenant"
+        )
+        request.state.user_id = request.headers.get("x-user", "user")
+        return await call_next(request)
+
+    app.include_router(router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        yield SimpleNamespace(
+            client=client,
+            path=f"/agent-observability/runs/{run_id}/spans/{span_id}/model-io?direction=input",
+            span=span,
+            chat_manager=chat_manager,
+            content_store=content_store,
+            obs=obs,
+            now=now,
+        )
+
+
+@pytest.mark.asyncio
+async def test_model_io_public_authorization_and_deleted_chat(api):
+    get = api.client.get
+    response = await get(api.path, headers={"X-User-Role": "manager"})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["payload"]["messages"] == ["secret"]
+    document = api.content_store.read_model.await_args.args[0]
+    assert document.run_id == api.span["run_id"]
+    assert document.attempt_id == api.span["attempt_id"]
+    assert (await get(api.path)).status_code == 403
+    for headers in (
+        {"x-source": "other"},
+        {"x-tenant": "other"},
+        {"x-user": "other"},
+    ):
+        assert (
+            await get(api.path, headers={"X-User-Role": "manager", **headers})
+        ).status_code == 404
+    chat = api.chat_manager.get_chat.return_value
+    api.chat_manager.get_chat.side_effect = [chat, None]
+    assert (
+        await get(api.path, headers={"X-User-Role": "manager"})
+    ).status_code == 404
+    api.chat_manager.get_chat.side_effect = None
+    api.chat_manager.get_chat.return_value = None
+    assert (
+        await get(api.path, headers={"X-User-Role": "manager"})
+    ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_model_io_missing_and_backend_failure_states(api):
+    from swe.content.store import ContentUnavailable
+
+    headers = {"X-User-Role": "manager"}
+    api.content_store.read_model.return_value = None
+    assert (await api.client.get(api.path, headers=headers)).json()[
+        "status"
+    ] == "pending"
+    api.span["started_at"] = api.now - timedelta(minutes=3)
+    assert (await api.client.get(api.path, headers=headers)).json()[
+        "status"
+    ] == "pending"
+    api.span["ended_at"] = api.now - timedelta(minutes=3)
+    assert (await api.client.get(api.path, headers=headers)).json()[
+        "status"
+    ] == "not_saved"
+    api.span["started_at"] = api.now
+    api.span["model_io_capture"] = "disabled"
+    assert (await api.client.get(api.path, headers=headers)).json()[
+        "status"
+    ] == "not_saved"
+    api.content_store.read_model.side_effect = ContentUnavailable()
+    assert (await api.client.get(api.path, headers=headers)).json()[
+        "status"
+    ] == "unavailable"

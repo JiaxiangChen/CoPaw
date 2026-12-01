@@ -683,7 +683,6 @@ class _ModelCall:
             _current_model_call.reset(token)
 
     def observe_response(self, value: Any) -> None:
-        self.capture.observe(value)
         try:
             usage = _usage_metrics(value)
             if self.request is not None and not self.request.span._ended:
@@ -976,6 +975,7 @@ class ObservabilityModelWrapper:
                     close_unstarted,
                 )
             call.observe_response(result)
+            call.capture.observe(result)
             _remember_model_response_span(handle, getattr(result, "id", None))
             call.end(status="succeeded")
             return result
@@ -1003,6 +1003,7 @@ class ObservabilityModelWrapper:
                     break
                 response_id = getattr(chunk, "id", None) or response_id
                 call.observe_response(chunk)
+                call.capture.observe(chunk)
                 self._observe_logical_latency(call, chunk)
                 yield chunk
             _remember_model_response_span(call.handle, response_id)

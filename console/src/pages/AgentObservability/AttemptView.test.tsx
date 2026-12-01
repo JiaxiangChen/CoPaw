@@ -214,6 +214,7 @@ it("shows request facts and distinguishes missing usage from zero", async () => 
   fireEvent.click(
     await screen.findByRole("treeitem", { name: /provider-request/ }),
   );
+  fireEvent.click(screen.getByRole("tab", { name: "详情" }));
   expect(screen.getByText("请求序号").nextSibling).toHaveTextContent("2");
   expect(screen.getByText("实际模型").nextSibling).toHaveTextContent(
     "deepseek-v4-flash",

@@ -1,0 +1,64 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import ModelIO from "./ModelIO";
+
+const request = vi.hoisted(() => vi.fn());
+vi.mock("../../api/request", () => ({ request }));
+beforeEach(() => request.mockReset());
+afterEach(cleanup);
+
+it("loads input first, mounts long content only when expanded, and loads output on demand", async () => {
+  const longText = "x".repeat(100000);
+  request
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: {
+        messages: [{ role: "user", content: longText }],
+        kwargs: { tools: [] },
+      },
+    })
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: {
+        completeness: "partial",
+        result: { content: [{ type: "text", text: "answer" }] },
+      },
+    });
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  const message = await screen.findByText("1. user");
+  expect(document.querySelector("pre")).toBeNull();
+  fireEvent.click(message);
+  await waitFor(() =>
+    expect(document.querySelector("pre")?.textContent).toContain(longText),
+  );
+  fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
+  expect(await screen.findByText("部分输出")).toBeInTheDocument();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[0][0]).toContain("direction=input");
+  expect(request.mock.calls[1][0]).toContain("direction=output");
+});
+
+it("ignores a late response after switching direction", async () => {
+  let resolveInput: (value: unknown) => void = () => {};
+  request
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInput = resolve;
+        }),
+    )
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: { result: { content: [] } },
+    });
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
+  expect(await screen.findByText("模型返回空内容")).toBeInTheDocument();
+  resolveInput({
+    status: "available",
+    payload: { messages: [{ role: "old", content: "stale" }] },
+  });
+  await waitFor(() =>
+    expect(screen.queryByText("1. old")).not.toBeInTheDocument(),
+  );
+});
