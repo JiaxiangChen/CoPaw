@@ -107,6 +107,27 @@ it("renders a turn with business, observation and anomaly states", async () => {
   expect(screen.getByText("帮我分析")).toBeInTheDocument();
 });
 
+it("separates policy blocks and user stops from technical anomalies", async () => {
+  mockApi({
+    filtered_turn_count: 0,
+    items: [
+      {
+        ...turn,
+        anomalies: [],
+        has_anomaly: false,
+        policy_blocked: true,
+        user_stopped: true,
+        runs: [],
+      },
+    ],
+  });
+  mount();
+  expect(await screen.findByText("策略拦截")).toBeInTheDocument();
+  expect(screen.getByText("主动停止")).toBeInTheDocument();
+  expect(screen.getByText("成功")).toBeInTheDocument();
+  expect(screen.queryByText("模型重试")).not.toBeInTheDocument();
+});
+
 it("filters for anomalous turns across the session", async () => {
   mockApi();
   mount();

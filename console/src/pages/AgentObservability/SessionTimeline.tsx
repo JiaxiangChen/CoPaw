@@ -90,6 +90,7 @@ const ANOMALY_LABEL: Record<string, string> = {
   tool_failure: "工具失败",
   hook_failure: "Hook 异常",
   guard_failure: "Guard 异常",
+  run_failed: "执行失败",
 };
 const REASON_LABEL: Record<string, string> = {
   unmatched_question: "问题标识不匹配",

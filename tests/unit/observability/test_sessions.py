@@ -450,7 +450,11 @@ async def test_session_turns_lists_all_runs_in_execution_order(monkeypatch):
         "run-later",
     ]
     assert page.items[0].observation_status == "linked"
-    assert [run.anomalies for run in page.items[0].runs] == [[], []]
+    assert [run.anomalies for run in page.items[0].runs] == [
+        ["run_failed"],
+        [],
+    ]
+    assert page.items[0].has_anomaly is True
 
 
 @pytest.mark.asyncio

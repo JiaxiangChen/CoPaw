@@ -545,6 +545,10 @@ def _turn_projection(
         run_anomalies, _ = _classify_spans(
             spans_by_run.get(str(run.get("run_id")), []),
         )
+        if run.get("status") in {"failed", "timed_out"}:
+            run_anomalies.append("run_failed")
+        run_anomalies = list(dict.fromkeys(run_anomalies))
+        anomalies.extend(run_anomalies)
         run_items.append(
             {
                 "obs_run_id": run["run_id"],
