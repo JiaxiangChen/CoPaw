@@ -3,6 +3,7 @@ import { Alert, Button, Input, Spin, Table, Tag } from "antd";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import { useIframeStore } from "../../stores/iframeStore";
+import { useAgentStore } from "../../stores/agentStore";
 import { DEFAULT_SOURCE_ID } from "../../constants/identity";
 import styles from "./index.module.less";
 
@@ -24,11 +25,24 @@ const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
 
 export default function Sessions() {
   const source = useIframeStore((s) => s.source);
+  const userId = useIframeStore((s) => s.userId);
   const manager = useIframeStore((s) => s.manager);
   const admin = useIframeStore((s) => s.isSuperManager);
+  const selectedAgent = useAgentStore((s) => s.selectedAgent);
   const allowed = manager || admin;
+  const scopeKey = JSON.stringify([
+    source,
+    userId,
+    manager,
+    admin,
+    selectedAgent,
+  ]);
   return (
-    <SessionListView allowed={allowed} source={source || DEFAULT_SOURCE_ID} />
+    <SessionListView
+      key={scopeKey}
+      allowed={allowed}
+      source={source || DEFAULT_SOURCE_ID}
+    />
   );
 }
 
@@ -84,7 +98,7 @@ function SessionListView({
       .catch((e: Error & { status?: number }) => {
         if (!active) return;
         setError(
-          e.status === 400
+          e.status === 400 || e.status === 422
             ? "invalid"
             : e.status === 403
             ? "forbidden"

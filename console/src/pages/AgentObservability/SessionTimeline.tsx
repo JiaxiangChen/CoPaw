@@ -3,6 +3,7 @@ import { Alert, Button, Checkbox, Spin, Tag } from "antd";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { request } from "../../api/request";
 import { useIframeStore } from "../../stores/iframeStore";
+import { useAgentStore } from "../../stores/agentStore";
 import { DEFAULT_SOURCE_ID } from "../../constants/identity";
 import styles from "./index.module.less";
 
@@ -102,10 +103,20 @@ const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
 
 export default function SessionTimeline() {
   const source = useIframeStore((s) => s.source);
+  const userId = useIframeStore((s) => s.userId);
   const manager = useIframeStore((s) => s.manager);
   const admin = useIframeStore((s) => s.isSuperManager);
+  const selectedAgent = useAgentStore((s) => s.selectedAgent);
+  const scopeKey = JSON.stringify([
+    source,
+    userId,
+    manager,
+    admin,
+    selectedAgent,
+  ]);
   return (
     <TimelineView
+      key={scopeKey}
       allowed={manager || admin}
       source={source || DEFAULT_SOURCE_ID}
     />
@@ -153,7 +164,7 @@ function TimelineView({
         setError(
           e.status === 404
             ? "missing"
-            : e.status === 400
+            : e.status === 400 || e.status === 422
             ? "invalid"
             : e.status === 403
             ? "forbidden"
@@ -354,6 +365,18 @@ function TimelineView({
             </ol>
           )}
           <div className={styles.pagination}>
+            <Button
+              disabled={!focus || params.has("previous") || Boolean(cursor)}
+              onClick={() => {
+                const next = new URLSearchParams(location.search);
+                next.delete("focus");
+                next.delete("cursor");
+                next.delete("previous");
+                updateQuery(next);
+              }}
+            >
+              回到第一页
+            </Button>
             <Button
               disabled={!params.has("previous")}
               onClick={() => {

@@ -140,6 +140,16 @@ it("filters for anomalous turns across the session", async () => {
   );
 });
 
+it("returns to the first page after a focus jump", async () => {
+  mockApi();
+  mount("/agent-observability/sessions/chat-1?focus=q2&hideMenu=true");
+  await screen.findByText("第 1 轮");
+  fireEvent.click(screen.getByRole("button", { name: "回到第一页" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(expect.not.stringContaining("focus=")),
+  );
+});
+
 it("pages the timeline with the signed cursor", async () => {
   mockApi({ next_cursor: "cursor-1" });
   mount();
