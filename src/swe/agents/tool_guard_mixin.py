@@ -2118,7 +2118,11 @@ class ToolGuardMixin:
         hook = self._hook_span_metadata(event_name, result)
         if hook is None or result is None:
             return
-        if result.has_blocking_failure:
+        failed = bool(
+            result.has_blocking_failure
+            or any(item.failed for item in result.handler_results),
+        )
+        if failed:
             status, reason_code = "failed", "hook_failure"
         elif result.decision == HookDecision.STOP:
             status, reason_code = "rejected", "hook_stop"
