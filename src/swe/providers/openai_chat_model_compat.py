@@ -43,8 +43,11 @@ class _ObservableOpenAICompletions:
         record_openai_request(
             streaming=streaming,
             request_model=kwargs["model"],
+            kwargs=kwargs,
         )
         response = await self._completions.create(**kwargs)
+        if not streaming:
+            observe_openai_response(response)
         close = getattr(response, "close", None)
         closers = _openai_stream_close.get()
         if streaming and closers is not None and callable(close):
@@ -61,9 +64,15 @@ class _ObservableOpenAICompletions:
         return response
 
     async def parse(self, **kwargs: Any) -> Any:
-        record_openai_request(streaming=False, request_model=kwargs["model"])
+        record_openai_request(
+            streaming=False,
+            request_model=kwargs["model"],
+            kwargs=kwargs,
+        )
         try:
-            return await self._completions.parse(**kwargs)
+            response = await self._completions.parse(**kwargs)
+            observe_openai_response(response)
+            return response
         except LengthFinishReasonError as exc:
             observe_openai_response(exc.completion)
             raise
@@ -83,6 +92,7 @@ class _ObservableStructuredStream:
         record_openai_request(
             streaming=True,
             request_model=self._kwargs["model"],
+            kwargs=self._kwargs,
         )
         return await self._manager.__aenter__()
 
@@ -455,7 +465,6 @@ class OpenAIChatModelCompat(OpenAIChatModel):
         response: Any,
         structured_model: Type[BaseModel] | None = None,
     ) -> ChatResponse:
-        observe_openai_response(response)
         return super()._parse_openai_completion_response(
             start_datetime,
             response,

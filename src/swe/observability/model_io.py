@@ -7,6 +7,8 @@ from pydantic import BaseModel
 
 from swe.content.store import ContentScope, ModelDocument, get_content_store
 
+from .model_media import media_descriptor
+
 
 class _BudgetExceeded(Exception):
     pass
@@ -14,6 +16,9 @@ class _BudgetExceeded(Exception):
 
 def _copy(value, reservation, seen=None):
     """Copy supported values while charging before retaining each value."""
+    descriptor = media_descriptor(value)
+    if descriptor is not None:
+        value = descriptor
     if seen is None:
         seen = set()
     if value is None or isinstance(value, (bool, int, float)):
@@ -46,16 +51,14 @@ def _copy(value, reservation, seen=None):
                 if isinstance(key, str):
                     if not reservation.grow(len(key) * 4 + 16):
                         raise _BudgetExceeded
+                    if key == "audio" and isinstance(item, dict) and "data" in item:
+                        item = {"type": "audio", **item}
                     result[key] = _copy(item, reservation, seen)
             return result
         fields = getattr(value, "__dict__", None)
         if isinstance(fields, dict):
             return _copy(
-                {
-                    key: item
-                    for key, item in fields.items()
-                    if not key.startswith("_")
-                },
+                {key: item for key, item in fields.items() if not key.startswith("_")},
                 reservation,
                 seen,
             )
@@ -72,9 +75,7 @@ class ModelCapture:
         self.finished = False
         context = span._context
         try:
-            self.store = (
-                get_content_store() if context.model_io_enabled else None
-            )
+            self.store = get_content_store() if context.model_io_enabled else None
         except Exception:
             self.store = None
 
@@ -150,6 +151,123 @@ class ModelCapture:
                         "version": 1,
                         "boundary": "model.call",
                         "completeness": "complete" if complete else "partial",
+                        "result": self.result,
+                    },
+                )
+            except Exception:
+                self.output.discard()
+            self.output = None
+
+
+def _merge_delta(target, delta):
+    """Merge OpenAI delta fields, retaining indexed tool calls in order."""
+    for key, value in delta.items():
+        if value is None:
+            continue
+        if key == "tool_calls" and isinstance(value, list):
+            calls = target.setdefault(key, [])
+            for item in value:
+                index = item.get("index", 0)
+                existing = next(
+                    (call for call in calls if call.get("index") == index),
+                    None,
+                )
+                if existing is None:
+                    existing = {"index": index}
+                    calls.append(existing)
+                _merge_delta(existing, item)
+        elif isinstance(value, dict):
+            _merge_delta(target.setdefault(key, {}), value)
+        elif key in {
+            "content",
+            "reasoning",
+            "reasoning_content",
+            "arguments",
+            "name",
+        } and isinstance(value, str):
+            target[key] = target.get(key, "") + value
+        else:
+            target[key] = value
+
+
+class RequestCapture(ModelCapture):
+    """Capture one actual OpenAI-compatible SDK request and response."""
+
+    def __init__(self, span):
+        super().__init__(span)
+        self.response_complete = False
+        self.streaming = bool(span._base["streaming"])
+
+    def input_request(self, kwargs):
+        try:
+            reservation = self._reserve("input")
+            if reservation:
+                try:
+                    reservation.submit(
+                        _copy(
+                            {
+                                "version": 1,
+                                "boundary": "model.request_attempt",
+                                "kwargs": kwargs,
+                            },
+                            reservation,
+                        ),
+                    )
+                except Exception:
+                    reservation.discard()
+            self.output = self._reserve("output")
+        except Exception:
+            self.output = None
+
+    def observe(self, value):
+        if not self.output:
+            return
+        try:
+            frame = _copy(value, self.output)
+            if not isinstance(frame, dict):
+                return
+            if not self.streaming:
+                self.result = frame
+                self.response_complete = True
+                return
+            if self.result is None:
+                self.result = {"choices": []}
+            choices = self.result["choices"]
+            for choice in frame.get("choices") or []:
+                index = choice.get("index", 0)
+                current = next(
+                    (item for item in choices if item["index"] == index),
+                    None,
+                )
+                if current is None:
+                    current = {"index": index, "message": {}}
+                    choices.append(current)
+                _merge_delta(current["message"], choice.get("delta") or {})
+                if choice.get("finish_reason") is not None:
+                    current["finish_reason"] = choice["finish_reason"]
+            self.response_complete = bool(choices) and all(
+                item.get("finish_reason") is not None for item in choices
+            )
+        except Exception:
+            self.output.discard()
+            self.output = None
+            self.result = None
+
+    def finish(self, complete):
+        if self.finished:
+            return
+        self.finished = True
+        if self.output:
+            try:
+                self.output.submit(
+                    {
+                        "version": 1,
+                        "boundary": "model.request_attempt",
+                        "completeness": (
+                            "complete"
+                            if complete or self.response_complete
+                            else "partial"
+                        ),
                         "result": self.result,
                     },
                 )

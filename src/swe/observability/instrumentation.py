@@ -629,6 +629,7 @@ class _ModelRequest:
         self.confirmed_retry = False
         self.saw_openai_response = False
         self.output_frame = True
+        self.capture = None
 
     def observe_output(self, value: Any) -> None:
         if not self.streaming or not self.output_frame:
@@ -655,6 +656,8 @@ class _ModelRequest:
             )
 
     def end(self, **attributes: Any) -> None:
+        if self.capture is not None:
+            self.capture.finish(attributes.get("status") == "succeeded")
         self.span.end(
             metrics=self.metrics,
             **{"model_key_source": "request_fallback", **self.response},
@@ -764,6 +767,7 @@ def record_model_request_attempt(
     *,
     streaming: bool,
     request_model: str | None = None,
+    openai_kwargs: dict[str, Any] | None = None,
 ) -> None:
     call = _current_model_call.get()
     if call is None:
@@ -776,7 +780,15 @@ def record_model_request_attempt(
             attempt if attempt is not None else call.started_requests
         ),
         "streaming": streaming,
-        "model_io_capture": "unsupported",
+        "model_io_capture": (
+            (
+                "enabled"
+                if logical_span._context.model_io_enabled
+                else "disabled"
+            )
+            if openai_kwargs is not None
+            else "unsupported"
+        ),
     }
     if previous is not None:
         previous.end(
@@ -813,13 +825,24 @@ def record_model_request_attempt(
             if previous.confirmed_retry:
                 call.retried_requests.append(previous.span)
         call.request = _ModelRequest(span)
+        if openai_kwargs is not None:
+            from .model_io import RequestCapture
+
+            call.request.capture = RequestCapture(span)
+            call.request.capture.input_request(openai_kwargs)
 
 
-def record_openai_request(*, streaming: bool, request_model: str) -> None:
+def record_openai_request(
+    *,
+    streaming: bool,
+    request_model: str,
+    kwargs: dict[str, Any],
+) -> None:
     record_model_request_attempt(
         None,
         streaming=streaming,
         request_model=request_model,
+        openai_kwargs=kwargs,
     )
 
 
@@ -830,6 +853,8 @@ def observe_openai_response(value: Any) -> None:
     if request is None or request.span._ended:
         return
     try:
+        if request.capture is not None:
+            request.capture.observe(value)
         request.saw_openai_response = True
         model = getattr(value, "model", None)
         if isinstance(model, str) and _TOKEN_PATTERN.fullmatch(model):
