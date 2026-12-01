@@ -2597,3 +2597,39 @@ def test_hook_span_metadata_separates_policy_from_handler_failure():
     assert failure["failed"] is True
     assert failure["failure_reason"] == "handler timed out"
     assert failure["handlers"][0]["failure_type"] == "timeout"
+
+
+def test_observe_post_tool_hook_records_fail_open_handler(tmp_path):
+    from swe.agents.hook_runtime.models import (
+        HookEventName,
+        HookHandlerSummary,
+        MergedHookResult,
+    )
+
+    agent = _FakeAgent(tmp_path)
+    observed = []
+    agent._observe_guard_decision = lambda *args, **kwargs: observed.append(
+        (args, kwargs),
+    )
+    agent._observe_post_tool_hook(
+        {"name": "tool", "id": "call-1"},
+        HookEventName.POST_TOOL_USE_FAILURE,
+        MergedHookResult(
+            decision=HookDecision.NONE,
+            has_blocking_failure=False,
+            handler_results=[
+                HookHandlerSummary(
+                    handler_id="h1",
+                    order=0,
+                    decision=HookDecision.NONE,
+                    failed=True,
+                    failure_type="timeout",
+                ),
+            ],
+        ),
+    )
+    assert len(observed) == 1
+    args, kwargs = observed[0]
+    assert args[1] == "failed"
+    assert kwargs["reason_code"] == "hook_failure"
+    assert kwargs["hook"]["failed"] is True
