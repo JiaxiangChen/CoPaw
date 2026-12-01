@@ -1286,7 +1286,7 @@ class QueryService:
             or execution.get("created_at")
             or datetime.now()
         )
-        expire_at = execution_at + timedelta(days=30)
+        expire_at = execution_at + timedelta(days=7)
         return [
             self._build_result_index_row(
                 execution,
