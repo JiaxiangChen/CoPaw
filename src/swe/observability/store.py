@@ -952,6 +952,72 @@ class ObservabilityStore:
         async with self.connection.acquire() as session:
             return await session.fetch_all(query, params)
 
+    async def session_runs(
+        self,
+        *,
+        service_unit_id: str,
+        tenant_id: str,
+        source_id: str,
+        agent_id: str,
+        chat_key: str,
+        session_key: str | None = None,
+        limit: int = 20_000,
+    ) -> list[dict[str, Any]]:
+        """按 Chat 读取整个会话范围内的 Run，供会话诊断时间线使用。
+
+        与按时间窗口检索的执行列表不同，这里以 Chat 与可选 Session 身份为
+        边界，覆盖全部已投影 Run，并通过行数上限约束单次查询。
+        """
+        query = (
+            "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,chat_key,"
+            "session_key,root_question_key,status,quality,capture_enabled,"
+            "started_at,ended_at,terminal_fact_source,error_span_count,"
+            "span_count,llm_calls,tool_calls,duration_us "
+            "FROM swe_agentobs_runs WHERE service_unit_key=%s "
+            "AND tenant_key=%s AND source_key=%s AND agent_key=%s "
+            "AND chat_key=%s"
+        )
+        params: list[Any] = [
+            service_unit_id.encode(),
+            tenant_id.encode(),
+            source_id.encode(),
+            agent_id.encode(),
+            chat_key.encode(),
+        ]
+        if session_key is not None:
+            query += " AND session_key=%s"
+            params.append(session_key.encode())
+        query += " ORDER BY started_at ASC,run_id ASC LIMIT %s"
+        params.append(limit + 1)
+        async with self.connection.acquire() as session:
+            return await session.fetch_all(query, tuple(params))
+
+    async def session_span_diagnostics(
+        self,
+        *,
+        run_ids: list[str],
+        limit: int = 20_000,
+    ) -> list[dict[str, Any]]:
+        """读取异常或策略相关 Span，用于聚合轮次异常与技术故障。
+
+        Guard Span 即使没有 error 标记也可能表示预期策略拦截，因此单独纳入；
+        正文与参数不在 Span 元数据中，查询只返回分类所需字段。
+        """
+        if not run_ids:
+            return []
+        placeholders = ",".join(["%s"] * len(run_ids))
+        query = (
+            "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,span_id,span_type,"
+            "operation,status,technical_status,has_error,error_type,"
+            "metadata_text FROM swe_agentobs_spans WHERE run_id IN ("
+            + placeholders
+            + ") AND (has_error=1 OR status IN ('failed','timed_out') "
+            "OR span_type='Guard') ORDER BY run_id,started_at,span_id LIMIT %s"
+        )
+        params = [*run_ids, limit + 1]
+        async with self.connection.acquire() as session:
+            return await session.fetch_all(query, tuple(params))
+
     async def list_span_ancestors(
         self,
         *,

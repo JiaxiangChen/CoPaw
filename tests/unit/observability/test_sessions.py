@@ -1,0 +1,420 @@
+# -*- coding: utf-8 -*-
+"""会话列表与诊断时间线的授权查询与投影测试。"""
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+from swe.app.conversation_storage.identity import WorkspaceScope
+from swe.app.runner.chat_summary import ChatSummary, ChatSummaryPage
+from swe.app.runner.models import ChatSpec
+from swe.observability import sessions
+from swe.observability.store import ObservabilityStore
+
+NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+SCOPE = WorkspaceScope(
+    "tenant-a",
+    "source-a",
+    "agent-a",
+    service_unit_id="swe",
+)
+
+
+def _chat(**overrides):
+    values = {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "session-a",
+        "user_id": "user-a",
+        "name": "会话 A",
+        "status": "idle",
+        "updated_at": NOW,
+        "meta": {},
+    }
+    values.update(overrides)
+    return ChatSpec(**values)
+
+
+def _turn(order, *, status="completed", chat_id=None, capture=None):
+    turn = {
+        "chat_id": chat_id or _chat().id,
+        "admission_order": order,
+        "status": status,
+        "created_at": (NOW + timedelta(minutes=order)).isoformat(),
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": f"问题 {order}"}],
+        },
+    }
+    if capture is not None:
+        turn["agent_observability_context"] = {
+            "schema_version": 1,
+            "obs_run_id": "00000000-0000-0000-0000-000000000000",
+            "run_started_at": NOW.isoformat(),
+            "capture_enabled": capture,
+            "scope": {
+                "service_unit_id": "swe",
+                "source_id": "source-a",
+                "tenant_id": "tenant-a",
+                "agent_id": "agent-a",
+            },
+            "business_ref": {},
+        }
+    return turn
+
+
+def _run(question_id, **overrides):
+    values = {
+        "run_id": f"run-{question_id}",
+        "root_question_key": question_id.encode(),
+        "session_key": b"session-a",
+        "status": "succeeded",
+        "quality": "observed",
+        "capture_enabled": 1,
+        "started_at": NOW,
+        "ended_at": NOW + timedelta(seconds=5),
+        "error_span_count": 0,
+    }
+    values.update(overrides)
+    return values
+
+
+def _request(store=None, source="source-a", role="manager"):
+    return SimpleNamespace(
+        headers={"X-User-Role": role},
+        state=SimpleNamespace(source_id=source),
+        app=SimpleNamespace(
+            state=SimpleNamespace(agent_observability_store=store),
+        ),
+    )
+
+
+def _workspace(chat, state):
+    manager = SimpleNamespace(get_chat=AsyncMock(return_value=chat))
+    session = SimpleNamespace(
+        get_persisted_session_state_dict=AsyncMock(return_value=state),
+        materialize_turn_states=AsyncMock(return_value=state),
+    )
+    return SimpleNamespace(
+        chat_manager=manager,
+        runner=SimpleNamespace(session=session),
+    )
+
+
+def _store(runs, spans=None):
+    store = ObservabilityStore(SimpleNamespace())
+    store.session_runs = AsyncMock(return_value=runs)
+    store.session_span_diagnostics = AsyncMock(return_value=spans or [])
+    return store
+
+
+@pytest.fixture(autouse=True)
+def _patch_scope(monkeypatch):
+    monkeypatch.setenv(
+        "SWE_AGENTOBS_CURSOR_SECRET",
+        "test-session-cursor-secret-0123456789",
+    )
+    monkeypatch.setattr(sessions, "resolved_scope", lambda *args, **kw: SCOPE)
+
+
+def _patch_workspace(monkeypatch, workspace):
+    monkeypatch.setattr(
+        "swe.app.runner.api.get_workspace",
+        AsyncMock(return_value=workspace),
+    )
+
+
+def test_turn_records_order_by_admission_and_filter_chat():
+    state = {
+        "turn_states": {
+            "q2": _turn(2),
+            "q1": _turn(1),
+            "other": _turn(0, chat_id="other-chat"),
+            "bad": "ignored",
+        },
+    }
+    records = sessions._turn_records(state, _chat().id)
+    assert [item["question_id"] for item in records] == ["q1", "q2"]
+    assert records[0]["question_preview"] == "问题 1"
+
+
+def test_link_runs_requires_exact_chat_session_question_identity():
+    turns = [
+        {"question_id": "q1"},
+        {"question_id": "q2"},
+    ]
+    runs = [
+        _run("q1"),
+        _run("q2", session_key=b"other-session"),
+        _run("missing"),
+        _run("", root_question_key=b""),
+    ]
+    linked, unlinked = sessions._link_runs(turns, runs, "session-a")
+    assert [item["run_id"] for item in linked["q1"]] == ["run-q1"]
+    assert linked["q2"] == []
+    assert [item["_reason"] for item in unlinked] == [
+        "session_mismatch",
+        "unmatched_question",
+        "missing_question_identity",
+    ]
+
+
+def test_classify_spans_separates_policy_from_technical_anomalies():
+    spans = [
+        {
+            "span_type": "Guard",
+            "status": "rejected",
+            "metadata_text": b'{"reason_code":"hook_denied"}',
+        },
+        {
+            "span_type": "Tool",
+            "status": "failed",
+            "error_type": "tool_timeout",
+            "has_error": 1,
+            "metadata_text": b"{}",
+        },
+        {
+            "span_type": "LLM",
+            "operation": "request_attempt",
+            "status": "failed",
+            "error_type": "model_retry",
+            "has_error": 1,
+            "metadata_text": b"{}",
+        },
+    ]
+    anomalies, policy_blocked = sessions._classify_spans(spans)
+    assert policy_blocked is True
+    assert anomalies == ["tool_timeout", "model_retry"]
+
+
+def test_classify_spans_hook_failure_is_anomaly():
+    spans = [
+        {
+            "span_type": "Guard",
+            "status": "rejected",
+            "metadata_text": (
+                b'{"reason_code":"hook_denied","hook":{"failed":true}}'
+            ),
+        },
+    ]
+    anomalies, policy_blocked = sessions._classify_spans(spans)
+    assert policy_blocked is True
+    assert anomalies == ["hook_failure"]
+
+
+@pytest.mark.asyncio
+async def test_session_turns_paginates_and_links_runs(monkeypatch):
+    chat = _chat()
+    state = {
+        "schema_version": 2,
+        "turn_states": {
+            "q1": _turn(1),
+            "q2": _turn(2, status="failed"),
+            "q3": _turn(3),
+        },
+    }
+    store = _store(
+        [_run("q1"), _run("q2"), _run("q4", status="failed")],
+        [
+            {
+                "run_id": "run-q2",
+                "span_type": "LLM",
+                "operation": "request_attempt",
+                "status": "failed",
+                "error_type": "TimeoutError",
+                "has_error": 1,
+                "metadata_text": b"{}",
+            },
+        ],
+    )
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+
+    page = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=2,
+        focus=None,
+        anomaly=False,
+    )
+
+    assert page.total_turn_count == 3
+    assert [item.question_id for item in page.items] == ["q1", "q2"]
+    assert page.items[1].business_status == "failed"
+    assert page.items[1].has_anomaly is True
+    assert "business_failed" in page.items[1].anomalies
+    assert page.items[0].next_question_id == "q2"
+    assert page.items[1].previous_question_id == "q1"
+    assert page.unlinked_run_count == 1
+    assert page.next_cursor is not None
+    store.session_span_diagnostics.assert_awaited_once()
+
+    second = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        limit=2,
+        cursor=page.next_cursor,
+        focus=None,
+        anomaly=False,
+    )
+    assert [item.question_id for item in second.items] == ["q3"]
+    assert second.next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_session_turns_anomaly_filter_and_focus(monkeypatch):
+    chat = _chat()
+    state = {
+        "turn_states": {
+            "q1": _turn(1),
+            "q2": _turn(2, status="failed"),
+            "q3": _turn(3),
+        },
+    }
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+    store = _store([])
+
+    page = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=1,
+        focus=None,
+        anomaly=True,
+    )
+
+    assert page.filtered_turn_count == 1
+    assert [item.question_id for item in page.items] == ["q2"]
+    assert page.items[0].observation_status == "not_collected"
+
+
+@pytest.mark.asyncio
+async def test_session_turns_observation_unavailable_marks_unknown(
+    monkeypatch,
+):
+    chat = _chat()
+    state = {"turn_states": {"q1": _turn(1)}}
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+
+    page = await sessions.session_turns(
+        _request(None),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+    )
+
+    assert page.observation_status == "unavailable"
+    assert page.items[0].observation_status == "unknown"
+    assert page.items[0].has_anomaly is False
+
+
+@pytest.mark.asyncio
+async def test_session_turns_capture_disabled_is_explicit(monkeypatch):
+    chat = _chat()
+    state = {"turn_states": {"q1": _turn(1, capture=False)}}
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+
+    page = await sessions.session_turns(
+        _request(_store([])),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+    )
+
+    assert page.items[0].observation_status == "capture_disabled"
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_uses_scoped_summaries(monkeypatch):
+    chat = _chat()
+    summaries = SimpleNamespace(
+        list_summaries=AsyncMock(
+            return_value=ChatSummaryPage(
+                items=[
+                    ChatSummary(
+                        id=chat.id,
+                        session_id=chat.session_id,
+                        user_id=chat.user_id,
+                        channel="console",
+                        name=chat.name,
+                        created_at=chat.created_at,
+                        updated_at=chat.updated_at,
+                        status=chat.status,
+                    ),
+                ],
+                page_size=10,
+                has_more=False,
+                next_cursor=None,
+                history_total=1,
+            ),
+        ),
+    )
+    _patch_workspace(
+        monkeypatch,
+        SimpleNamespace(chat_manager=summaries),
+    )
+
+    page = await sessions.list_sessions(
+        _request(_store([])),
+        session_id="session-a",
+        cursor=None,
+        limit=10,
+    )
+
+    assert page.items[0].chat_id == chat.id
+    assert page.items[0].source_id == "source-a"
+    assert page.items[0].agent_id == "agent-a"
+    summaries.list_summaries.assert_awaited_once_with(
+        page_size=10,
+        cursor=None,
+        session_id="session-a",
+        include_history_total=True,
+        history_only=True,
+        source_id="source-a",
+        agent_id="agent-a",
+    )
+
+
+@pytest.mark.asyncio
+async def test_session_scope_rejects_other_source(monkeypatch):
+    _patch_workspace(monkeypatch, SimpleNamespace())
+    with pytest.raises(HTTPException) as exc:
+        await sessions.list_sessions(
+            _request(None, source="source-other"),
+            session_id=None,
+            cursor=None,
+            limit=50,
+        )
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_session_unlinked_runs_reports_reason(monkeypatch):
+    chat = _chat()
+    state = {"turn_states": {"q1": _turn(1)}}
+    store = _store(
+        [
+            _run("q1"),
+            _run("q9"),
+            _run("q1", run_id="run-other", session_key=b"other"),
+        ],
+    )
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+
+    page = await sessions.session_unlinked_runs(
+        _request(store),
+        chat.id,
+        limit=100,
+    )
+
+    assert {item.reason for item in page.items} == {
+        "unmatched_question",
+        "session_mismatch",
+    }
+    assert len(page.items) == 2

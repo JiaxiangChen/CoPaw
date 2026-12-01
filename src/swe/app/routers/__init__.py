@@ -68,6 +68,7 @@ _ROUTER_MODULES = (
     ("..wplus_sop.router", "router"),
     ("..asset_upload_record", "router"),
     ("...observability.query", "router"),
+    ("...observability.sessions", "router"),
 )
 
 _MODULE_EXPORTS = {
