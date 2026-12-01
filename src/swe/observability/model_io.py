@@ -73,11 +73,18 @@ def _copy_fields(fields, reservation, seen, *, public_only):
 
 
 class ModelCapture:
+    """有界捕获一次逻辑模型调用的输入与输出快照。
+
+    ``state`` 记录最终写入结果，供查询侧区分采集关闭、适配器不支持、
+    队列/预算丢弃、部分输出与已保存，避免把缺失原因笼统标成未知。
+    """
+
     def __init__(self, span):
         self.span = span
         self.output = None
         self.result = None
         self.finished = False
+        self.state = None
         context = span._context
         try:
             self.store = (
@@ -88,28 +95,36 @@ class ModelCapture:
 
     def _reserve(self, direction):
         context = self.span._context
+        if not context.model_io_enabled:
+            self.state = "disabled"
+            return None
         chat_id = context.business_ref.get("chat_id")
         if not self.store or not chat_id or not context.obs_attempt_id:
+            self.state = "unavailable"
             return None
         scope = context.scope
-        return self.store.reserve(
-            ModelDocument(
-                scope=ContentScope(
-                    scope.service_unit_id,
-                    scope.source_id,
-                    scope.tenant_id,
-                    scope.agent_id,
+        try:
+            return self.store.reserve(
+                ModelDocument(
+                    scope=ContentScope(
+                        scope.service_unit_id,
+                        scope.source_id,
+                        scope.tenant_id,
+                        scope.agent_id,
+                    ),
+                    chat_id=chat_id,
+                    run_id=context.obs_run_id,
+                    attempt_id=context.obs_attempt_id,
+                    span_id=self.span.span_id,
+                    direction=direction,
+                    occurred_at=datetime.fromisoformat(
+                        self.span._started_at.replace("Z", "+00:00"),
+                    ),
                 ),
-                chat_id=chat_id,
-                run_id=context.obs_run_id,
-                attempt_id=context.obs_attempt_id,
-                span_id=self.span.span_id,
-                direction=direction,
-                occurred_at=datetime.fromisoformat(
-                    self.span._started_at.replace("Z", "+00:00"),
-                ),
-            ),
-        )
+            )
+        except Exception:
+            self.state = "dropped"
+            return None
 
     def input(self, messages, args, kwargs):
         try:
@@ -129,9 +144,11 @@ class ModelCapture:
                     reservation.submit(payload)
                 except Exception:
                     reservation.discard()
+                    self.state = "dropped"
             self.output = self._reserve("output")
         except Exception:
             self.output = None
+            self.state = "dropped"
 
     def observe(self, value):
         if not self.output:
@@ -146,10 +163,11 @@ class ModelCapture:
             self.output.discard()
             self.output = None
             self.result = None
+            self.state = "dropped"
 
     def finish(self, complete):
         if self.finished:
-            return
+            return self.state
         self.finished = True
         if self.output:
             try:
@@ -161,9 +179,14 @@ class ModelCapture:
                         "result": self.result,
                     },
                 )
+                self.state = "saved" if complete else "partial"
             except Exception:
                 self.output.discard()
+                self.state = "dropped"
             self.output = None
+        elif self.state is None:
+            self.state = "unknown"
+        return self.state
 
 
 def _merge_delta(target, delta):
@@ -223,9 +246,11 @@ class RequestCapture(ModelCapture):
                     )
                 except Exception:
                     reservation.discard()
+                    self.state = "dropped"
             self.output = self._reserve("output")
         except Exception:
             self.output = None
+            self.state = "dropped"
 
     def observe(self, value):
         if not self.output:
@@ -260,11 +285,13 @@ class RequestCapture(ModelCapture):
             self.output.discard()
             self.output = None
             self.result = None
+            self.state = "dropped"
 
     def finish(self, complete):
         if self.finished:
-            return
+            return self.state
         self.finished = True
+        complete_result = complete or self.response_complete
         if self.output:
             try:
                 self.output.submit(
@@ -272,13 +299,16 @@ class RequestCapture(ModelCapture):
                         "version": 1,
                         "boundary": "model.request_attempt",
                         "completeness": (
-                            "complete"
-                            if complete or self.response_complete
-                            else "partial"
+                            "complete" if complete_result else "partial"
                         ),
                         "result": self.result,
                     },
                 )
+                self.state = "saved" if complete_result else "partial"
             except Exception:
                 self.output.discard()
+                self.state = "dropped"
             self.output = None
+        elif self.state is None:
+            self.state = "unknown"
+        return self.state

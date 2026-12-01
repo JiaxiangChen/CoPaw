@@ -1350,12 +1350,27 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
         return result
     if span_type == "LLM":
         result["model_io_capture"] = metadata.get("model_io_capture")
+        result["model_io_state"] = metadata.get("model_io_state")
         if result.get("operation") == "request_attempt":
             ordinal = metadata.get("request_attempt_index")
             result["request_attempt_index"] = (
                 ordinal
                 if type(ordinal) is int and 0 <= ordinal <= 0xFFFFFFFF
                 else None
+            )
+            status = metadata.get("provider_http_status")
+            result["provider_http_status"] = (
+                status
+                if type(status) is int and 100 <= status <= 599
+                else None
+            )
+            request_id = metadata.get("provider_request_id")
+            result["provider_request_id"] = (
+                request_id if isinstance(request_id, str) else None
+            )
+            summary = metadata.get("provider_error_summary")
+            result["provider_error_summary"] = (
+                summary if isinstance(summary, str) else None
             )
         return result
     if span_type in {"Tool", "Guard"}:
@@ -1375,11 +1390,45 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _add_hook_span_metadata(
+    result: dict[str, Any],
+    metadata: dict[str, Any],
+) -> None:
+    hook = metadata.get("hook")
+    if not isinstance(hook, dict):
+        return
+    summary = {
+        key: hook[key]
+        for key in ("hook_event", "decision", "failed", "failure_reason")
+        if key in hook and isinstance(hook[key], (str, bool))
+    }
+    handlers = hook.get("handlers")
+    if isinstance(handlers, list):
+        summary["handlers"] = [
+            {
+                key: item[key]
+                for key in (
+                    "handler_id",
+                    "order",
+                    "decision",
+                    "failed",
+                    "failure_type",
+                )
+                if key in item and isinstance(item[key], (str, int, bool))
+            }
+            for item in handlers[:16]
+            if isinstance(item, dict)
+        ]
+    if summary:
+        result["hook"] = summary
+
+
 def _add_tool_span_metadata(
     result: dict[str, Any],
     metadata: dict[str, Any],
     span_type: str,
 ) -> None:
+    _add_hook_span_metadata(result, metadata)
     tool = metadata.get("tool")
     if not isinstance(tool, dict):
         return

@@ -90,6 +90,17 @@ it("shows unsupported provider state and raw request messages", async () => {
   ).toBeInTheDocument();
 });
 
+it("explains why a model snapshot is missing", async () => {
+  request.mockResolvedValueOnce({
+    status: "not_saved",
+    reason: "capture_dropped",
+  });
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  expect(
+    await screen.findByText("未留存 · 正文采集已丢弃（队列或写入失败）"),
+  ).toBeInTheDocument();
+});
+
 it("shows media positions and reports missing or inaccessible originals", async () => {
   request.mockResolvedValueOnce({
     status: "available",

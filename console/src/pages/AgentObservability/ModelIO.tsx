@@ -7,6 +7,8 @@ import ModelMedia from "./ModelMedia";
 type Result = {
   status: string;
   capture?: string;
+  reason?: string;
+  model_io_state?: string | null;
   payload?: Record<string, unknown>;
 };
 
@@ -166,6 +168,16 @@ export default function ModelIO({
     not_saved: "未留存",
     unavailable: "暂不可用",
   };
+  const reasons: Record<string, string> = {
+    write_pending: "正文仍在等待写入",
+    adapter_unsupported: "Provider 正文采集暂不可用",
+    capture_disabled: "采集已关闭，未保存正文",
+    capture_dropped: "正文采集已丢弃（队列或写入失败）",
+    capture_context_missing: "缺少正文采集上下文",
+    storage_unavailable: "正文存储暂不可用",
+    snapshot_missing: "已尝试写入，但未读到快照",
+    unknown: "缺失原因未知",
+  };
   return (
     <section aria-label="模型输入输出" className={styles.evidence}>
       <div>
@@ -192,7 +204,11 @@ export default function ModelIO({
       )}
       {!loading && result && result.status !== "available" && (
         <p role="status">
-          {result.capture === "unsupported"
+          {result.reason
+            ? `${labels[result.status] || "状态未知"} · ${
+                reasons[result.reason] || result.reason
+              }`
+            : result.capture === "unsupported"
             ? "Provider 正文采集暂不可用"
             : labels[result.status] || "状态未知"}{" "}
           {result.status === "unavailable" && (

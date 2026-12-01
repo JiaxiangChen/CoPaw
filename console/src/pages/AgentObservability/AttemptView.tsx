@@ -94,6 +94,10 @@ const requestFields: [string, string][] = [
   ["request_attempt_index", "请求序号"],
   ["streaming", "流式模式"],
   ["model_key_source", "模型来源"],
+  ["provider_request_id", "Provider 请求 ID"],
+  ["provider_http_status", "HTTP 状态"],
+  ["provider_error_summary", "脱敏错误摘要"],
+  ["model_io_state", "正文采集状态"],
 ];
 const modelRequestFields = [
   ...requestFields,
@@ -117,6 +121,28 @@ const memorySpanFields: [string, string, boolean?][] = fields.filter(
       "output_tokens",
     ].includes(key),
 );
+const hookDecisions: Record<string, string> = {
+  none: "无决策",
+  allow: "允许",
+  ask: "等待确认",
+  deny: "拒绝",
+  block: "阻断",
+  stop: "停止",
+};
+type HookHandler = {
+  handler_id?: string;
+  order?: number;
+  decision?: string;
+  failed?: boolean;
+  failure_type?: string;
+};
+type HookSummary = {
+  hook_event?: string;
+  decision?: string;
+  failed?: boolean;
+  failure_reason?: string;
+  handlers?: HookHandler[];
+};
 const compactionStrategies: Record<string, string> = {
   summary: "摘要压缩",
   checkpoint_ready: "应用已就绪的 Checkpoint",
@@ -726,6 +752,45 @@ export default function AttemptView({
               </dd>
             </div>
           ))}
+          {selectedSpan.hook != null && (
+            <div>
+              <dt>Hook 判定</dt>
+              <dd>
+                {(() => {
+                  const hook = selectedSpan.hook as HookSummary;
+                  return (
+                    <>
+                      <div>
+                        {hook.hook_event || "Hook"} ·{" "}
+                        {hookDecisions[hook.decision || ""] ||
+                          hook.decision ||
+                          "未知"}
+                        {hook.failed ? " · Handler 故障" : ""}
+                      </div>
+                      {hook.failure_reason && (
+                        <div>故障信息：{hook.failure_reason}</div>
+                      )}
+                      {(hook.handlers || []).map((item, index) => (
+                        <div key={`${item.handler_id}-${index}`}>
+                          {item.handler_id || "handler"} ·{" "}
+                          {hookDecisions[item.decision || ""] ||
+                            item.decision ||
+                            "未知"}
+                          {item.failed
+                            ? ` · 故障${
+                                item.failure_type
+                                  ? `（${item.failure_type}）`
+                                  : ""
+                              }`
+                            : ""}
+                        </div>
+                      ))}
+                    </>
+                  );
+                })()}
+              </dd>
+            </div>
+          )}
           {isCompaction && (
             <>
               <div>

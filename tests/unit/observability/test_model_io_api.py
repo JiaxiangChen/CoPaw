@@ -41,7 +41,10 @@ async def api(monkeypatch):
     obs = ObservabilityStore.__new__(ObservabilityStore)
 
     async def get_run(**kwargs):
-        if kwargs["source_ids"] != ["source"] or kwargs["tenant_id"] != "tenant":
+        if (
+            kwargs["source_ids"] != ["source"]
+            or kwargs["tenant_id"] != "tenant"
+        ):
             return None
         return run
 
@@ -121,10 +124,14 @@ async def test_model_io_public_authorization_and_deleted_chat(api):
         ).status_code == 404
     chat = api.chat_manager.get_chat.return_value
     api.chat_manager.get_chat.side_effect = [chat, None]
-    assert (await get(api.path, headers={"X-User-Role": "manager"})).status_code == 404
+    assert (
+        await get(api.path, headers={"X-User-Role": "manager"})
+    ).status_code == 404
     api.chat_manager.get_chat.side_effect = None
     api.chat_manager.get_chat.return_value = None
-    assert (await get(api.path, headers={"X-User-Role": "manager"})).status_code == 404
+    assert (
+        await get(api.path, headers={"X-User-Role": "manager"})
+    ).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -133,29 +140,33 @@ async def test_model_io_missing_and_backend_failure_states(api):
 
     headers = {"X-User-Role": "manager"}
     api.content_store.read_model.return_value = None
-    assert (await api.client.get(api.path, headers=headers)).json()[
-        "status"
-    ] == "pending"
-    api.span["started_at"] = api.now - timedelta(minutes=3)
-    assert (await api.client.get(api.path, headers=headers)).json()[
-        "status"
-    ] == "pending"
+    pending = (await api.client.get(api.path, headers=headers)).json()
+    assert pending["status"] == "pending"
+    assert pending["reason"] == "write_pending"
     api.span["ended_at"] = api.now - timedelta(minutes=3)
-    assert (await api.client.get(api.path, headers=headers)).json()[
-        "status"
-    ] == "not_saved"
+    expired = (await api.client.get(api.path, headers=headers)).json()
+    assert expired["status"] == "not_saved"
+    assert expired["reason"] == "unknown"
     api.span["started_at"] = api.now
     api.span["model_io_capture"] = "disabled"
-    assert (await api.client.get(api.path, headers=headers)).json()[
-        "status"
-    ] == "not_saved"
+    disabled = (await api.client.get(api.path, headers=headers)).json()
+    assert disabled == {
+        "status": "not_saved",
+        "reason": "capture_disabled",
+    }
     api.span["model_io_capture"] = "unsupported"
     unsupported = (await api.client.get(api.path, headers=headers)).json()
-    assert unsupported == {"status": "not_saved", "capture": "unsupported"}
+    assert unsupported == {
+        "status": "not_saved",
+        "capture": "unsupported",
+        "reason": "adapter_unsupported",
+    }
     api.content_store.read_model.side_effect = ContentUnavailable()
-    assert (await api.client.get(api.path, headers=headers)).json()[
-        "status"
-    ] == "unavailable"
+    unavailable = (await api.client.get(api.path, headers=headers)).json()
+    assert unavailable == {
+        "status": "unavailable",
+        "reason": "storage_unavailable",
+    }
 
 
 @pytest.mark.asyncio
@@ -175,7 +186,9 @@ async def test_media_read_rechecks_chat_and_limits_reference(
     path = api.path.replace("model-io?", "model-io/media?")
     headers = {"X-User-Role": "manager"}
     response = await api.client.get(
-        path, params={"direction": "input", "reference": str(image)}, headers=headers
+        path,
+        params={"direction": "input", "reference": str(image)},
+        headers=headers,
     )
     # Legacy snapshots do not establish attachment ownership.
     assert response.status_code == 404
@@ -185,7 +198,9 @@ async def test_media_read_rechecks_chat_and_limits_reference(
     monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
     sign_upload_owner(image, api.workspace, "user")
     response = await api.client.get(
-        path, params={"direction": "input", "reference": str(image)}, headers=headers
+        path,
+        params={"direction": "input", "reference": str(image)},
+        headers=headers,
     )
     assert response.status_code == 200
     assert response.content == b"image"

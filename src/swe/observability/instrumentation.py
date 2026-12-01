@@ -657,7 +657,11 @@ class _ModelRequest:
 
     def end(self, **attributes: Any) -> None:
         if self.capture is not None:
-            self.capture.finish(attributes.get("status") == "succeeded")
+            state = self.capture.finish(
+                attributes.get("status") == "succeeded",
+            )
+            if state is not None:
+                attributes.setdefault("model_io_state", state)
         self.span.end(
             metrics=self.metrics,
             **{"model_key_source": "request_fallback", **self.response},
@@ -704,7 +708,11 @@ class _ModelCall:
             pass
 
     def end(self, **attributes: Any) -> None:
-        self.capture.finish(attributes.get("status") == "succeeded")
+        state = self.capture.finish(
+            attributes.get("status") == "succeeded",
+        )
+        if state is not None:
+            attributes.setdefault("model_io_state", state)
         if self.request is not None:
             successful = (
                 attributes.get("status") == "succeeded"
@@ -730,10 +738,76 @@ class _ModelCall:
         self.handle.end(metrics=self.metrics, **attributes)
 
 
+def _provider_diagnostics(error: Exception | None) -> dict[str, Any]:
+    """提取 Provider 可提供且可安全落库的请求诊断字段。"""
+    if error is None:
+        return {}
+    fields: dict[str, Any] = {}
+    response = getattr(error, "response", None)
+    status = getattr(error, "status_code", None)
+    if not isinstance(status, int) or isinstance(status, bool):
+        status = getattr(response, "status_code", None)
+    if (
+        isinstance(status, int)
+        and not isinstance(status, bool)
+        and 100 <= status <= 599
+    ):
+        fields["provider_http_status"] = status
+    request_id = getattr(error, "request_id", None)
+    if not isinstance(request_id, str) or not request_id:
+        headers = getattr(error, "headers", None) or getattr(
+            response,
+            "headers",
+            None,
+        )
+        request_id = None
+        if headers is not None:
+            try:
+                request_id = headers.get("x-request-id") or headers.get(
+                    "request-id",
+                )
+            except Exception:
+                request_id = None
+    if isinstance(request_id, str) and _TOKEN_PATTERN.fullmatch(request_id):
+        fields["provider_request_id"] = request_id
+    try:
+        from ..tracing.sanitizer import sanitize_trace_value
+
+        summary = sanitize_trace_value(str(error), max_bytes=256).value
+    except Exception:
+        summary = None
+    if isinstance(summary, str) and summary:
+        fields["provider_error_summary"] = summary
+    return fields
+
+
+def record_model_request_failure(error: Exception) -> None:
+    """Close the current request attempt with provider diagnostics.
+
+    重试耗尽时 RetryChatModel 不再回调 retry，需要在此结束最后一次请求
+    Attempt，才能把 Provider 状态与脱敏摘要附加到正确尝试上。
+    """
+    call = _current_model_call.get()
+    if call is None or call.request is None:
+        return
+    if call.request.span._ended:
+        return
+    call.request.end(
+        status="failed",
+        technical_status="ERROR",
+        has_error=True,
+        error_type=type(error).__name__,
+        phase="model_request",
+        **_provider_diagnostics(error),
+    )
+
+
 def record_model_retry(
     attempt: int,
     error_type: str,
     delay_seconds: float,
+    *,
+    error: Exception | None = None,
 ) -> None:
     call = _current_model_call.get()
     if call is None:
@@ -746,6 +820,7 @@ def record_model_retry(
             technical_status="ERROR",
             has_error=True,
             error_type=error_type,
+            **_provider_diagnostics(error),
         )
         links.append(
             {
@@ -1008,6 +1083,7 @@ class ObservabilityModelWrapper:
             call.end(status="cancelled")
             raise
         except Exception as exc:
+            record_model_request_failure(exc)
             call.end(
                 status="failed",
                 technical_status="ERROR",
@@ -1037,6 +1113,7 @@ class ObservabilityModelWrapper:
             call.end(status="cancelled")
             raise
         except Exception as exc:
+            record_model_request_failure(exc)
             call.end(
                 status="failed",
                 technical_status="ERROR",

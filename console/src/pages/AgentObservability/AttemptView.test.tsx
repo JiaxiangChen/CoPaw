@@ -230,6 +230,54 @@ it("shows request facts and distinguishes missing usage from zero", async () => 
   );
 });
 
+it("shows linked hook decisions beside the blocked tool call", async () => {
+  request.mockResolvedValue({
+    spans: [
+      {
+        ...span("hook-guard", null),
+        span_type: "Guard",
+        status: "rejected",
+        hook: {
+          hook_event: "PreToolUse",
+          decision: "deny",
+          failed: true,
+          failure_reason: "handler timed out",
+          handlers: [
+            {
+              handler_id: "handler-1",
+              order: 0,
+              decision: "block",
+              failed: true,
+              failure_type: "timeout",
+            },
+          ],
+        },
+      },
+    ],
+    spans_next_cursor: null,
+  });
+  render(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={attempts}
+        runStatus="failed"
+        projectedAt={null}
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole("treeitem", { name: /hook-guard/ }));
+  fireEvent.click(screen.getByRole("tab", { name: "详情" }));
+  const label = screen.getByText("Hook 判定");
+  expect(label.nextSibling).toHaveTextContent("PreToolUse");
+  expect(label.nextSibling).toHaveTextContent("拒绝");
+  expect(label.nextSibling).toHaveTextContent("Handler 故障");
+  expect(label.nextSibling).toHaveTextContent("handler timed out");
+  expect(label.nextSibling).toHaveTextContent("handler-1");
+  expect(label.nextSibling).toHaveTextContent("故障（timeout）");
+});
+
 it("shows compaction estimates and checkpoint actions in the selected span", async () => {
   const checkpointId = "750ade7f-fcce-4f4a-aa51-fc2a1273ced1";
   request.mockResolvedValue({

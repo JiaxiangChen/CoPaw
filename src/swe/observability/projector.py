@@ -51,6 +51,10 @@ _FIELD_BYTES = {
     "provider_key": 256,
     "request_model_key": 256,
     "response_model_key": 256,
+    "provider_request_id": 256,
+    "provider_error_summary": 256,
+    "model_io_capture": 24,
+    "model_io_state": 24,
 }
 _UUID_FIELDS = (
     "obs_run_id",

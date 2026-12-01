@@ -1111,6 +1111,7 @@ def create_model_and_formatter(
                 attempt,
                 type(error).__name__,
                 delay,
+                error=error,
             )
 
         async def on_model_request_attempt(

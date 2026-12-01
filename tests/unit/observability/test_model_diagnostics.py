@@ -1,0 +1,267 @@
+# -*- coding: utf-8 -*-
+"""模型请求诊断字段与正文快照缺失原因测试。"""
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from swe.observability import Scope, ObservabilityContext
+from swe.observability import model_io
+from swe.observability.instrumentation import (
+    _ModelRequest,
+    _provider_diagnostics,
+)
+from swe.observability.model_io import ModelCapture, RequestCapture
+from swe.observability.emitter import _project
+from swe.observability.query import _model_io_missing_reason
+from swe.observability.store import _span_for_api
+
+NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+class Reservation:
+    def __init__(self):
+        self.payload = None
+        self.discarded = False
+
+    def grow(self, _size):
+        return True
+
+    def submit(self, payload):
+        self.payload = payload
+
+    def discard(self):
+        self.discarded = True
+
+    def replace_size(self, _size):
+        return None
+
+
+class Store:
+    def __init__(self, reservation=None, error=None):
+        self.reservation = reservation or Reservation()
+        self.error = error
+
+    def reserve(self, _document):
+        if self.error is not None:
+            raise self.error
+        return self.reservation
+
+
+def _span(*, model_io_enabled=True, streaming=False):
+    context = ObservabilityContext.new_run(
+        capture_enabled=True,
+        scope=Scope("swe", "source", "tenant", "agent"),
+        model_io_enabled=model_io_enabled,
+        business_ref={"chat_id": "chat"},
+    ).new_attempt()
+    return SimpleNamespace(
+        span_id="span",
+        _context=context,
+        _started_at=NOW.isoformat().replace("+00:00", "Z"),
+        _base={"streaming": streaming},
+    )
+
+
+def test_model_capture_marks_disabled_without_store(monkeypatch):
+    monkeypatch.setattr(model_io, "get_content_store", lambda: Store())
+    capture = ModelCapture(_span(model_io_enabled=False))
+    capture.input([], (), {})
+    assert capture.finish(True) == "disabled"
+
+
+def test_model_capture_marks_unavailable_without_content_store(monkeypatch):
+    monkeypatch.setattr(model_io, "get_content_store", lambda: None)
+    capture = ModelCapture(_span())
+    capture.input([], (), {})
+    assert capture.finish(True) == "unavailable"
+
+
+def test_model_capture_marks_dropped_reservation(monkeypatch):
+    monkeypatch.setattr(
+        model_io,
+        "get_content_store",
+        lambda: Store(error=RuntimeError("busy")),
+    )
+    capture = ModelCapture(_span())
+    capture.input([], (), {})
+    assert capture.finish(True) == "dropped"
+
+
+def test_model_capture_reports_saved_and_partial(monkeypatch):
+    reservation = Reservation()
+    monkeypatch.setattr(
+        model_io,
+        "get_content_store",
+        lambda: Store(reservation=reservation),
+    )
+    capture = ModelCapture(_span())
+    capture.input([], (), {})
+    capture.observe({"content": "answer"})
+    assert capture.finish(True) == "saved"
+    assert reservation.payload["completeness"] == "complete"
+
+    reservation = Reservation()
+    monkeypatch.setattr(
+        model_io,
+        "get_content_store",
+        lambda: Store(reservation=reservation),
+    )
+    capture = ModelCapture(_span())
+    capture.input([], (), {})
+    capture.observe({"content": "partial"})
+    assert capture.finish(False) == "partial"
+    assert reservation.payload["completeness"] == "partial"
+
+
+def test_request_capture_marks_stream_concat_partial(monkeypatch):
+    reservation = Reservation()
+    monkeypatch.setattr(
+        model_io,
+        "get_content_store",
+        lambda: Store(reservation=reservation),
+    )
+    capture = RequestCapture(_span(streaming=True))
+    capture.input_request({})
+    capture.observe(
+        {"choices": [{"index": 0, "delta": {"content": "hel"}}]},
+    )
+    assert capture.finish(False) == "partial"
+    assert reservation.payload["completeness"] == "partial"
+    merged = reservation.payload["result"]["choices"][0]["message"]
+    assert merged["content"] == "hel"
+
+
+def test_provider_diagnostics_extracts_safe_fields():
+    error = RuntimeError("api_key=supersecret upstream failed")
+    error.status_code = 429
+    error.request_id = "req-abc_123"
+    fields = _provider_diagnostics(error)
+    assert fields["provider_http_status"] == 429
+    assert fields["provider_request_id"] == "req-abc_123"
+    assert "supersecret" not in fields["provider_error_summary"]
+
+
+def test_provider_diagnostics_reads_headers_and_bounds_summary():
+    error = RuntimeError("x" * 500)
+    error.response = SimpleNamespace(
+        status_code=502,
+        headers={"x-request-id": "gateway-1"},
+    )
+    fields = _provider_diagnostics(error)
+    assert fields["provider_http_status"] == 502
+    assert fields["provider_request_id"] == "gateway-1"
+    assert len(fields["provider_error_summary"]) <= 256
+
+
+def test_request_end_attaches_capture_state():
+    handle = SimpleNamespace(_base={"streaming": False})
+    ended = {}
+
+    def end(**attributes):
+        ended.update(attributes)
+        return True
+
+    handle.end = end
+    request = _ModelRequest(handle)
+    request.capture = SimpleNamespace(finish=lambda _complete: "partial")
+    request.end(status="failed")
+    assert ended["model_io_state"] == "partial"
+
+
+def test_model_io_missing_reason_distinguishes_known_states():
+    assert _model_io_missing_reason("unsupported", None, NOW) == {
+        "status": "not_saved",
+        "capture": "unsupported",
+        "reason": "adapter_unsupported",
+    }
+    assert _model_io_missing_reason("disabled", None, NOW)["reason"] == (
+        "capture_disabled"
+    )
+    assert _model_io_missing_reason("enabled", "dropped", NOW)["reason"] == (
+        "capture_dropped"
+    )
+    assert _model_io_missing_reason("enabled", None, NOW, now=NOW) == {
+        "status": "pending",
+        "reason": "write_pending",
+    }
+    assert (
+        _model_io_missing_reason(
+            "enabled",
+            None,
+            NOW - timedelta(minutes=10),
+            now=NOW,
+        )["reason"]
+        == "unknown"
+    )
+    assert (
+        _model_io_missing_reason(
+            "enabled",
+            "saved",
+            NOW - timedelta(minutes=10),
+            now=NOW,
+        )["reason"]
+        == "snapshot_missing"
+    )
+
+
+def test_emitter_keeps_bounded_hook_decision_metadata():
+    projected = _project(
+        {
+            "hook": {
+                "hook_event": "PreToolUse",
+                "decision": "deny",
+                "failed": True,
+                "failure_reason": "policy",
+                "handlers": [
+                    {
+                        "handler_id": "handler-1",
+                        "order": 0,
+                        "decision": "block",
+                        "failed": True,
+                        "failure_type": "timeout",
+                    },
+                ],
+                "ignored": "drop",
+            },
+        },
+    )
+    hook = projected["hook"]
+    assert hook["decision"] == "deny"
+    assert hook["failed"] is True
+    assert hook["handlers"][0]["handler_id"] == "handler-1"
+    assert "ignored" not in hook
+
+
+def test_span_api_projects_hook_decision_for_guard_spans():
+    import json
+
+    row = {
+        "span_id": "span",
+        "span_type": "Guard",
+        "operation": "tool",
+        "status": "rejected",
+        "metadata_text": json.dumps(
+            {
+                "tool": {"tool_key": "tool", "tool_call_id": "call-1"},
+                "reason_code": "hook_denied",
+                "hook": {
+                    "hook_event": "PreToolUse",
+                    "decision": "deny",
+                    "failed": True,
+                    "failure_reason": "handler timed out",
+                    "handlers": [
+                        {
+                            "handler_id": "handler-1",
+                            "order": 0,
+                            "decision": "block",
+                            "failed": True,
+                            "failure_type": "timeout",
+                        },
+                    ],
+                },
+            },
+        ),
+    }
+    result = _span_for_api(row)
+    assert result["hook"]["hook_event"] == "PreToolUse"
+    assert result["hook"]["handlers"][0]["failure_type"] == "timeout"
