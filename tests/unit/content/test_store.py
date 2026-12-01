@@ -126,3 +126,31 @@ async def test_missing_document_is_distinct_from_missing_service_route():
             assert await store.read_model(model()) is None
             with pytest.raises(ContentUnavailable):
                 await store.read_model(model())
+
+
+@pytest.mark.asyncio
+async def test_transfer_exception_and_encoded_overflow_do_not_stop_writer():
+    attempted = []
+
+    def handler(request):
+        attempted.append(request.url.path)
+        if len(attempted) == 1:
+            raise RuntimeError("transport failure")
+        return httpx.Response(201)
+
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        async with ContentStore(client) as store:
+            for span, text in [
+                ("large", "\0" * 2048),
+                ("failed", "first"),
+                ("succeeded", "survives"),
+            ]:
+                lease = store.reserve(model(span))
+                assert lease.grow(len(text) * 4 + 400)
+                assert lease.submit({"text": text})
+            await asyncio.wait_for(store.join(), 1)
+            assert attempted == [model("failed").path, model("succeeded").path]
+            assert store.reserved_bytes == 0
