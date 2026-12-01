@@ -206,6 +206,9 @@ class ChatManager:
             cursor=cursor,
         )
 
+    async def search_titles(self, **kwargs):
+        return await self._repo.search_titles(**kwargs)
+
     async def list_summaries(
         self,
         *,
