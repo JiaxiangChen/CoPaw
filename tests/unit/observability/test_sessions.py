@@ -272,7 +272,7 @@ async def test_session_turns_anomaly_filter_and_focus(monkeypatch):
     chat = _chat()
     state = {
         "turn_states": {
-            "q1": _turn(1),
+            "q1": _turn(1, status="failed"),
             "q2": _turn(2, status="failed"),
             "q3": _turn(3),
         },
@@ -289,8 +289,10 @@ async def test_session_turns_anomaly_filter_and_focus(monkeypatch):
         anomaly=True,
     )
 
-    assert page.filtered_turn_count == 1
-    assert [item.question_id for item in page.items] == ["q2"]
+    assert page.filtered_turn_count == 2
+    assert [item.question_id for item in page.items] == ["q1"]
+    assert page.items[0].previous_question_id is None
+    assert page.items[0].next_question_id == "q2"
     assert page.items[0].observation_status == "not_collected"
 
 

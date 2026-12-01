@@ -699,6 +699,16 @@ async def session_turns(
         if anomaly
         else projections
     )
+    if anomaly:
+        for index, item in enumerate(filtered):
+            item["previous_question_id"] = (
+                filtered[index - 1]["question_id"] if index else None
+            )
+            item["next_question_id"] = (
+                filtered[index + 1]["question_id"]
+                if index + 1 < len(filtered)
+                else None
+            )
     offset = (
         _decode_turn_cursor(
             cursor,
