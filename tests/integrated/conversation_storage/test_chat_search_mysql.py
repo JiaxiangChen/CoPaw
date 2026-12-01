@@ -207,6 +207,47 @@ async def test_search_combines_live_mysql_and_elasticsearch(
                     {"start": 3, "end": 8},
                     {"start": 9, "end": 13},
                 ]
+                from dataclasses import replace
+                from datetime import timedelta
+
+                original = ChatDocument(
+                    scope,
+                    body.id,
+                    body.user_id,
+                    "message",
+                    "user",
+                    now,
+                )
+                revision = replace(
+                    original,
+                    occurred_at=now + timedelta(days=1),
+                    initial_occurred_at=now,
+                    revision=2,
+                )
+                assert revision.path == original.path
+                for document, text in (
+                    (revision, "replacement phrase"),
+                    (original, "alpha beta"),
+                ):
+                    assert content.reserve(document).submit({"text": text})
+                await asyncio.wait_for(content.join(), 3)
+                (
+                    await client.post(f"/{store.index_for_day(now)}/_refresh")
+                ).raise_for_status()
+                updated = await search_chats(
+                    request,
+                    ChatSearchRequest(query="replacement phrase"),
+                    mgr,
+                    workspace,
+                )
+                assert [item.id for item in updated.items] == [body.id]
+                stale = await search_chats(
+                    request,
+                    ChatSearchRequest(query="alpha beta"),
+                    mgr,
+                    workspace,
+                )
+                assert [item.id for item in stale.items] == [title.id]
                 await repo.delete_chats([body.id])
                 deleted = await search_chats(
                     request,
@@ -215,6 +256,13 @@ async def test_search_combines_live_mysql_and_elasticsearch(
                     workspace,
                 )
                 assert [item.id for item in deleted.items] == [title.id]
+                deleted_body = await search_chats(
+                    request,
+                    ChatSearchRequest(query="replacement phrase"),
+                    mgr,
+                    workspace,
+                )
+                assert deleted_body.items == []
 
                 async def unavailable(*args):
                     raise store.ContentUnavailable

@@ -302,8 +302,18 @@ def _admitted_turn_state(
         "message": message,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    if isinstance(existing, dict) and "admission_order" in existing:
-        admitted_state["admission_order"] = existing["admission_order"]
+    if isinstance(existing, dict):
+        if "admission_order" in existing:
+            admitted_state["admission_order"] = existing["admission_order"]
+        initial_time = existing.get("search_index_at") or existing.get(
+            "created_at"
+        )
+        if isinstance(initial_time, str):
+            admitted_state["search_index_at"] = initial_time
+            revision = existing.get("search_revision")
+            admitted_state["search_revision"] = (
+                revision + 1 if type(revision) is int and revision >= 1 else 2
+            )
     if execution_id is not None:
         admitted_state["execution_id"] = execution_id
     chat_id = channel_meta.get("chat_id")

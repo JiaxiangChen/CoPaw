@@ -36,25 +36,21 @@ def begin_capture(execution, request):
             for message in memory_messages(execution.state)
             if isinstance(message, dict) and message.get("id")
         }
-        execution.chat_index_existing_turns = set(
-            execution.state.get("turn_states", {})
-        )
     except Exception:
         logger.warning("Failed to initialize chat indexing", exc_info=True)
 
 
 def admitted(execution, turn_id, is_new):
     try:
-        if (
-            is_new
-            and hasattr(execution, "chat_index_existing")
-            and turn_id not in execution.chat_index_existing_turns
-        ):
+        if is_new and hasattr(execution, "chat_index_existing"):
             turn = execution.state.get("turn_states", {}).get(turn_id, {})
             execution.chat_index_user = (
                 turn_id,
                 turn.get("message"),
-                datetime.now(timezone.utc),
+                _turn_timestamp(turn.get("created_at"))
+                or datetime.now(timezone.utc),
+                _turn_timestamp(turn.get("search_index_at")),
+                turn.get("search_revision", 1),
             )
     except Exception:
         logger.warning(
@@ -62,7 +58,22 @@ def admitted(execution, turn_id, is_new):
         )
 
 
-def index_message(owner, chat, message, message_key, occurred_at):
+def _turn_timestamp(value):
+    if isinstance(value, str):
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return result if result.tzinfo else result.replace(tzinfo=timezone.utc)
+    return None
+
+
+def index_message(
+    owner,
+    chat,
+    message,
+    message_key,
+    occurred_at,
+    index_at=None,
+    revision=1,
+):
     reservation = None
     try:
         if not chat_search_enabled():
@@ -100,6 +111,8 @@ def index_message(owner, chat, message, message_key, occurred_at):
             str(message_key),
             role,
             occurred_at,
+            index_at,
+            revision,
         )
         reservation = store.reserve(document)
         if reservation is None:
@@ -140,7 +153,7 @@ def index_message(owner, chat, message, message_key, occurred_at):
             if not reservation.grow(len(block) * 6 + 6):
                 return
             parts.append(block)
-        if parts:
+        if parts or revision > 1:
             reservation.submit({"text": "\n".join(parts)})
         else:
             reservation.discard()
@@ -155,7 +168,16 @@ def index_admitted(owner, execution, chat):
         pending = getattr(execution, "chat_index_user", None)
         if pending:
             execution.chat_index_user = None
-            index_message(owner, chat, pending[1], pending[0], pending[2])
+            message_key, message, occurred_at, index_at, revision = pending
+            index_message(
+                owner,
+                chat,
+                message,
+                message_key,
+                occurred_at,
+                index_at,
+                revision,
+            )
     except Exception:
         logger.warning("Failed to index admitted chat message", exc_info=True)
 

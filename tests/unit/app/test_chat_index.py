@@ -100,7 +100,7 @@ def test_disabled_and_reconnect_do_not_index(monkeypatch):
     chat_index.begin_capture(
         execution, SimpleNamespace(channel="console", skip_history=False)
     )
-    chat_index.admitted(execution, "q", True)
+    chat_index.admitted(execution, "q", False)
     assert not hasattr(execution, "chat_index_user")
     monkeypatch.setenv("SWE_CHAT_SEARCH_ENABLED", "false")
     execution = SimpleNamespace(state={})

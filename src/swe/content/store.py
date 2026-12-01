@@ -46,7 +46,15 @@ class _Document:
             encoded = value.encode("utf-8")
             digest.update(len(encoded).to_bytes(4, "big"))
             digest.update(encoded)
-        return f"/{index_for_day(self.occurred_at)}/_doc/{digest.hexdigest()}"
+        return f"/{index_for_day(self.index_at)}/_doc/{digest.hexdigest()}"
+
+    @property
+    def index_at(self) -> datetime:
+        return self.occurred_at
+
+    @property
+    def write_params(self) -> dict[str, str]:
+        return {"op_type": "create"}
 
     @property
     def identity(self) -> dict:
@@ -95,8 +103,20 @@ class ChatDocument(_Document):
     message_key: str
     role: str
     occurred_at: datetime
+    initial_occurred_at: datetime | None = None
+    revision: int = 1
     kind: ClassVar[str] = "chat_message"
     body_limit: ClassVar[int] = 1 * _MIB
+
+    @property
+    def index_at(self) -> datetime:
+        return self.initial_occurred_at or self.occurred_at
+
+    @property
+    def write_params(self) -> dict[str, str]:
+        if self.revision > 1:
+            return {"version_type": "external", "version": str(self.revision)}
+        return super().write_params
 
     @property
     def key(self) -> tuple[str, ...]:
@@ -361,7 +381,7 @@ class ContentStore:
             response = await asyncio.wait_for(
                 self._client.put(
                     document.path,
-                    params={"op_type": "create"},
+                    params=document.write_params,
                     content=body,
                     headers={"Content-Type": "application/json"},
                 ),
