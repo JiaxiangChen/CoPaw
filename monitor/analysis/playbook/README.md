@@ -8,3 +8,5 @@
 - [金葵花任务类型报表](../../docs/superpowers/specs/2026-09-13-jkh-task-report/README.md)：维护整体/分行/支行/客户经理 × 三类任务及技能明细时阅读；含 14 项指标、经理属性、技能归属规则、正式模块定位与对账测试。接口已独立接入，原工程旧方法未改；真实 TDSQL 计划与性能待部署环境核验。
 
 - [方案查看客户数](plan-customer-count.md)：POST 契约、时间和技能匹配口径、统计排查入口。
+
+- [子任务同步结果索引](subtask-result-index.md)：成功 list 依赖同 trace 成功 plan 的筛选规则与测试入口。

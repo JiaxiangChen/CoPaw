@@ -806,7 +806,7 @@ class QueryService:
         self,
         trace_ids: list[str],
     ) -> dict[str, list[dict]]:
-        """Get successful list/plan subtasks grouped by trace id."""
+        """Get successful plans and lists backed by a successful plan per trace."""
         if not trace_ids:
             return {}
 
@@ -840,9 +840,11 @@ class QueryService:
         for row in rows:
             trace_id = row.get("trace_id") or ""
             grouped.setdefault(trace_id, []).append(row)
-        for trace_id, subtasks in grouped.items():
-            grouped[trace_id] = self._dedupe_success_subtasks(subtasks)
-        return grouped
+        return {
+            trace_id: self._dedupe_success_subtasks(subtasks)
+            for trace_id, subtasks in grouped.items()
+            if any(subtask.get("task_type") == "plan" for subtask in subtasks)
+        }
 
     async def _mark_previous_result_index_stale(
         self,
