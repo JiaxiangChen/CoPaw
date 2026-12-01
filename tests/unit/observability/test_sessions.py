@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
 
 from swe.app.conversation_storage.identity import WorkspaceScope
 from swe.app.runner.chat_summary import ChatSummary, ChatSummaryPage
@@ -565,3 +566,36 @@ async def test_session_span_diagnostics_chunks_run_ids_and_projects_fields():
     assert "JSON_EXTRACT(metadata_text,'$.hook')" in query
     assert len(params) == 501
     assert len(calls[1][1]) == 201
+
+
+def test_session_routes_serialize_timeline_responses(monkeypatch):
+    chat = _chat()
+    state = {"turn_states": {"q1": _turn(1)}}
+    store = _store([_run("q1")])
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+    app = FastAPI()
+    app.state.agent_observability_store = store
+    app.include_router(sessions.router)
+
+    @app.middleware("http")
+    async def _source(request: Request, call_next):
+        request.state.source_id = "source-a"
+        return await call_next(request)
+
+    client = TestClient(app)
+    headers = {"X-User-Role": "manager"}
+    turns = client.get(
+        f"/agent-observability/sessions/{chat.id}/turns",
+        headers=headers,
+    )
+    assert turns.status_code == 200
+    body = turns.json()
+    assert body["chat"]["chat_id"] == chat.id
+    assert body["items"][0]["observation_status"] == "linked"
+    assert body["items"][0]["runs"][0]["obs_run_id"] == "run-q1"
+    unlinked = client.get(
+        f"/agent-observability/sessions/{chat.id}/unlinked-runs",
+        headers=headers,
+    )
+    assert unlinked.status_code == 200
+    assert unlinked.json()["has_more"] is False
