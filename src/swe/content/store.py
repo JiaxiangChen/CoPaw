@@ -1,0 +1,420 @@
+# -*- coding: utf-8 -*-
+"""Best-effort content writes and exact, scoped Elasticsearch 6.6 reads."""
+
+import asyncio
+from collections import deque
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+import logging
+import os
+from time import monotonic
+from typing import Any, ClassVar
+
+import httpx
+
+from swe.performance_metrics import METRICS
+
+INDEX_PREFIX = "swe-content-v1-"
+_MIB = 1024 * 1024
+_BASE_RESERVATION = 1024
+# Account for the retained snapshot, JSON string and HTTP request bytes.
+_BUFFER_FACTOR = 3
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ContentScope:
+    service_unit_id: str
+    source_id: str
+    tenant_id: str
+    agent_id: str
+
+
+@dataclass(frozen=True)
+class _Document:
+    scope: ContentScope
+    chat_id: str
+    kind: ClassVar[str]
+
+    @property
+    def path(self) -> str:
+        digest = sha256()
+        for value in self.key:
+            encoded = value.encode("utf-8")
+            digest.update(len(encoded).to_bytes(4, "big"))
+            digest.update(encoded)
+        return f"/{index_for_day(self.occurred_at)}/_doc/{digest.hexdigest()}"
+
+    @property
+    def identity(self) -> dict:
+        return {
+            "doc_kind": self.kind,
+            **asdict(self.scope),
+            "chat_id": self.chat_id,
+        }
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        return (self.kind, *asdict(self.scope).values(), self.chat_id)
+
+
+@dataclass(frozen=True)
+class ModelDocument(_Document):
+    run_id: str
+    attempt_id: str
+    span_id: str
+    direction: str
+    occurred_at: datetime
+    kind: ClassVar[str] = "model_io"
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        return (*super().key, self.run_id, self.span_id, self.direction)
+
+    @property
+    def identity(self) -> dict:
+        return {
+            **super().identity,
+            "run_id": self.run_id,
+            "attempt_id": self.attempt_id,
+            "span_id": self.span_id,
+            "direction": self.direction,
+        }
+
+    @property
+    def body_limit(self) -> int:
+        return 16 * _MIB if self.direction == "input" else 4 * _MIB
+
+
+@dataclass(frozen=True)
+class ChatDocument(_Document):
+    user_id: str
+    message_key: str
+    role: str
+    occurred_at: datetime
+    kind: ClassVar[str] = "chat_message"
+    body_limit: ClassVar[int] = 1 * _MIB
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        return (*super().key, self.user_id, self.message_key)
+
+    @property
+    def identity(self) -> dict:
+        return {
+            **super().identity,
+            "user_id": self.user_id,
+            "message_key": self.message_key,
+            "role": self.role,
+        }
+
+
+Document = ModelDocument | ChatDocument
+
+
+def index_for_day(occurred_at: datetime) -> str:
+    return f"{INDEX_PREFIX}{occurred_at.astimezone(timezone.utc):%Y.%m.%d}"
+
+
+class ContentUnavailable(RuntimeError):
+    """Storage could not answer the requested read."""
+
+
+class ContentIdentityMismatch(RuntimeError):
+    """Stored content did not match its expected immutable identity."""
+
+
+class Reservation:
+    """Own capacity from capture until the writer finishes or drops the item."""
+
+    def __init__(self, store: "ContentStore", document: Document):
+        self._store = store
+        self.document = document
+        self._size = 0
+        self._charge = 0
+        self._state = "capture"
+
+    def grow(self, size: int) -> bool:
+        return self.replace_size(self._size + size)
+
+    def replace_size(self, size: int) -> bool:
+        if self._state != "capture":
+            return False
+        charge = _BASE_RESERVATION + _BUFFER_FACTOR * size
+        delta = charge - self._charge
+        if (
+            not 0 <= size <= self.document.body_limit
+            or not self._store._charge(
+                self.document.kind,
+                delta,
+            )
+        ):
+            self.discard("budget")
+            return False
+        self._size = size
+        self._charge = charge
+        return True
+
+    def submit(self, payload: dict[str, Any]) -> bool:
+        if self._state != "capture":
+            return False
+        if not self._store._accepting:
+            self.discard("shutdown")
+            return False
+        self._state = "queued"
+        self._store._enqueue(self, payload)
+        return True
+
+    def discard(self, reason: str = "capture") -> None:
+        if self._state == "capture":
+            self._finish(reason)
+
+    def _finish(self, reason: str | None = None) -> None:
+        if reason is not None:
+            METRICS.record_content_drop(self.document.kind, reason)
+        self._store._charge(self.document.kind, -self._charge)
+        self._state = "finished"
+
+
+@dataclass(frozen=True)
+class _Write:
+    reservation: Reservation
+    payload: dict[str, Any]
+    queued_at: float
+
+    def encode(self) -> bytes:
+        document = self.reservation.document
+        fields = (
+            {"payload": self.payload}
+            if isinstance(document, ModelDocument)
+            else {"text": self.payload["text"]}
+        )
+        return json.dumps(
+            {
+                **document.identity,
+                "occurred_at": document.occurred_at.astimezone(
+                    timezone.utc,
+                ).isoformat(),
+                **fields,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+
+
+class ContentStore:
+    """Single-event-loop writer with chat priority and shared byte accounting."""
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        budget_bytes: int = 64 * _MIB,
+        chat_reserve_bytes: int = 8 * _MIB,
+        timeout: float = 2.0,
+    ):
+        self._client = client
+        self._budget = budget_bytes
+        self._model_budget = budget_bytes - chat_reserve_bytes
+        self._timeout = timeout
+        self._used = {"chat_message": 0, "model_io": 0}
+        self._queues: dict[str, deque[_Write]] = {
+            kind: deque() for kind in self._used
+        }
+        self._ready = asyncio.Event()
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._accepting = False
+
+    async def __aenter__(self) -> "ContentStore":
+        self._accepting = True
+        self._worker = asyncio.create_task(self._run(), name="content-writer")
+        return self
+
+    async def __aexit__(self, *_exc) -> None:
+        self._accepting = False
+        for queue in self._queues.values():
+            while queue:
+                queue.popleft().reservation._finish("shutdown")
+        self._ready.set()
+        await self._worker
+        self._idle.set()
+
+    @property
+    def reserved_bytes(self) -> int:
+        return sum(self._used.values())
+
+    def _charge(self, kind: str, delta: int) -> bool:
+        if delta > 0 and (
+            self.reserved_bytes + delta > self._budget
+            or (
+                kind == "model_io"
+                and self._used[kind] + delta > self._model_budget
+            )
+        ):
+            return False
+        self._used[kind] += delta
+        return True
+
+    def reserve(self, document: Document) -> Reservation | None:
+        if not self._accepting:
+            METRICS.record_content_drop(document.kind, "shutdown")
+            return None
+        reservation = Reservation(self, document)
+        return reservation if reservation.grow(0) else None
+
+    def _enqueue(
+        self,
+        reservation: Reservation,
+        payload: dict[str, Any],
+    ) -> None:
+        self._queues[reservation.document.kind].append(
+            _Write(reservation, payload, monotonic()),
+        )
+        self._idle.clear()
+        self._ready.set()
+
+    async def join(self) -> None:
+        await self._idle.wait()
+
+    async def _run(self) -> None:
+        while self._accepting:
+            await self._ready.wait()
+            self._ready.clear()
+            while (
+                queue := self._queues["chat_message"]
+                or self._queues["model_io"]
+            ):
+                await self._write(queue.popleft())
+            self._idle.set()
+
+    async def _write(self, item: _Write) -> None:
+        document = item.reservation.document
+        reason = "shutdown"
+        try:
+            body = await asyncio.to_thread(item.encode)
+            if len(body) > document.body_limit:
+                reason = "budget"
+                return
+            response = await asyncio.wait_for(
+                self._client.put(
+                    document.path,
+                    params={"op_type": "create"},
+                    content=body,
+                    headers={"Content-Type": "application/json"},
+                ),
+                self._timeout,
+            )
+            reason = (
+                None
+                if response.is_success or response.status_code == 409
+                else "http"
+            )
+        except (asyncio.TimeoutError, httpx.TimeoutException):
+            reason = "timeout"
+        except httpx.HTTPError:
+            reason = "connection"
+        except (TypeError, ValueError, RecursionError, KeyError):
+            reason = "encoding"
+        finally:
+            item.reservation._finish(reason)
+            METRICS.record_content_timing(
+                document.kind,
+                "write",
+                monotonic() - item.queued_at,
+            )
+
+    async def read_model(self, document: ModelDocument) -> dict | None:
+        try:
+            response = await asyncio.wait_for(
+                self._client.get(document.path),
+                self._timeout,
+            )
+            body = response.json()
+            if response.status_code == 404 and _is_missing(body):
+                return None
+            response.raise_for_status()
+            source = body["_source"]
+            if not isinstance(source, dict) or any(
+                source.get(key) != value
+                for key, value in document.identity.items()
+            ):
+                raise ContentIdentityMismatch
+            payload = source["payload"]
+            if not isinstance(payload, dict):
+                raise ContentUnavailable
+            return payload
+        except (
+            asyncio.TimeoutError,
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ) as exc:
+            raise ContentUnavailable from exc
+
+
+def _is_missing(body: Any) -> bool:
+    if not isinstance(body, dict):
+        return False
+    error = body.get("error")
+    return body.get("found") is False or (
+        isinstance(error, dict)
+        and error.get("type") == "index_not_found_exception"
+    )
+
+
+_content_store: ContentStore | None = None
+
+
+def get_content_store() -> ContentStore | None:
+    return _content_store
+
+
+async def start_content_store() -> ContentStore | None:
+    """Set up the process client even when both content capture flags are off."""
+    global _content_store
+    url = os.getenv("SWE_CONTENT_ELASTICSEARCH_URL", "").strip()
+    if not url:
+        return None
+    try:
+        parsed_url = httpx.URL(url)
+    except httpx.InvalidURL:
+        logger.warning("Invalid SWE_CONTENT_ELASTICSEARCH_URL")
+        return None
+    if parsed_url.scheme not in ("http", "https") or not parsed_url.host:
+        logger.warning("Invalid SWE_CONTENT_ELASTICSEARCH_URL")
+        return None
+    username = os.getenv("SWE_CONTENT_ELASTICSEARCH_USERNAME")
+    auth = (
+        None
+        if username is None
+        else (
+            username,
+            os.getenv("SWE_CONTENT_ELASTICSEARCH_PASSWORD", ""),
+        )
+    )
+    client = httpx.AsyncClient(
+        base_url=parsed_url,
+        auth=auth,
+        transport=httpx.AsyncHTTPTransport(retries=0),
+        follow_redirects=False,
+        trust_env=False,
+    )
+    _content_store = await ContentStore(client).__aenter__()
+    return _content_store
+
+
+async def stop_content_store(store: ContentStore | None) -> None:
+    global _content_store
+    if store is None:
+        return
+    if _content_store is store:
+        _content_store = None
+    try:
+        await store.__aexit__(None, None, None)
+    finally:
+        await store._client.aclose()
