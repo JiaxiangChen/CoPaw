@@ -41,10 +41,7 @@ async def api(monkeypatch):
     obs = ObservabilityStore.__new__(ObservabilityStore)
 
     async def get_run(**kwargs):
-        if (
-            kwargs["source_ids"] != ["source"]
-            or kwargs["tenant_id"] != "tenant"
-        ):
+        if kwargs["source_ids"] != ["source"] or kwargs["tenant_id"] != "tenant":
             return None
         return run
 
@@ -124,14 +121,10 @@ async def test_model_io_public_authorization_and_deleted_chat(api):
         ).status_code == 404
     chat = api.chat_manager.get_chat.return_value
     api.chat_manager.get_chat.side_effect = [chat, None]
-    assert (
-        await get(api.path, headers={"X-User-Role": "manager"})
-    ).status_code == 404
+    assert (await get(api.path, headers={"X-User-Role": "manager"})).status_code == 404
     api.chat_manager.get_chat.side_effect = None
     api.chat_manager.get_chat.return_value = None
-    assert (
-        await get(api.path, headers={"X-User-Role": "manager"})
-    ).status_code == 404
+    assert (await get(api.path, headers={"X-User-Role": "manager"})).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -169,8 +162,8 @@ async def test_model_io_missing_and_backend_failure_states(api):
 async def test_media_read_rechecks_chat_and_limits_reference(
     api, tmp_path, monkeypatch
 ):
-    media_dir = tmp_path / "media"
-    media_dir.mkdir()
+    media_dir = tmp_path / "media" / "chat-uploads" / ("a" * 32)
+    media_dir.mkdir(parents=True)
     image = media_dir / "image.png"
     image.write_bytes(b"image")
     outside = tmp_path / "outside.png"
@@ -184,9 +177,37 @@ async def test_media_read_rechecks_chat_and_limits_reference(
     response = await api.client.get(
         path, params={"direction": "input", "reference": str(image)}, headers=headers
     )
+    # Legacy snapshots do not establish attachment ownership.
+    assert response.status_code == 404
+    from swe.app.chat_uploads import sign_upload_owner
+
+    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
+    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
+    sign_upload_owner(image, api.workspace, "user")
+    response = await api.client.get(
+        path, params={"direction": "input", "reference": str(image)}, headers=headers
+    )
     assert response.status_code == 200
     assert response.content == b"image"
     assert response.headers["cache-control"] == "no-store"
+    api.chat_manager.get_chat.return_value.user_id = "other"
+    assert (
+        await api.client.get(
+            path,
+            params={"direction": "input", "reference": str(image)},
+            headers={**headers, "x-user": "other"},
+        )
+    ).status_code == 404
+    api.chat_manager.get_chat.return_value.user_id = "user"
+    marker = media_dir / ".upload-owner.json"
+    marker.write_text(marker.read_text().replace('"user"', '"other"'))
+    assert (
+        await api.client.get(
+            path,
+            params={"direction": "input", "reference": str(image)},
+            headers=headers,
+        )
+    ).status_code == 404
     assert (
         await api.client.get(
             path,

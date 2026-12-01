@@ -527,3 +527,12 @@ async def test_openai_media_payloads_are_sanitized(snapshots):
         "type": "audio",
         "media_reference": None,
     }
+
+
+def test_streamed_refusal_fragments_are_combined():
+    from swe.observability.model_io import _merge_delta
+
+    message = {}
+    _merge_delta(message, {"refusal": "I cannot "})
+    _merge_delta(message, {"refusal": "help with that."})
+    assert message["refusal"] == "I cannot help with that."

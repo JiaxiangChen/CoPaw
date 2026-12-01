@@ -69,11 +69,7 @@ async def run_full_recovery_cycle(worker, expected_refs):
                 "SELECT scan_cursor FROM swe_agentobs_outbox_recovery WHERE scope_key=%s",
                 (worker.store.scope_key,),
             )
-            if (
-                row is not None
-                and row["scan_cursor"] is None
-                and expected_refs <= seen
-            ):
+            if row is not None and row["scan_cursor"] is None and expected_refs <= seen:
                 return
         raise AssertionError(
             "recovery did not revisit all expected references",
@@ -100,6 +96,16 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
         "SWE_AGENTOBS_CURSOR_SECRET",
         "runner-evidence-integration-secret-32",
     )
+    content_store = None
+    if os.getenv("SWE_TEST_MODEL_IO_ES"):
+        from swe.content.store import start_content_store
+
+        monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "true")
+        monkeypatch.setenv(
+            "SWE_CONTENT_ELASTICSEARCH_URL", os.environ["SWE_TEST_MODEL_IO_ES"]
+        )
+        content_store = await start_content_store()
+        assert content_store is not None
     workspace_dir = _create_agent_workspace(tmp_path, monkeypatch)
     model = _install_deterministic_provider(monkeypatch)
     model.responses = [
@@ -217,8 +223,7 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
             async def fail_tool_add(memory, messages, *args, **kwargs):
                 values = messages if isinstance(messages, list) else [messages]
                 if any(
-                    getattr(message, "role", None) == "system"
-                    for message in values
+                    getattr(message, "role", None) == "system" for message in values
                 ):
                     for message in values:
                         metadata = getattr(message, "metadata", {}) or {}
@@ -260,13 +265,9 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
             original_commit = SessionExecution.commit_state
 
             async def pause_at_commit(execution, state):
-                entries = (
-                    state.get("agent", {}).get("memory", {}).get("content", [])
-                )
+                entries = state.get("agent", {}).get("memory", {}).get("content", [])
                 refs = [
-                    entry[0]
-                    .get("metadata", {})
-                    .get("agent_observability_evidence_ref")
+                    entry[0].get("metadata", {}).get("agent_observability_evidence_ref")
                     for entry in entries
                 ]
                 refs = [ref for ref in refs if ref]
@@ -328,22 +329,16 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
             assert injection_hits and set(injection_hits) == {failure}
             assert injected_refs
             assert emitter.close(timeout=2) == 0
-            failed_events = [
-                json.loads(line) for line in sink.getvalue().splitlines()
-            ]
+            failed_events = [json.loads(line) for line in sink.getvalue().splitlines()]
             pending = [
                 event
                 for event in failed_events
                 if event.get("event_type") == "evidence.pending"
             ]
             targets = [
-                event
-                for event in pending
-                if event.get("reference_id") in injected_refs
+                event for event in pending if event.get("reference_id") in injected_refs
             ]
-            assert {
-                event["reference_id"] for event in targets
-            } == injected_refs
+            assert {event["reference_id"] for event in targets} == injected_refs
             assert not any(
                 event.get("event_type") == "evidence.linked"
                 and event.get("reference_id") in injected_refs
@@ -460,9 +455,7 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
         )
         assert await scheduler.run_once() == 1
         assert recovery_emitter.close(timeout=2) == 0
-        recovered = [
-            json.loads(line) for line in recovery_sink.getvalue().splitlines()
-        ]
+        recovered = [json.loads(line) for line in recovery_sink.getvalue().splitlines()]
         assert {event.get("content_type") for event in recovered} == {
             "tool_output",
             "assistant_answer",
@@ -508,6 +501,7 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
 
         @app.middleware("http")
         async def bind_scope(req: Request, call_next):
+            req.state.user_id = req.headers.get("X-Test-User", "user")
             req.state.source_id = req.headers.get(
                 "X-Test-Source",
                 "runner-integration",
@@ -523,6 +517,57 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
         ) as client:
+            if content_store:
+                await content_store.join()
+                detail = await client.get(
+                    f"/agent-observability/runs/{run_id(records)}",
+                    headers={"X-User-Role": "manager"},
+                )
+                assert detail.status_code == 200, detail.text
+                spans = [
+                    span
+                    for span in detail.json()["spans"]
+                    if span["span_type"] == "LLM" and span["operation"] == "chat"
+                ]
+                assert spans, detail.json()
+                for span in spans:
+                    for direction in ("input", "output"):
+                        url = f"/agent-observability/runs/{run_id(records)}/spans/{span['span_id']}/model-io?direction={direction}"
+                        result = await client.get(
+                            url, headers={"X-User-Role": "manager"}
+                        )
+                        assert result.status_code == 200, result.text
+                        assert result.json()["status"] == "available", result.json()
+                        payload = json.dumps(
+                            result.json()["payload"], ensure_ascii=False
+                        )
+                        assert (
+                            "private user question"
+                            if direction == "input"
+                            else (
+                                "private assistant answer"
+                                if span == spans[-1]
+                                else "get_current_time"
+                            )
+                        ) in payload
+                        assert (
+                            await client.get(
+                                url,
+                                headers={
+                                    "X-User-Role": "manager",
+                                    "X-Test-User": "other",
+                                },
+                            )
+                        ).status_code == 404
+                        assert (
+                            await client.get(
+                                url,
+                                headers={
+                                    "X-User-Role": "manager",
+                                    "X-Test-Source": "other-source",
+                                },
+                            )
+                        ).status_code == 404
             for kind, expected in (
                 ("user_question", "private user question"),
                 ("tool_output", "get_current_time"),
@@ -534,9 +579,7 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
                 )
                 assert response.status_code == 200
                 item = next(
-                    x
-                    for x in response.json()["items"]
-                    if x["content_type"] == kind
+                    x for x in response.json()["items"] if x["content_type"] == kind
                 )
                 assert item["status"] == "available", (kind, item["status"])
                 assert expected in json.dumps(item["message"])
@@ -551,6 +594,10 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
                     assert denied.status_code == 404
     finally:
         clear_registered_scopes()
+        if content_store:
+            from swe.content.store import stop_content_store
+
+            await stop_content_store(content_store)
         emitter.close(timeout=2)
         await runner.stop()
         await db.execute(

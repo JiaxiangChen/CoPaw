@@ -289,9 +289,7 @@ def _population_turn_key(row: dict[str, Any]) -> tuple[str, str, str] | None:
 def _population_time(value: Any) -> datetime | None:
     if not isinstance(value, datetime):
         return None
-    return (
-        value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
-    )
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 def _population_run_index(runs: list[dict[str, Any]]) -> dict:
@@ -412,9 +410,7 @@ def _project_business_turns(turns, runs_by_key, *, observation_available):
 
 def _unresolved_business_runs(turns, runs, runs_by_key):
     business_keys = {
-        key
-        for turn in turns
-        if (key := _population_turn_key(turn)) is not None
+        key for turn in turns if (key := _population_turn_key(turn)) is not None
     }
     matched = {
         run.get("run_id")
@@ -449,9 +445,7 @@ def _business_population_projection(
             "unresolved_count": counts["unresolved"],
             "unknown_count": counts["unknown"] + counts["capture_disabled"],
             "capture_disabled_count": counts["capture_disabled"],
-            "run_identity_coverage": (
-                counts["linked"] / len(turns) if turns else None
-            ),
+            "run_identity_coverage": (counts["linked"] / len(turns) if turns else None),
             "observation_coverage": (
                 counts["observed"] / len(turns) if turns else None
             ),
@@ -470,8 +464,7 @@ def _business_population_projection(
                 "obs_run_id": run.get("run_id"),
                 "run_status": run.get("status"),
                 "chat_id": _population_identity(run.get("chat_key")) or None,
-                "session_id": _population_identity(run.get("session_key"))
-                or None,
+                "session_id": _population_identity(run.get("session_key")) or None,
                 "question_id": _population_identity(
                     run.get("root_question_key"),
                 )
@@ -668,13 +661,11 @@ async def business_population(
     _require_observability_reader(request)
     sources = _authorized_sources(request, None)
     window_start, window_end = _population_window(start, end)
-    workspace, scope, turns, visible_chat_sessions = (
-        await _load_business_population(
-            request,
-            sources,
-            window_start,
-            window_end,
-        )
+    workspace, scope, turns, visible_chat_sessions = await _load_business_population(
+        request,
+        sources,
+        window_start,
+        window_end,
     )
     business_as_of = datetime.now(timezone.utc)
     store = getattr(request.app.state, "agent_observability_store", None)
@@ -766,10 +757,7 @@ def _decode_evidence_cursor(
             "event:",
         ):
             raise ValueError("invalid evidence reference")
-        if (
-            type(offset) is not int
-            or not 0 < offset < _MAX_EVIDENCE_SOURCE_BYTES
-        ):
+        if type(offset) is not int or not 0 < offset < _MAX_EVIDENCE_SOURCE_BYTES:
             raise ValueError("invalid offset")
         if not isinstance(digest, str) or len(digest) != 64:
             raise ValueError("invalid digest")
@@ -834,10 +822,7 @@ def _decode_cursor(
         scope = payload.get("scope")
         if payload.get("v") != 1 or not isinstance(scope, dict):
             raise ValueError("scope changed")
-        if any(
-            scope.get(key) != value
-            for key, value in expected_authority.items()
-        ):
+        if any(scope.get(key) != value for key, value in expected_authority.items()):
             raise ValueError("authorization changed")
         if "duration_us" in payload:
             sort_value: datetime | int = int(payload["duration_us"])
@@ -872,10 +857,7 @@ def _run_filters(
     cursor_scope: dict[str, Any],
     has_cursor: bool,
 ) -> dict[str, Any]:
-    if (
-        sum(value is not None for value in (run_id, attempt_id, session_id))
-        > 1
-    ):
+    if sum(value is not None for value in (run_id, attempt_id, session_id)) > 1:
         raise HTTPException(
             status_code=400,
             detail="Choose one exact Run, Attempt, or Session identity",
@@ -1013,11 +995,7 @@ def _run_list_response(
     if has_more and rows:
         last = rows[-1]
         next_cursor = _encode_cursor(
-            (
-                last["duration_us"]
-                if sort_by == "duration_us"
-                else last["started_at"]
-            ),
+            (last["duration_us"] if sort_by == "duration_us" else last["started_at"]),
             str(last["run_id"]),
             scope,
         )
@@ -1078,8 +1056,7 @@ def _request_observability_store(request: Request) -> ObservabilityStore:
 
 def _run_list_store_filters(filters, start, end, start_at, end_at):
     exact_identity = any(
-        filters[key] is not None
-        for key in ("run_id", "attempt_id", "session_id")
+        filters[key] is not None for key in ("run_id", "attempt_id", "session_id")
     )
     min_duration_ms = filters["min_duration_ms"]
     return {
@@ -1505,9 +1482,7 @@ async def run_events(
             ensure_ascii=False,
             separators=(",", ":"),
             default=lambda value: (
-                value.isoformat()
-                if isinstance(value, datetime)
-                else str(value)
+                value.isoformat() if isinstance(value, datetime) else str(value)
             ),
         ).encode("utf-8")
         if len(projected) > _MAX_EVENT_RESPONSE_BYTES:
@@ -1729,8 +1704,7 @@ async def _read_admitted_question(
         if isinstance(value, dict) and HIDDEN_CONTEXT_METADATA_KEY in value:
             marker = value[HIDDEN_CONTEXT_METADATA_KEY]
             if not isinstance(marker, dict) or not all(
-                isinstance(marker.get(key), str)
-                for key in ("visible_text", "suffix")
+                isinstance(marker.get(key), str) for key in ("visible_text", "suffix")
             ):
                 return {"status": "unavailable"}
     messages = _redact_hidden_context_messages([message])
@@ -1955,13 +1929,8 @@ async def _read_pending_online(  # pylint: disable=too-many-statements
     blocks = raw.get("content")
     if not isinstance(blocks, list):
         return {"status": "unresolved"}
-    block_types = {
-        block.get("type") for block in blocks if isinstance(block, dict)
-    }
-    if (
-        reference["content_type"] == "tool_output"
-        and "tool_result" not in block_types
-    ):
+    block_types = {block.get("type") for block in blocks if isinstance(block, dict)}
+    if reference["content_type"] == "tool_output" and "tool_result" not in block_types:
         return {"status": "unresolved"}
     if reference["content_type"] == "assistant_answer" and (
         "text" not in block_types or "tool_use" in block_types
@@ -2021,9 +1990,7 @@ async def _nas_message_occurrence(workspace, request, run, reference):
     if not messages or await workspace.chat_manager.get_chat(chat_id) != chat:
         return unavailable
     payload = _nas_evidence_payload(messages[0], chat.session_id, reference)
-    return (
-        {"status": "available", "message": payload} if payload else unavailable
-    )
+    return {"status": "available", "message": payload} if payload else unavailable
 
 
 async def _find_nas_evidence_messages(workspace, chat, reference):
@@ -2096,9 +2063,7 @@ def _nas_evidence_payload(message, session_id, reference):
     fragments = api._redact_hidden_context_messages(
         api._history_msg_to_messages([message], session_id=session_id),
     )
-    expected_type = (
-        "plugin_call_output" if kind == "tool_output" else "message"
-    )
+    expected_type = "plugin_call_output" if kind == "tool_output" else "message"
     return next(
         (
             fragment.model_dump(mode="json")
@@ -2146,8 +2111,7 @@ async def _load_evidence_item(
         not is_nas_reference
         and reference.get("occurrence_id") is None
         and status in {"pending", "available", "compacted"}
-        and reference.get("content_type")
-        in {"tool_output", "assistant_answer"}
+        and reference.get("content_type") in {"tool_output", "assistant_answer"}
         and isinstance(reference_id, str)
     )
     if status not in {"available", "compacted"} and not pending_reference:
@@ -2295,11 +2259,7 @@ def _set_evidence_content(
     chunk_end = min(chunk_offset + max_bytes, len(encoded))
     has_more = chunk_end < len(encoded)
     item.update(
-        status=(
-            "compacted"
-            if compacted
-            else "truncated" if has_more else "available"
-        ),
+        status=("compacted" if compacted else "truncated" if has_more else "available"),
         truncated=has_more,
         message_chunk=base64.urlsafe_b64encode(
             encoded[chunk_offset:chunk_end],
@@ -2450,9 +2410,7 @@ async def span_model_io(  # pylint: disable=too-many-statements
         timezone.utc,
     ) - ended_at < timedelta(minutes=2)
     return {
-        "status": (
-            "pending" if capture == "enabled" and recent else "not_saved"
-        ),
+        "status": ("pending" if capture == "enabled" and recent else "not_saved"),
     }
 
 
@@ -2465,11 +2423,12 @@ async def span_model_io_media(
     direction: Literal["input", "output"] = Query(...),
     reference: str = Query(..., max_length=4096),
 ):
-    """Read a referenced workspace attachment after checking the snapshot."""
+    """Read a snapshot attachment when its uploader owns the current Chat."""
     from pathlib import Path
-
-    from ..app.routers.files import preview_file
-    from ..app.runner.api import get_workspace
+    import mimetypes
+    from ..app.chat_uploads import read_owned_upload
+    from ..app.file_manager_execution import run_file_manager_read
+    from ..app.runner.api import _authorize_chat, get_workspace
     from .model_media import contains_media_reference
 
     result = await span_model_io(run_id, span_id, request, response, direction)
@@ -2477,15 +2436,35 @@ async def span_model_io_media(
         result.get("payload"), reference
     ):
         raise HTTPException(status_code=404, detail="Not found")
+    store = request.app.state.agent_observability_store
+    run = await store.get_run(
+        service_unit_id=service_unit_id(),
+        run_id=run_id,
+        source_ids=_authorized_sources(request, None),
+        tenant_id=_request_tenant_id(request),
+    )
     try:
         workspace = await get_workspace(request)
-        workspace_dir = Path(workspace.workspace_dir).resolve()
-        media_dir = (workspace_dir / "media").resolve()
-        media_dir.relative_to(workspace_dir)
-        path = Path(reference).resolve()
-        path.relative_to(media_dir)
-        file_response = await preview_file(str(path))
-    except (ValueError, OSError, AttributeError, HTTPException) as exc:
+        chat_key = run["chat_key"]
+        chat_id = chat_key.decode("utf-8") if isinstance(chat_key, bytes) else chat_key
+        chat = await workspace.chat_manager.get_chat(chat_id)
+        if chat is None or not chat.user_id:
+            raise ValueError("Chat missing")
+        _authorize_chat(request, chat, workspace)
+        data = await run_file_manager_read(
+            read_owned_upload, Path(reference), workspace, chat.user_id
+        )
+        if data is None or len(data) > 10 * 1024 * 1024:
+            raise ValueError("Unverified upload")
+        current_chat = await workspace.chat_manager.get_chat(chat_id)
+        if current_chat is None or current_chat != chat:
+            raise ValueError("Chat changed")
+        _authorize_chat(request, current_chat, workspace)
+        file_response = Response(
+            content=data,
+            media_type=mimetypes.guess_type(reference)[0] or "application/octet-stream",
+        )
+    except (ValueError, OSError, AttributeError, KeyError, HTTPException) as exc:
         raise HTTPException(status_code=404, detail="Not found") from exc
     file_response.headers["Cache-Control"] = "no-store"
     return file_response
@@ -2524,9 +2503,7 @@ async def span_evidence(
         "span_id": span_id,
         "max_bytes": max_bytes,
     }
-    continuation = (
-        _decode_evidence_cursor(cursor, authority) if cursor else None
-    )
+    continuation = _decode_evidence_cursor(cursor, authority) if cursor else None
     store = getattr(request.app.state, "agent_observability_store", None)
     if not isinstance(store, ObservabilityStore):
         raise HTTPException(
@@ -2563,11 +2540,7 @@ async def span_evidence(
     if continuation is not None:
         evidence_ref = continuation[0]
         reference = next(
-            (
-                item
-                for item in refs
-                if item.get("evidence_ref") == evidence_ref
-            ),
+            (item for item in refs if item.get("evidence_ref") == evidence_ref),
             None,
         )
         if reference is None:
@@ -2889,8 +2862,7 @@ def _performance_response(
         run_status_filter=run_status,
         llm=_performance_llm_metrics(rows),
         by_span_type=[
-            {"span_type": key, "count": count}
-            for key, count in sorted(grouped.items())
+            {"span_type": key, "count": count} for key, count in sorted(grouped.items())
         ],
     )
 
@@ -2901,9 +2873,7 @@ def _known_performance_values(rows, key):
 
 def _performance_run_metrics(rows):
     runs_by_id = {
-        row["run_id"]: row
-        for row in rows
-        if isinstance(row.get("run_id"), str)
+        row["run_id"]: row for row in rows if isinstance(row.get("run_id"), str)
     }
     run_elapsed = _known_performance_values(
         runs_by_id.values(),
@@ -2939,9 +2909,7 @@ def _performance_run_metrics(rows):
 
 def _performance_tool_failures(rows):
     tools = [row for row in rows if row.get("span_type") == "Tool"]
-    uncancelled_tools = [
-        row for row in tools if row.get("status") != "cancelled"
-    ]
+    uncancelled_tools = [row for row in tools if row.get("status") != "cancelled"]
     tool_failures = [
         row
         for row in uncancelled_tools
@@ -2955,9 +2923,7 @@ def _performance_tool_failures(rows):
         "sample_count": len(uncancelled_tools),
         "cancelled_count": len(tools) - len(uncancelled_tools),
         "rate": (
-            len(tool_failures) / len(uncancelled_tools)
-            if uncancelled_tools
-            else None
+            len(tool_failures) / len(uncancelled_tools) if uncancelled_tools else None
         ),
     }
 
@@ -2971,8 +2937,7 @@ def _performance_llm_metrics(rows):
     request_attempts = [
         row
         for row in rows
-        if row.get("span_type") == "LLM"
-        and row.get("operation") == "request_attempt"
+        if row.get("span_type") == "LLM" and row.get("operation") == "request_attempt"
     ]
     input_known = output_known = usage_known = 0
     for row in request_attempts:
