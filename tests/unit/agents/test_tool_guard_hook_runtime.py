@@ -2633,3 +2633,50 @@ def test_observe_post_tool_hook_records_fail_open_handler(tmp_path):
     assert args[1] == "failed"
     assert kwargs["reason_code"] == "hook_failure"
     assert kwargs["hook"]["failed"] is True
+
+
+@pytest.mark.asyncio
+async def test_pre_tool_fail_open_hook_records_failure_and_clears_metadata(
+    tmp_path,
+) -> None:
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    agent = _FakeAgent(tmp_path)
+    agent._ensure_tool_guard = lambda: None
+    agent._resolve_mcp_server = lambda _name: None
+    agent._acting_shell_installation_denial = AsyncMock(return_value=False)
+    agent._acting_policy_denial = AsyncMock(return_value=False)
+    agent._apply_pre_tool_hook = AsyncMock(
+        return_value=(
+            {"id": "call-1", "name": "tool", "input": {}},
+            {},
+            False,
+            None,
+        ),
+    )
+    agent._notify_skill_detector_tool_call = AsyncMock()
+    agent._emit_tool_trace_start = AsyncMock(return_value="span")
+    agent._agent_phase_context = lambda *a, **k: nullcontext()
+    agent._decide_guard_action = AsyncMock(
+        return_value=SimpleNamespace(kind="preapproved"),
+    )
+    agent._run_guarded_tool_call = AsyncMock(return_value={})
+    observed = []
+    agent._observe_guard_decision = lambda *args, **kwargs: observed.append(
+        (args, kwargs),
+    )
+    agent._store_pre_tool_hook_metadata(
+        "call-1",
+        {"hook_event": "PreToolUse", "decision": "none", "failed": True},
+    )
+
+    await agent._acting_impl(
+        {"id": "call-1", "name": "tool", "input": {}},
+    )
+
+    assert len(observed) == 1
+    args, kwargs = observed[0]
+    assert args[1] == "failed"
+    assert kwargs["reason_code"] == "hook_failure"
+    assert agent._take_pre_tool_hook_metadata("call-1") is None
