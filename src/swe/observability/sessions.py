@@ -460,10 +460,7 @@ def _classify_spans(
                 and error_type in _TIMEOUT_ERROR_TYPES
             ):
                 anomalies.append("model_timeout")
-            elif (
-                error_type == "model_retry"
-                or row.get("operation") == "request_attempt"
-            ):
+            elif error_type == "model_retry":
                 anomalies.append("model_retry")
             elif (
                 status in {"failed", "timed_out"} or row.get("has_error") == 1

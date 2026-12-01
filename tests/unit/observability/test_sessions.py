@@ -182,10 +182,17 @@ def test_classify_spans_separates_policy_from_technical_anomalies():
             "error_type": "model_retry",
             "has_error": 1,
         },
+        {
+            "span_type": "LLM",
+            "operation": "request_attempt",
+            "status": "failed",
+            "error_type": "InternalServerError",
+            "has_error": 1,
+        },
     ]
     anomalies, policy_blocked = sessions._classify_spans(spans)
     assert policy_blocked is True
-    assert anomalies == ["tool_timeout", "model_retry"]
+    assert anomalies == ["tool_timeout", "model_retry", "model_error"]
 
 
 def test_classify_spans_hook_failure_is_anomaly():
