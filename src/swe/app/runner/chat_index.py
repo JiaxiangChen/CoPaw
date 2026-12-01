@@ -193,3 +193,32 @@ def index_stop_append(owner, runtime, message):
         )
     except Exception:
         logger.warning("Failed to index stop append", exc_info=True)
+
+
+async def index_existing_chat(owner, execution, request, session_id, user_id):
+    """Index an admitted turn even if runtime setup later exits early."""
+    try:
+        if not getattr(execution, "chat_index_user", None):
+            return
+        manager = getattr(owner, "_chat_manager", None)
+        if manager is None:
+            return
+        meta = getattr(request, "channel_meta", None) or {}
+        chat_id = meta.get("chat_id")
+        if chat_id:
+            chat = await manager.get_chat(chat_id)
+        else:
+            chat = await manager.get_chat_by_session(
+                session_id,
+                "console",
+                user_id,
+            )
+        if (
+            chat is not None
+            and chat.session_id == session_id
+            and chat.user_id == user_id
+            and chat.channel == "console"
+        ):
+            index_admitted(owner, execution, chat)
+    except Exception:
+        logger.warning("Failed to resolve chat for indexing", exc_info=True)

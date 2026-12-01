@@ -78,6 +78,11 @@ async def stream_admission(
                 approval_decision,
                 is_command,
             )
+            from ..chat_index import index_existing_chat
+
+            await index_existing_chat(
+                owner, session_execution, request, session_id, user_id,
+            )
             attempt_context = (
                 start_query_attempt(run_context)
                 if approval_decision in {None, "approved"}
