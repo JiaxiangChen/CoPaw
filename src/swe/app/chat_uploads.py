@@ -69,6 +69,7 @@ def iter_other_media_paths(media_dir: Path) -> Iterator[Path]:
             subdirs[:] = [name for name in subdirs if not name.startswith(".upload-")]
             files = [name for name in files if name != LEGACY_CHAT_UPLOAD_LOCK]
         if parent.parent == uploads_root and _UPLOAD_ID.fullmatch(parent.name):
+            subdirs[:] = [name for name in subdirs if name != ".upload-owner"]
             files = [name for name in files if (parent / name).is_symlink()]
         yield from (parent / name for name in files)
 
