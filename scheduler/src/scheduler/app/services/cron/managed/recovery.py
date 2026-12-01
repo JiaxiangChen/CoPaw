@@ -286,10 +286,11 @@ class ManagedRecoveryWorker:
 
     async def _temp_queue(self):
         cancelled = await sweep_cleared(self.db, self.limit)
-        overrides = (
-            await self.retry_overrides() if self.retry_overrides else None
+        return cancelled + await recover_pushes(
+            self.db,
+            self.limit,
+            read_retry_overrides=self.retry_overrides,
         )
-        return cancelled + await recover_pushes(self.db, self.limit, overrides)
 
     async def run_loop(self, *, stop_event, interval_seconds=2):
         """各恢复工作域独立循环，长分发不阻塞执行派发和结果恢复。"""

@@ -100,18 +100,13 @@ async def push_single(
     """在来源内同步取得临时任务的入队、丢弃或拒绝结果。"""
     worker = getattr(request.app.state, "managed_cron_worker", None)
     try:
-        overrides = (
-            await worker.retry_overrides()
-            if worker and worker.retry_overrides
-            else None
-        )
         result = await temp_queue.accept_single(
             db,
             caller,
             body.request_id,
             body.key(),
             _remote(request),
-            overrides,
+            read_retry_overrides=getattr(worker, "retry_overrides", None),
         )
     except Exception as exc:
         raise _error(exc) from exc

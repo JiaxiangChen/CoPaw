@@ -4,8 +4,10 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+from httpx import ConnectError
 import pytest
 
 from tests.unit.scheduler.test_managed_cron_executions import (
@@ -51,18 +53,45 @@ async def test_bulk_api_publishes_recoverable_receipt(target):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("automatic", [True, False])
-async def test_temp_retry_keeps_batch_level_and_normal_lane(target, automatic):
-    from scheduler.app.services.cron.managed import temp_queue as queue
-    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
-    from scheduler.app.services.cron.managed.batch_retry import (
-        BatchRetryService,
+async def test_single_push_of_fresh_task_does_not_read_retry_policy(target):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from scheduler.app.routers import temp_queue as api
+    from scheduler.app.services.cron.managed.batch_retry_policy import (
+        BatchRetryPolicyUnavailable,
     )
-    from swe.app.crons.managed_results import ExecutionOutcome, ExecutionWriter
-    from tests.unit.scheduler.test_managed_batch_retry import retry_body
+    from scheduler.app.services.cron.managed.operations import IDENTITY_FIELDS
+
+    async def unavailable():
+        raise BatchRetryPolicyUnavailable("retry policy offline")
 
     db, caller, key = target
-    db.conn.execute("UPDATE swe_cron_job_states SET batch_follow_level=4")
+    app = FastAPI()
+    app.state.managed_cron_worker = SimpleNamespace(
+        retry_overrides=unavailable,
+    )
+    app.dependency_overrides[api.management_database] = lambda: db
+    app.dependency_overrides[api.caller_identity] = lambda: caller
+    app.include_router(api.router)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/scheduler/cron/temp-queue/items",
+            json={
+                "request_id": "single-without-policy",
+                **dict(zip(IDENTITY_FIELDS, key)),
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["outcome"] == "enqueued"
+
+
+async def _failed_temp_execution(db, caller, key):
+    from scheduler.app.services.cron.managed import temp_queue as queue
+    from swe.app.crons.managed_results import ExecutionOutcome, ExecutionWriter
+
     item = await queue.accept_single(db, caller, "initial", key)
     identifier = item["execution_id"]
     writer = ExecutionWriter(db)
@@ -78,8 +107,87 @@ async def test_temp_retry_keeps_batch_level_and_normal_lane(target, automatic):
             execution_meta={"failure_type": "model_rate_limit"},
         ),
     )
+    return item
+
+
+@pytest.mark.asyncio
+async def test_bulk_policy_failure_defers_only_requests_that_need_policy(
+    target,
+    execution_setup,
+):
+    from scheduler.app.services.cron.managed import temp_queue as queue
+    from scheduler.app.services.cron.managed.batch_retry_policy import (
+        BatchRetryPolicyUnavailable,
+    )
+    from scheduler.app.services.cron.managed.recovery import (
+        ManagedRecoveryWorker,
+    )
+
+    db, caller, failed_key = target
+    await _failed_temp_execution(db, caller, failed_key)
+    other = replace(caller, source_id="branch-b")
+    created = await execution_setup[2].create(
+        other,
+        create_payload("new-text", task_type="text", text="send"),
+    )
+    policy_calls = 0
+
+    async def unavailable():
+        nonlocal policy_calls
+        assert not db.conn.in_transaction
+        policy_calls += 1
+        raise BatchRetryPolicyUnavailable("retry policy offline")
+
+    for request_id in ("failed-one", "failed-two"):
+        await queue.accept_bulk(db, request_id, [failed_key])
+    await queue.accept_bulk(db, "fresh", [other.job_key(created["job_id"])])
+    worker = SimpleNamespace(db=db, limit=3, retry_overrides=unavailable)
+
+    assert await ManagedRecoveryWorker._temp_queue(worker) == 1
+    assert policy_calls == 1
+    rows = await db.fetch_all(
+        "SELECT request_id,status,lease_until FROM swe_cron_temp_queue_requests "
+        "WHERE entry_point='push' ORDER BY request_id",
+    )
+    assert [row["status"] for row in rows] == [
+        "pending",
+        "pending",
+        "complete",
+    ]
+    assert all(row["lease_until"] for row in rows[:2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("automatic", [True, False])
+async def test_temp_retry_keeps_batch_level_and_normal_lane(target, automatic):
+    from scheduler.app.services.cron.managed import temp_queue as queue
+    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+    from scheduler.app.services.cron.managed.batch_retry import (
+        BatchRetryService,
+    )
+    from tests.unit.scheduler.test_managed_batch_retry import retry_body
+
+    db, caller, key = target
+    db.conn.execute("UPDATE swe_cron_job_states SET batch_follow_level=4")
+    item = await _failed_temp_execution(db, caller, key)
+    identifier = item["execution_id"]
     db.conn.execute("UPDATE swe_cron_job_states SET batch_follow_level=1")
-    duplicate = await queue.accept_single(db, caller, "before-retry", key)
+    policy_calls = 0
+
+    async def read_policy():
+        nonlocal policy_calls
+        assert not db.conn.in_transaction
+        policy_calls += 1
+        return {}
+
+    duplicate = await queue.accept_single(
+        db,
+        caller,
+        "before-retry",
+        key,
+        read_retry_overrides=read_policy,
+    )
+    assert policy_calls == 1
     assert (
         duplicate["outcome"] == "dropped"
         and duplicate["reason"] == "in_flight"
@@ -164,6 +272,65 @@ async def test_bulk_recovery_replay_and_clear_boundary(target):
         "SELECT outcome FROM swe_cron_temp_queue_request_items WHERE reason='cancelled_by_clear'",
     ).fetchall()
     assert [row[0] for row in item_results] == ["cancelled", "cancelled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_poll_seconds", [1, 60])
+async def test_bulk_failure_defers_request_and_other_source_continues(
+    target,
+    execution_setup,
+    monkeypatch,
+    next_poll_seconds,
+):
+    from scheduler.app.services.cron.managed import temp_queue as queue
+
+    db, caller, broken_key = target
+    other = replace(caller, source_id="branch-b")
+    manager = execution_setup[2]
+    healthy = await manager.create(
+        other,
+        create_payload("healthy-text", task_type="text", text="send"),
+    )
+    now = datetime(2026, 12, 1, 1)
+    monkeypatch.setattr(queue, "utc_now", lambda: now)
+    model_calls = 0
+    resolve = queue.resolve_agent_model
+
+    async def model(row, spec):
+        nonlocal model_calls
+        model_calls += 1
+        if model_calls == 1:
+            raise ConnectError("temporary model lookup failure")
+        return await resolve(row, spec)
+
+    monkeypatch.setattr(queue, "resolve_agent_model", model)
+    await queue.accept_bulk(db, "older-broken", [broken_key])
+    now += timedelta(seconds=1)
+    await queue.accept_bulk(
+        db,
+        "newer-healthy",
+        [other.job_key(healthy["job_id"])],
+    )
+    assert await queue.recover_pushes(db, 1) == 0
+    pending = await db.fetch_one(
+        "SELECT lease_owner,lease_until,next_item_index "
+        "FROM swe_cron_temp_queue_requests WHERE request_id='older-broken'",
+    )
+    assert pending["lease_owner"] == ""
+    assert pending["next_item_index"] == 0
+    assert datetime.fromisoformat(pending["lease_until"]) == now + timedelta(
+        seconds=30,
+    )
+
+    now += timedelta(seconds=next_poll_seconds)
+    assert await queue.recover_pushes(db, 1) == 1
+    assert model_calls == 1
+    rows = await db.fetch_all("SELECT source_id FROM swe_cron_execution_runs")
+    assert rows == [{"source_id": other.source_id}]
+    now += timedelta(seconds=30)
+    assert await queue.recover_pushes(db, 1) == 1
+    assert model_calls == 2
+    assert await queue.recover_pushes(db, 1) == 0
 
 
 @pytest.mark.asyncio

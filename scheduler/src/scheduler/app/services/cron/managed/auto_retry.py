@@ -226,7 +226,10 @@ class AutoBatchRetry:
         failed = row["status"] == "error" or (
             row["status"] == "success" and row["settled_status"] == "error"
         )
-        if not failed or row["business_attempt"] >= max_attempts:
+        if not failed or (
+            max_attempts is not None
+            and row["business_attempt"] >= max_attempts
+        ):
             return False
         await display_error_messages(tx, [row])
         return is_model_failure(row, row.get("_history"))

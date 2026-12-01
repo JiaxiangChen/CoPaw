@@ -10,7 +10,7 @@ from httpx import HTTPError
 from .auto_retry import AutoBatchRetry
 from .batch_failures import read_batch, require_manager
 from .batch_members import MEMBERS, RECEIPTS, record_batch_members
-from .batch_retry_policy import max_batch_attempts
+from .batch_retry_policy import BatchRetryPolicyUnavailable, max_batch_attempts
 from .contracts import ManagedCronNotFound
 from .definition import canonical, request_hash
 from .executions import (
@@ -44,7 +44,25 @@ REQUESTS = "swe_cron_temp_queue_requests"
 ITEMS = "swe_cron_temp_queue_request_items"
 BULK = "push"
 SINGLE = "single"
+PUSH_RETRY_DELAY = timedelta(seconds=30)
 logger = logging.getLogger(__name__)
+
+
+class _RetryPolicyRequired(Exception):
+    """可能存在自动重试，需要在事务外获取配置。"""
+
+
+async def _apply_with_retry_policy(db, apply, read_retry_overrides):
+    try:
+        async with transaction(db) as tx:
+            return await apply(
+                tx,
+                None if read_retry_overrides is not None else {},
+            )
+    except _RetryPolicyRequired:
+        overrides = await read_retry_overrides()
+    async with transaction(db) as tx:
+        return await apply(tx, overrides)
 
 
 def _identity(row):
@@ -243,6 +261,11 @@ async def _in_flight(tx, key, definition, generation, overrides):
         "AND r.definition_version=%s AND (r.status='error' OR r.settled_status='error')",
         (*params, definition["definition_version"]),
     )
+    attempt_limit = (
+        max_batch_attempts(overrides, key[1])
+        if overrides is not None
+        else None
+    )
     for row in failed:
         temp = row.get(GENERATION) is not None
         watermark = WATERMARK if temp else "queue_invalidation_version"
@@ -261,11 +284,9 @@ async def _in_flight(tx, key, definition, generation, overrides):
             )
         except ExecutionConflict:
             continue
-        if await AutoBatchRetry._eligible(
-            tx,
-            row,
-            max_batch_attempts(overrides or {}, key[1]),
-        ):
+        if await AutoBatchRetry._eligible(tx, row, attempt_limit):
+            if overrides is None:
+                raise _RetryPolicyRequired
             return _outcome("dropped", "in_flight", row, row["batch_id"])
     return None
 
@@ -426,7 +447,8 @@ async def accept_single(
     request_id,
     target,
     remote_ip=None,
-    overrides=None,
+    *,
+    read_retry_overrides=None,
 ):
     require_manager(caller)
     if target[1] != caller.source_id:
@@ -436,22 +458,31 @@ async def accept_single(
         saved = await _item(db, record["request_pk"], 0)
         return {name: saved[name] for name in _outcome("pending")}
     prepared = await _prepare(db, target)
-    async with transaction(db) as tx:
+    item = {
+        **dict(zip(IDENTITY_FIELDS, target)),
+        "request_pk": record["request_pk"],
+        "item_index": 0,
+    }
+
+    async def apply(tx, overrides):
         state = await lock_source_control(tx, caller.source_id)
         if await _existing(tx, record, lock=True):
             saved = await _item(tx, record["request_pk"], 0)
-            return {name: saved[name] for name in _outcome("pending")}
+            return {name: saved[name] for name in _outcome("pending")}, True
         record["accepted_generation"] = state["generation"]
         await insert(tx, REQUESTS, record)
         await _insert_items(tx, record["request_pk"], [target])
-        item = {
-            **dict(zip(IDENTITY_FIELDS, target)),
-            "request_pk": record["request_pk"],
-            "item_index": 0,
-        }
         result = await _decide(tx, record, item, state, prepared, overrides)
         await _finish(tx, record, item, result)
-    _log(record, item, result)
+        return result, False
+
+    result, reused = await _apply_with_retry_policy(
+        db,
+        apply,
+        read_retry_overrides,
+    )
+    if not reused:
+        _log(record, item, result)
     return result
 
 
@@ -464,13 +495,14 @@ async def _lease(db, pk, owner):
     )
 
 
-async def _process_item(db, record, owner, overrides):
+async def _process_item(db, record, owner, read_retry_overrides):
     item = await _item(db, record["request_pk"], record["next_item_index"])
     state = await read_control(db, item["source_id"])
     prepared = (None, None)
     if record["accepted_generation"] >= state["generation"]:
         prepared = await _prepare(db, _identity(item))
-    async with transaction(db) as tx:
+
+    async def apply(tx, overrides):
         state = await lock_source_control(tx, item["source_id"])
         current = await tx.fetch_one(
             f"SELECT * FROM {REQUESTS} WHERE request_pk=%s FOR UPDATE",
@@ -485,43 +517,68 @@ async def _process_item(db, record, owner, overrides):
             or lease is None
             or lease <= utc_now()
         ):
-            return False
+            return None
         result = await _decide(tx, current, item, state, prepared, overrides)
         await _finish(tx, current, item, result)
+        return result
+
+    result = await _apply_with_retry_policy(db, apply, read_retry_overrides)
+    if result is None:
+        return False
     _log(record, item, result)
     record["next_item_index"] += 1
     return True
 
 
-async def recover_pushes(db, limit, overrides=None):
+async def recover_pushes(db, limit, *, read_retry_overrides=None):
     candidates = await db.fetch_all(
         f"SELECT * FROM {REQUESTS} WHERE entry_point='push' AND status='pending' "
-        "AND (lease_until IS NULL OR lease_until<=%s) ORDER BY accepted_at,request_pk LIMIT %s",
+        "AND (lease_until IS NULL OR lease_until<=%s) "
+        "ORDER BY COALESCE(lease_until,accepted_at),request_pk LIMIT %s",
         (utc_now(), limit),
     )
+    policy = None
+
+    # 单轮复用配置结果，避免每个依赖配置的请求各等一次网络超时。
+    async def read_once():
+        nonlocal policy
+        if policy is None:
+            try:
+                policy = await read_retry_overrides()
+            except BatchRetryPolicyUnavailable as exc:
+                policy = exc
+        if isinstance(policy, BatchRetryPolicyUnavailable):
+            raise BatchRetryPolicyUnavailable(str(policy)) from policy
+        return policy
+
+    read_policy = read_once if read_retry_overrides is not None else None
     count = 0
     for record in candidates:
         owner, pk = str(uuid4()), record["request_pk"]
         if not await _lease(db, pk, owner):
             continue
+        retry_at = None
         try:
             while (
                 count < limit
                 and record["next_item_index"] < record["item_count"]
             ):
-                if not await _process_item(db, record, owner, overrides):
+                if not await _process_item(db, record, owner, read_policy):
                     break
                 count += 1
         except Exception as exc:
+            retry_at = utc_now() + PUSH_RETRY_DELAY
             logger.warning(
-                "临时批量处理延后 request_id=%s error_type=%s",
+                "临时批量处理延后 request_id=%s retry_at=%s error_type=%s",
                 record["request_id"],
+                retry_at,
                 type(exc).__name__,
             )
         finally:
+            # 无持有者时，保留的 lease_until 表示请求最早可重试时间。
             await db.execute(
-                f"UPDATE {REQUESTS} SET lease_owner='',lease_until=NULL WHERE request_pk=%s AND lease_owner=%s",
-                (pk, owner),
+                f"UPDATE {REQUESTS} SET lease_owner='',lease_until=%s WHERE request_pk=%s AND lease_owner=%s",
+                (retry_at, pk, owner),
             )
         if count >= limit:
             break
