@@ -182,6 +182,7 @@ def _merge_delta(target, delta):
             "content",
             "reasoning",
             "reasoning_content",
+            "refusal",
             "arguments",
             "name",
         } and isinstance(value, str):

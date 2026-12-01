@@ -8,6 +8,7 @@ import errno
 import os
 import re
 import shutil
+import stat
 import tempfile
 import unicodedata
 from functools import partial
@@ -53,7 +54,11 @@ def iter_chat_uploads(media_dir: Path) -> Iterator[Path]:
             continue
         try:
             for path in upload.iterdir():
-                if not path.is_symlink() and path.is_file():
+                if (
+                    path.name != ".upload-owner.json"
+                    and not path.is_symlink()
+                    and path.is_file()
+                ):
                     yield path
         except (FileNotFoundError, NotADirectoryError):
             continue
@@ -65,9 +70,7 @@ def iter_other_media_paths(media_dir: Path) -> Iterator[Path]:
     for directory, subdirs, files in os.walk(media_dir):
         parent = Path(directory)
         if parent == uploads_root:
-            subdirs[:] = [
-                name for name in subdirs if not name.startswith(".upload-")
-            ]
+            subdirs[:] = [name for name in subdirs if not name.startswith(".upload-")]
             files = [name for name in files if name != LEGACY_CHAT_UPLOAD_LOCK]
         if parent.parent == uploads_root and _UPLOAD_ID.fullmatch(parent.name):
             files = [name for name in files if (parent / name).is_symlink()]
@@ -190,3 +193,83 @@ def _save_chat_upload(
                 "Attachment filename is too long",
             ) from exc
         raise
+
+
+def sign_upload_owner(path: Path, workspace, user_id: str) -> None:
+    """Record an authenticated uploader for a newly published attachment."""
+    import json
+
+    from .conversation_storage.runtime import resolved_scope
+    from ..observability.outbox import sign_event
+    from ..observability.identity import service_unit_id
+
+    scope = resolved_scope(workspace, service_unit_id=service_unit_id())
+    event = {
+        "kind": "chat_upload_owner",
+        "workspace": str(Path(workspace.workspace_dir).resolve()),
+        "service_unit": scope.service_unit_id,
+        "source": scope.source_id,
+        "tenant": scope.tenant_id,
+        "agent": scope.agent_id,
+        "user": user_id,
+        "path": str(path.resolve()),
+    }
+    record = sign_event(event)
+    marker = path.parent / ".upload-owner.json"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(marker, flags, 0o600), "w", encoding="utf-8") as stream:
+        json.dump(record, stream)
+
+
+def read_owned_upload(path: Path, workspace, user_id: str) -> bytes | None:
+    """Read an upload only after verifying its signed uploader association."""
+    import json
+
+    from .conversation_storage.runtime import resolved_scope
+    from ..observability.outbox import verify_event
+    from ..observability.identity import service_unit_id
+
+    descriptors = []
+    try:
+        workspace_dir = Path(workspace.workspace_dir).resolve()
+        path = Path(os.path.abspath(path))
+        relative = path.relative_to(workspace_dir / "media" / CHAT_UPLOADS_DIR)
+        if len(relative.parts) != 2 or not _UPLOAD_ID.fullmatch(relative.parts[0]):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_DIRECTORY
+        directory = os.open(workspace_dir, flags)
+        descriptors.append(directory)
+        for part in ("media", CHAT_UPLOADS_DIR, relative.parts[0]):
+            directory = os.open(part, flags, dir_fd=directory)
+            descriptors.append(directory)
+        marker = os.open(
+            ".upload-owner.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
+        )
+        with os.fdopen(marker, encoding="utf-8") as stream:
+            record = json.load(stream)
+        scope = resolved_scope(workspace, service_unit_id=service_unit_id())
+        if verify_event(record) != {
+            "kind": "chat_upload_owner",
+            "workspace": str(workspace_dir),
+            "service_unit": scope.service_unit_id,
+            "source": scope.source_id,
+            "tenant": scope.tenant_id,
+            "agent": scope.agent_id,
+            "user": user_id,
+            "path": str(path),
+        }:
+            return None
+        fd = os.open(relative.parts[1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_size > 10 * 1024 * 1024
+            ):
+                return None
+            return stream.read(10 * 1024 * 1024 + 1)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
