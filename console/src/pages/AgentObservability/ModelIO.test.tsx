@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ModelIO from "./ModelIO";
 
@@ -61,4 +67,21 @@ it("ignores a late response after switching direction", async () => {
   await waitFor(() =>
     expect(screen.queryByText("1. old")).not.toBeInTheDocument(),
   );
+});
+
+it("shows unsupported provider state and raw request messages", async () => {
+  request
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: {
+        kwargs: { messages: [{ role: "system", content: "prompt" }] },
+      },
+    })
+    .mockResolvedValueOnce({ status: "not_saved", capture: "unsupported" });
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  expect(await screen.findByText("1. system")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
+  expect(
+    await screen.findByText("Provider 正文采集暂不可用"),
+  ).toBeInTheDocument();
 });

@@ -2443,9 +2443,11 @@ async def span_model_io(  # pylint: disable=too-many-statements
     if payload is not None:
         return {"status": "available", "payload": payload}
     capture = span.get("model_io_capture")
+    if capture == "unsupported":
+        return {"status": "not_saved", "capture": "unsupported"}
     ended_at = _population_time(span.get("ended_at"))
     recent = ended_at is None or datetime.now(
-        timezone.utc
+        timezone.utc,
     ) - ended_at < timedelta(minutes=2)
     return {
         "status": (

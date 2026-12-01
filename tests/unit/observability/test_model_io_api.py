@@ -70,7 +70,7 @@ async def api(monkeypatch):
     monkeypatch.setattr(runner_api, "get_workspace", get_workspace)
     monkeypatch.setattr(query, "service_unit_id", lambda: "svc")
     content_store = SimpleNamespace(
-        read_model=AsyncMock(return_value={"messages": ["secret"]})
+        read_model=AsyncMock(return_value={"messages": ["secret"]}),
     )
     monkeypatch.setattr(content, "get_content_store", lambda: content_store)
     app = FastAPI()
@@ -80,14 +80,16 @@ async def api(monkeypatch):
     async def identity(request: Request, call_next):
         request.state.source_id = request.headers.get("x-source", "source")
         request.state.effective_tenant_id = request.headers.get(
-            "x-tenant", "tenant"
+            "x-tenant",
+            "tenant",
         )
         request.state.user_id = request.headers.get("x-user", "user")
         return await call_next(request)
 
     app.include_router(router)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
     ) as client:
         yield SimpleNamespace(
             client=client,
@@ -153,6 +155,9 @@ async def test_model_io_missing_and_backend_failure_states(api):
     assert (await api.client.get(api.path, headers=headers)).json()[
         "status"
     ] == "not_saved"
+    api.span["model_io_capture"] = "unsupported"
+    unsupported = (await api.client.get(api.path, headers=headers)).json()
+    assert unsupported == {"status": "not_saved", "capture": "unsupported"}
     api.content_store.read_model.side_effect = ContentUnavailable()
     assert (await api.client.get(api.path, headers=headers)).json()[
         "status"

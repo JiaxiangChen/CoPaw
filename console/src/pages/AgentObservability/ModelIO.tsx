@@ -3,7 +3,11 @@ import { Button, Spin } from "antd";
 import { request } from "../../api/request";
 import styles from "./evidence.module.less";
 
-type Result = { status: string; payload?: Record<string, unknown> };
+type Result = {
+  status: string;
+  capture?: string;
+  payload?: Record<string, unknown>;
+};
 
 function ContentBlock({ label, value }: { label: string; value: unknown }) {
   const [open, setOpen] = useState(false);
@@ -23,7 +27,16 @@ function Payload({
   direction: "input" | "output";
 }) {
   if (direction === "input") {
-    const messages = Array.isArray(payload.messages) ? payload.messages : [];
+    const kwargs = payload.kwargs;
+    const requestMessages =
+      typeof kwargs === "object" && kwargs !== null && "messages" in kwargs
+        ? kwargs.messages
+        : undefined;
+    const messages = Array.isArray(payload.messages)
+      ? payload.messages
+      : Array.isArray(requestMessages)
+      ? requestMessages
+      : [];
     return (
       <>
         {messages.map((message, index) => {
@@ -49,7 +62,32 @@ function Payload({
     );
   }
   const output = payload.result;
-  if (output == null) return <p>模型返回空内容</p>;
+  if (output == null)
+    return (
+      <p>
+        {payload.completeness === "partial"
+          ? "未收到模型输出"
+          : "模型返回空内容"}
+      </p>
+    );
+  const choices =
+    typeof output === "object" && "choices" in output
+      ? output.choices
+      : undefined;
+  if (Array.isArray(choices)) {
+    if (choices.length === 0) return <p>模型返回空内容</p>;
+    return (
+      <>
+        {choices.map((choice, index) => (
+          <ContentBlock
+            key={index}
+            label={`结果 ${index + 1}`}
+            value={choice}
+          />
+        ))}
+      </>
+    );
+  }
   const content =
     typeof output === "object" && output !== null && "content" in output
       ? output.content
@@ -143,7 +181,9 @@ export default function ModelIO({
       )}
       {!loading && result && result.status !== "available" && (
         <p role="status">
-          {labels[result.status] || "状态未知"}{" "}
+          {result.capture === "unsupported"
+            ? "Provider 正文采集暂不可用"
+            : labels[result.status] || "状态未知"}{" "}
           {result.status === "unavailable" && (
             <Button size="small" onClick={() => setRetry((value) => value + 1)}>
               重试
