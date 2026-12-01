@@ -55,3 +55,12 @@ scope 已登记后，workspace 根或 authority 改变会使普通登记和恢�
 5. 保留源备份与密钥，启动受控实例，检查登记、恢复与证据查询，再逐步恢复流量。若命令失败，保持停写，检查失败原因并在相同冻结数据和配置上重新核验；不要直接手改绑定绕过屏障。数据库连接中断或结果不明时，先只读核对当前绑定和租约，再决定重试。回退同样需要以当前绑定为源、旧位置为目标执行完整离线核验。
 
 会话 metadata 迁移的一般步骤见[会话元数据迁移](../../analysis/playbook/conversation-metadata-migration.md)。现场发布前须在目标 MySQL、共享 NAS 和实际采集器上演练数据库断连、实例重启、租约接管、恢复 ACK、轮换及离线回退。
+
+## ES 模型正文与会话搜索
+
+- 在目标 ES 6.6 安装共享模板，确保模板应用于 `swe-content-v1-*`。SWE 按 UTC 日期写入索引，模型正文按身份精确读取，会话正文搜索覆盖最近 30 个 UTC 日索引。由 ES 平台对两类文档所在的共享索引配置统一的过期策略。[索引模板](../superpowers/specs/elasticsearch-content-index-template.json)
+- 为 SWE 配置 `SWE_CONTENT_ELASTICSEARCH_URL`，需要基本认证时通过部署 Secret 注入 `SWE_CONTENT_ELASTICSEARCH_USERNAME` 和 `SWE_CONTENT_ELASTICSEARCH_PASSWORD`。模型正文采集依赖 `SWE_AGENTOBS_ENABLED=true` 和 `SWE_AGENTOBS_MODEL_IO_ENABLED=true`。会话搜索由 `SWE_CHAT_SEARCH_ENABLED=true` 独立开启，关闭该开关同时关闭标题与正文搜索。正文索引使用可信的 MySQL 会话工作区身份，仅采集启用后提交的可见消息。ES 刷新后正文才进入搜索结果。
+- 正文通过有界队列异步写入。失败或超预算时丢弃该文档，聊天继续。运行诊断中的 `performance_metrics` 提供 `content_*_written`、`content_*_dropped_<reason>` 和搜索可见延迟抽样。
+- 在目标部署发起真实会话，用授权账户分别读取模型输入和输出、回看新上传的媒体，并按标题和已提交的提问及回复搜索。用其他用户和其他 Source 验证权限拒绝。分别关闭两个开关验证采集独立性，关闭模型采集后也要验证授权账户仍可读取已留存的正文。
+- 在目标环境观察过期策略删除受控测试日期的索引，确认该日模型快照和会话搜索片段不可用、相邻留存日期仍可读、当前 MySQL 会话标题仍可搜索。同一消息修订会写入首次提交日的索引。若目标 ES 允许自动建索引，需验证过期日的晚到修订如何受到过期策略约束。用当前浏览器及真实 Chromium 108 或对应 360 内核验收 Console，覆盖适用的 `hideMenu=true` 与键盘交互。
+- 以关闭两项采集、仅启用会话搜索、两项均开启三组分别测量。至少记录首 Token、整轮、正文读写、搜索、RSS、事件循环延迟和分类丢弃率。使用目标网关及代表性并发，覆盖接近上限的输入和输出，以及单次 ES 写入失败、超预算丢弃、连接超时和标题降级。当前实现的默认值为模型输入 16 MiB、模型输出 4 MiB、会话正文 1 MiB、每进程队列预算 64 MiB（含 8 MiB 消息保留额度）、单写入并发、2 秒写入超时。若目标实测要求调整这些值，需修改代码并在发布前复测。
