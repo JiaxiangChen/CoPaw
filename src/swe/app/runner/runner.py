@@ -5656,6 +5656,9 @@ class AgentRunner(Runner):
             request=request,
             turn_id=turn_id,
         )
+        from .chat_index import index_admitted
+
+        index_admitted(self, inputs.session_execution, chat)
         lease = self._get_expert_main_execution(request)
         if lease is not None:
             inputs.agent_config = restricted_expert_config(

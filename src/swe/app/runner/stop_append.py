@@ -209,6 +209,9 @@ async def stream_stop_appended_messages(
         commit_started = time.monotonic()
         if not await coordinator.commit_message(identity, persist):
             return
+        from .chat_index import index_stop_append
+
+        index_stop_append(owner, runtime, msg)
         log_append_diagnostic(
             "Stop append committed turn_id=%s trace_id=%s source=%s "
             "group_id=%s handler_id=%s message_id=%s order=%s "
