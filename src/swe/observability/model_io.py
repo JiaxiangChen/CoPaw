@@ -30,7 +30,9 @@ def _copy(value, reservation, seen=None):
             raise _BudgetExceeded
         return value
     if isinstance(value, bytes):
-        # Binary content is represented by its type, never copied into ES.
+        # Account for the retained descriptor even when the binary is empty.
+        if not reservation.grow(256):
+            raise _BudgetExceeded
         return {"type": "binary", "available": False}
     if isinstance(value, type) and issubclass(value, BaseModel):
         return _copy(value.model_json_schema(), reservation, seen)
@@ -43,28 +45,31 @@ def _copy(value, reservation, seen=None):
             if not reservation.grow(len(value) * 8 + 64):
                 raise _BudgetExceeded
             return [_copy(item, reservation, seen) for item in value]
-        if isinstance(value, dict):
-            if not reservation.grow(len(value) * 64 + 64):
-                raise _BudgetExceeded
-            result = {}
-            for key, item in value.items():
-                if isinstance(key, str):
-                    if not reservation.grow(len(key) * 4 + 16):
-                        raise _BudgetExceeded
-                    if key == "audio" and isinstance(item, dict) and "data" in item:
-                        item = {"type": "audio", **item}
-                    result[key] = _copy(item, reservation, seen)
-            return result
-        fields = getattr(value, "__dict__", None)
-        if isinstance(fields, dict):
-            return _copy(
-                {key: item for key, item in fields.items() if not key.startswith("_")},
-                reservation,
-                seen,
-            )
-        return None
+        public_only = not isinstance(value, dict)
+        fields = getattr(value, "__dict__", None) if public_only else value
+        return (
+            _copy_fields(fields, reservation, seen, public_only=public_only)
+            if isinstance(fields, dict)
+            else None
+        )
     finally:
         seen.remove(identity)
+
+
+def _copy_fields(fields, reservation, seen, *, public_only):
+    if not reservation.grow(len(fields) * 64 + 64):
+        raise _BudgetExceeded
+    result = {}
+    for key, item in fields.items():
+        if not isinstance(key, str) or (public_only and key.startswith("_")):
+            continue
+        if not reservation.grow(len(key) * 4 + 16):
+            raise _BudgetExceeded
+        if key == "audio" and isinstance(item, dict) and "data" in item:
+            # This SDK output contains encoded sound with no stable local reference.
+            item = {"type": "audio", "media_reference": None}
+        result[key] = _copy(item, reservation, seen)
+    return result
 
 
 class ModelCapture:
@@ -75,7 +80,9 @@ class ModelCapture:
         self.finished = False
         context = span._context
         try:
-            self.store = get_content_store() if context.model_io_enabled else None
+            self.store = (
+                get_content_store() if context.model_io_enabled else None
+            )
         except Exception:
             self.store = None
 
@@ -182,6 +189,7 @@ def _merge_delta(target, delta):
             "content",
             "reasoning",
             "reasoning_content",
+            "refusal",
             "arguments",
             "name",
         } and isinstance(value, str):
