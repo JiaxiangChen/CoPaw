@@ -153,6 +153,7 @@ class UnlinkedRunsResponse(BaseModel):
     chat: SessionItem
     observation_status: str
     items: list[UnlinkedRun]
+    has_more: bool
     generated_at: datetime
 
 
@@ -793,5 +794,6 @@ async def session_unlinked_runs(
             "available" if observation_available else "unavailable"
         ),
         items=items,
+        has_more=len(unlinked) > limit,
         generated_at=datetime.now(timezone.utc),
     )

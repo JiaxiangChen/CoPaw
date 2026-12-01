@@ -424,6 +424,7 @@ async def test_session_unlinked_runs_reports_reason(monkeypatch):
         "session_mismatch",
     }
     assert len(page.items) == 2
+    assert page.has_more is False
 
 
 @pytest.mark.asyncio

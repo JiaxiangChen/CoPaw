@@ -63,6 +63,7 @@ type UnlinkedRun = {
 type UnlinkedRuns = {
   observation_status: string;
   items: UnlinkedRun[];
+  has_more?: boolean;
 };
 
 const BUSINESS_LABEL: Record<string, string> = {
@@ -388,6 +389,7 @@ function TimelineView({
               <h2>未关联到轮次的执行</h2>
               <p className={styles.muted}>
                 这些 Run 能确认属于当前 Chat，但无法关联到已留存的业务轮次。
+                {unlinked.has_more ? " 当前仅展示前 100 条。" : ""}
               </p>
               <ul>
                 {unlinked.items.map((run) => (
