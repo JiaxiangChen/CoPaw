@@ -418,3 +418,62 @@ async def test_session_unlinked_runs_reports_reason(monkeypatch):
         "session_mismatch",
     }
     assert len(page.items) == 2
+
+
+@pytest.mark.asyncio
+async def test_session_turns_lists_all_runs_in_execution_order(monkeypatch):
+    chat = _chat()
+    state = {"turn_states": {"q1": _turn(1)}}
+    store = _store(
+        [
+            _run(
+                "q1", run_id="run-later", started_at=NOW + timedelta(minutes=1)
+            ),
+            _run(
+                "q1",
+                run_id="run-earlier",
+                status="failed",
+                started_at=NOW,
+            ),
+        ],
+    )
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+
+    page = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+    )
+
+    assert [run.obs_run_id for run in page.items[0].runs] == [
+        "run-earlier",
+        "run-later",
+    ]
+    assert page.items[0].observation_status == "linked"
+    assert [run.anomalies for run in page.items[0].runs] == [[], []]
+
+
+@pytest.mark.asyncio
+async def test_session_turns_focus_returns_the_containing_page(monkeypatch):
+    chat = _chat()
+    state = {
+        "turn_states": {f"q{index}": _turn(index) for index in range(1, 6)},
+    }
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+    store = _store([])
+
+    page = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=2,
+        focus="q4",
+        anomaly=False,
+    )
+
+    assert [item.question_id for item in page.items] == ["q3", "q4"]
+    assert page.items[1].previous_question_id == "q3"
+    assert page.items[1].next_question_id == "q5"
