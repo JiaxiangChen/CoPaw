@@ -2547,3 +2547,53 @@ async def test_source_shell_override_and_preapproval_cannot_bypass_policy(
     )
     worker.assert_awaited_once()
     assert worker.await_args.args[2] == {"command": "pip show requests"}
+
+
+def test_hook_span_metadata_separates_policy_from_handler_failure():
+    from swe.agents.hook_runtime.models import (
+        HookEventName,
+        HookHandlerSummary,
+        MergedHookResult,
+    )
+    from swe.agents.tool_guard_mixin import ToolGuardMixin
+
+    policy = ToolGuardMixin._hook_span_metadata(
+        HookEventName.PRE_TOOL_USE,
+        MergedHookResult(
+            decision=HookDecision.DENY,
+            reason="business text must not be recorded",
+            handler_results=[
+                HookHandlerSummary(
+                    handler_id="h1",
+                    order=0,
+                    decision=HookDecision.DENY,
+                    failed=False,
+                ),
+            ],
+        ),
+    )
+    assert policy["decision"] == "deny"
+    assert policy["failed"] is False
+    assert "failure_reason" not in policy
+
+    failure = ToolGuardMixin._hook_span_metadata(
+        HookEventName.PRE_TOOL_USE,
+        MergedHookResult(
+            decision=HookDecision.BLOCK,
+            reason="business text must not be recorded",
+            has_blocking_failure=True,
+            blocking_failure_reason="handler timed out",
+            handler_results=[
+                HookHandlerSummary(
+                    handler_id="h1",
+                    order=0,
+                    decision=HookDecision.BLOCK,
+                    failed=True,
+                    failure_type="timeout",
+                ),
+            ],
+        ),
+    )
+    assert failure["failed"] is True
+    assert failure["failure_reason"] == "handler timed out"
+    assert failure["handlers"][0]["failure_type"] == "timeout"

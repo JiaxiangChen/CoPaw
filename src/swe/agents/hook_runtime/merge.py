@@ -10,6 +10,7 @@ from .models import (
     EffectiveHookPlan,
     HookDecision,
     HookHandlerResult,
+    HookHandlerSummary,
     HookPermissionDecision,
     MergedHookResult,
 )
@@ -156,6 +157,15 @@ def merge_hook_results(
     updated_inputs: _UpdatedInputs = []
 
     for result in by_order:
+        merged.handler_results.append(
+            HookHandlerSummary(
+                handler_id=result.handler_id,
+                order=result.order,
+                decision=result.decision,
+                failed=result.failed,
+                failure_type=result.failure_type,
+            ),
+        )
         if result.failed and result.decision == HookDecision.BLOCK:
             merged.has_blocking_failure = True
             if result.reason:
