@@ -28,6 +28,13 @@ from .executions import (
 from .operations import utc_now
 from .repository import IDENTITY_FIELDS, _SELECT
 from .storage import insert, transaction, update
+from .temp_queue_control import (
+    GENERATION,
+    TEMP_ORIGIN,
+    WAITING,
+    WATERMARK,
+    read_control,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +128,11 @@ class BatchRetryService:
             # 在线配置仅影响重试优先级，人工受理仍可继续。
             overrides = {}
         async with transaction(self.db) as tx:
+            control = (
+                await read_control(tx, lock=True)
+                if receipt.get("origin") == TEMP_ORIGIN
+                else None
+            )
             await tx.fetch_one(
                 f"SELECT job_id FROM swe_cron_jobs_v2 WHERE {JOB_WHERE} FOR UPDATE",
                 key,
@@ -148,10 +160,14 @@ class BatchRetryService:
                     ),
                 )
             }
-            retry_lane = await lane_for_batch(
-                tx,
-                batch_id,
-                max_batch_attempts(overrides, caller.source_id),
+            retry_lane = (
+                "normal"
+                if control is not None
+                else await lane_for_batch(
+                    tx,
+                    batch_id,
+                    max_batch_attempts(overrides, caller.source_id),
+                )
             )
             result = await self._apply(
                 tx,
@@ -162,6 +178,9 @@ class BatchRetryService:
                 digest,
                 retry_lane,
                 b3_trace_id,
+                temp_generation=(
+                    control["generation"] if control is not None else None
+                ),
             )
             await self._audit(tx, receipt, caller, digest, fingerprint, result)
         logger.info(
@@ -213,9 +232,15 @@ class BatchRetryService:
         digest,
         retry_lane,
         b3_trace_id,
+        *,
+        temp_generation=None,
     ):
         batch_id = receipt["batch_id"]
-        follow_level = await read_batch_follow_level(tx, receipt)
+        follow_level = (
+            await read_batch_follow_level(tx, receipt)
+            if temp_generation is None
+            else 0
+        )
         results = []
         audit = {
             "batch_id": batch_id,
@@ -225,6 +250,13 @@ class BatchRetryService:
         for candidate in command.candidates:
             row = rows[candidate.member_id]
             reason = self._skip_reason(row, candidate, command.confirm_stopped)
+            if temp_generation is not None and row["status"] in WAITING:
+                if row[GENERATION] < temp_generation:
+                    reason = "cancelled_by_clear"
+                elif row["enqueued_state_version"] < (
+                    row.get(f"current_{WATERMARK}") or 0
+                ):
+                    reason = "cron_temp_execution_invalidated"
             if reason:
                 results.append(
                     {
@@ -253,6 +285,7 @@ class BatchRetryService:
                     batch_id,
                     digest,
                     follow_level=follow_level,
+                    temp_generation=temp_generation,
                 )
             except ExecutionConflict as exc:
                 reason = str(exc)
@@ -324,6 +357,7 @@ class BatchRetryService:
         follow_level,
         grant=None,
         retry_at=None,
+        temp_generation=None,
     ):
         key = tuple(row[name] for name in IDENTITY_FIELDS)
         target = replace(
@@ -336,6 +370,8 @@ class BatchRetryService:
         from .executions import _ready, valid_b3_trace_id
 
         original_meta = json.loads(row.get("dispatch_meta_json") or "{}")
+        if temp_generation is not None:
+            follow_level = original_meta.get("batch_follow_level", 0)
         # 人工请求的空 B3 同样替换旧值，系统重试沿用当前执行的元数据。
         if "retry_b3_trace_id" in row:
             original_meta.pop("b3_trace_id", None)
@@ -346,6 +382,7 @@ class BatchRetryService:
             request_hash([digest, row["member_id"]]),
             scheduled_at=_utc(row["scheduled_fire_at"]),
             expected_definition_version=row["current_definition_version"],
+            temp_queue_generation=temp_generation,
             not_before_at=retry_at or datetime.now(timezone.utc),
             dispatch_meta={
                 **{
@@ -358,9 +395,13 @@ class BatchRetryService:
                     if name in original_meta
                 },
                 "batch_follow_level": follow_level,
-                "dispatch_lane": row.get("retry_dispatch_lane")
-                or row.get("dispatch_lane")
-                or "normal",
+                "dispatch_lane": (
+                    "normal"
+                    if temp_generation is not None
+                    else row.get("retry_dispatch_lane")
+                    or row.get("dispatch_lane")
+                    or "normal"
+                ),
                 "batch_id": batch_id,
                 "batch_member_id": row["member_id"],
                 "business_attempt": row["business_attempt"] + 1,
@@ -381,6 +422,10 @@ class BatchRetryService:
                 "version": row["version"] + 1,
                 "updated_at": utc_now(),
             }
+            if temp_generation is not None:
+                values.update(
+                    {GENERATION: temp_generation, "dispatch_lane": "normal"},
+                )
             await update(
                 tx,
                 "swe_cron_execution_runs",
@@ -396,6 +441,11 @@ class BatchRetryService:
             target,
             row["job_id"],
             command,
+            resolved_model=(
+                {"provider_id": row["provider_id"], "model": row["model_id"]}
+                if temp_generation is not None
+                else None
+            ),
         )
         await update(
             tx,

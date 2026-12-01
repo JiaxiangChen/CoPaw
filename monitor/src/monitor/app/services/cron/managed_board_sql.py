@@ -36,7 +36,10 @@ ACTIVE = "(r.status IN ('dispatching','accepted','running') OR (r.status='succes
 TEXT_RUN = "(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.task_type')),'')='text')"
 # 关注等级只在父任务有效时参与筛选；已删除或非 Scheduler 管理的父任务视为不可筛。
 FOLLOW_LEVEL = (
-    "CASE WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL "
+    f"CASE WHEN c.origin='temp_queue' THEN COALESCE((SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(tr.dispatch_meta_json,'$.batch_follow_level')) AS UNSIGNED) "
+    f"FROM {MEMBERS} tm JOIN {RUNS} tr ON tr.execution_id=tm.current_execution_id "
+    "WHERE tm.batch_id=c.batch_id AND tm.source_id=c.source_id LIMIT 1),0) "
+    "WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL "
     "THEN COALESCE(ps.batch_follow_level,0) ELSE NULL END"
 )
 MANIFEST_IDENTITY = " AND ".join(
@@ -51,16 +54,16 @@ VALID = (
     f"AND {MANIFEST_IDENTITY})"
 )
 RECEIPT_SELECT = f"""
-SELECT c.receipt_id,c.batch_id,c.tenant_id,c.source_id,c.agent_id,c.job_id,
+SELECT c.receipt_id,c.batch_id,c.tenant_id,c.source_id,c.agent_id,c.job_id,c.origin,
 c.logical_fire_at,c.physical_fire_at,c.created_at,c.batch_paused,
 CAST(c.members_json AS JSON) AS members_json,
 JSON_UNQUOTE(JSON_EXTRACT(p.spec_json,'$.name')) AS job_name,
-CASE WHEN ps.dispatch_state='batch_paused' THEN 1 ELSE 0 END AS dispatch_paused,
+CASE WHEN c.origin='cron' AND ps.dispatch_state='batch_paused' THEN 1 ELSE 0 END AS dispatch_paused,
 CASE WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL
     THEN ps.batch_follow_level END AS batch_follow_level,
-CASE WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL
+CASE WHEN c.origin='cron' AND p.management_owner='scheduler' AND p.deleted_at IS NULL
     THEN ps.batch_worker_ratio END AS batch_worker_ratio,
-CASE WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL
+CASE WHEN c.origin='cron' AND p.management_owner='scheduler' AND p.deleted_at IS NULL
     AND ps.dispatch_state IN ('batch_enabled','batch_paused')
     THEN 1 ELSE 0 END AS batch_worker_ratio_editable,
 CASE WHEN p.management_owner='scheduler' THEN 0 ELSE 1 END AS invalid_parent
@@ -85,7 +88,12 @@ MAX(CASE WHEN m.member_role='parent' THEN r.model_id END) AS model_id,
 MAX(c.dispatch_paused) AS dispatch_paused,
 MAX(c.batch_paused) AS batch_paused,
 MAX(CASE WHEN {DONE} THEN COALESCE(r.settled_at,r.finished_at) END) AS finished_at,
-MAX(c.batch_follow_level) AS batch_follow_level,
+MAX(c.origin) AS origin,
+MAX(CASE WHEN c.origin='temp_queue' THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.batch_follow_level')) AS UNSIGNED)
+    ELSE c.batch_follow_level END) AS batch_follow_level,
+MAX(CASE WHEN c.origin='temp_queue' AND r.status IN ('queued','dispatch_failed')
+    AND r.dispatch_owner='' THEN 1 ELSE 0 END) AS cancelable,
+SUM(CASE WHEN r.status='cancelled' THEN 1 ELSE 0 END) AS cancelled_count,
 MAX(c.batch_worker_ratio) AS batch_worker_ratio,
 MAX(c.batch_worker_ratio_editable) AS batch_worker_ratio_editable,
 COUNT(m.member_id) AS member_count,
@@ -100,7 +108,7 @@ SUM(CASE WHEN m.member_id IS NOT NULL AND NOT COALESCE({VALID},0) THEN 1 ELSE 0 
 MAX(c.invalid_parent) AS invalid_parent
 {BATCH_FROM}
 """
-STATE = "CASE WHEN invalid_count>0 OR invalid_parent>0 OR COALESCE(UPPER(manifest_type),'')<>'ARRAY' OR member_count<>expected_member_count THEN 'unavailable' WHEN active_count>0 THEN 'running' WHEN waiting_count>0 THEN 'pending' WHEN member_count=0 THEN 'received' WHEN done_count<>member_count THEN 'unavailable' WHEN failed_count>0 THEN 'failed' ELSE 'completed' END"
+STATE = "CASE WHEN invalid_count>0 OR invalid_parent>0 OR COALESCE(UPPER(manifest_type),'')<>'ARRAY' OR member_count<>expected_member_count THEN 'unavailable' WHEN active_count>0 THEN 'running' WHEN waiting_count>0 THEN 'pending' WHEN member_count=0 THEN 'received' WHEN done_count<>member_count THEN 'unavailable' WHEN failed_count>0 THEN 'failed' WHEN origin='temp_queue' AND cancelled_count>0 THEN 'cancelled' ELSE 'completed' END"
 
 
 def db_time(value):
@@ -229,23 +237,28 @@ def batch_list_filter(filtered, has_members, *, include_unavailable=False):
     return f"WHERE {predicate}"
 
 
-def list_query(where, filtered, has_members=None):
+def list_query(where, filtered, has_members=None, *, temporary=False):
     stats_filter = batch_list_filter(
         filtered,
         has_members,
         include_unavailable=True,
     )
     page_filter = batch_list_filter(filtered, has_members)
+    origin = "temp_queue" if temporary else "cron"
+    origin_filter = (
+        page_filter + " AND " if page_filter else "WHERE "
+    ) + f"origin='{origin}'"
     return (
         f"{_aggregate_ctes(where)}, board_stats AS ("
         "SELECT COUNT(*) AS total_batches, SUM(member_count) AS total_members, "
         "SUM(done_count) AS done_members, SUM(failed_count) AS failed_members, "
         "SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running_batches, "
         "SUM(CASE WHEN status='unavailable' THEN 1 ELSE 0 END) AS unavailable_batches "
-        f"FROM board_batches {stats_filter}), board_page AS ("
-        f"SELECT * FROM board_batches {page_filter} "
+        f"FROM board_batches {stats_filter}), board_tab AS (SELECT * FROM board_batches {origin_filter}), "
+        "board_tab_stats AS (SELECT COUNT(*) AS page_total FROM board_tab), board_page AS ("
+        "SELECT * FROM board_tab "
         "ORDER BY logical_fire_at DESC,batch_id DESC LIMIT %s OFFSET %s) "
-        "SELECT board_stats.*,board_page.* FROM board_stats "
+        "SELECT board_stats.*,board_tab_stats.page_total,board_page.* FROM board_stats CROSS JOIN board_tab_stats "
         "LEFT JOIN board_page ON 1=1 "
         "ORDER BY board_page.logical_fire_at DESC,board_page.batch_id DESC"
     )

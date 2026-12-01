@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from ..scheduling_service import configured_dispatched_stale_seconds
 from .batch_failures import display_error_messages, member_rows
 from .batch_follow import read_batch_follow_level
+from .temp_queue_control import TEMP_ORIGIN, WATERMARK, read_control
 from .batch_members import MEMBERS, RECEIPTS, BatchRelationUnavailable
 from .batch_retry import BatchRetryGrant, BatchRetryService, _utc
 from .batch_retry_policy import BatchRetryPolicyUnavailable, max_batch_attempts
@@ -111,6 +112,11 @@ class AutoBatchRetry:
         if receipt is None:
             return False
         async with transaction(self.db) as tx:
+            control = (
+                await read_control(tx, lock=True)
+                if receipt.get("origin") == TEMP_ORIGIN
+                else None
+            )
             # 与人工重试保持父定义→回执→目标定义→执行→成员的锁顺序。
             await self._lock_definition(tx, receipt)
             receipt = await self._receipt(tx, receipt["batch_id"], lock=True)
@@ -144,14 +150,25 @@ class AutoBatchRetry:
                         },
                     )
                 return False
+            watermark = (
+                WATERMARK
+                if control is not None
+                else "queue_invalidation_version"
+            )
             if row["enqueued_state_version"] < (
-                row.get("current_queue_invalidation_version") or 0
+                row.get(f"current_{watermark}") or 0
             ):
                 return False
             timed_out = await self._expire_subtasks(tx, row)
             if not await self._eligible(tx, row, max_attempts):
                 return False
-            return await self._enqueue(tx, receipt, row, timed_out)
+            return await self._enqueue(
+                tx,
+                receipt,
+                row,
+                timed_out,
+                control=control,
+            )
 
     @staticmethod
     async def _lock_definition(tx, row):
@@ -214,7 +231,7 @@ class AutoBatchRetry:
         await display_error_messages(tx, [row])
         return is_model_failure(row, row.get("_history"))
 
-    async def _enqueue(self, tx, receipt, row, timed_out):
+    async def _enqueue(self, tx, receipt, row, timed_out, *, control=None):
         key = tuple(row[name] for name in IDENTITY_FIELDS)
         caller = CallerIdentity(*key[:3], row["actor_id"])
         digest = request_hash(
@@ -238,7 +255,14 @@ class AutoBatchRetry:
             row,
             receipt["batch_id"],
             digest,
-            follow_level=await read_batch_follow_level(tx, receipt),
+            follow_level=(
+                await read_batch_follow_level(tx, receipt)
+                if control is None
+                else 0
+            ),
+            temp_generation=(
+                control["generation"] if control is not None else None
+            ),
             grant=BatchRetryGrant(key, require_manager=False),
             retry_at=due.replace(tzinfo=timezone.utc),
         )

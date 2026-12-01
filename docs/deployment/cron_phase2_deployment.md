@@ -11,6 +11,8 @@
 
 ## 文件与执行顺序
 
+临时队列存量库先执行 [临时队列增量 SQL](../../scripts/sql/cron_temp_queue.sql)。新库的完整建表 SQL 已包含相关结构。完成结构核对后升级所有 Scheduler、SWE，再部署 Monitor 和 Console，最后开放可信推送入口。回退前停止推送，暂停并清空临时待领工作，核对取消已落库及现有尝试已收敛。 [临时队列部署边界](../../openspec/changes/add-cron-temp-queue/design.md)
+
 新版批调度看板展示对齐需部署Monitor、Scheduler和Console，不改调度/重试写入，无SQL/配置增量。错误详情、中文优先信息、父任务冻结模型、批次结果提示及结构化Worker详情见[展示对齐验证](cron_batch_board_display_parity.md)。Owner项已按用户最新要求从新版详情头部移除，该删除展示操作只需更新Console，后端字段不变；入口暂停仍不阻止已入队执行。
 
 2026-10-19失败详情与最终历史修复：部署SWE及Console，无Scheduler生产接口、SQL或配置变更。全部新任务失败信息按旧版异常说明语义写入既有历史error_message及状态last_error（先脱敏、最多200字符），不再仅支持WorkflowCallError，也不追加workflow诊断后缀；run.error_code仍是稳定机器码。新版批业务重试在SWE新结果事务内取消前一历史is_final，新行is_final=1；排队、运输重投及其他批次不提前改标记。新版列表error可hover查看安全详情。以下验证仅操作测试任务：
@@ -53,7 +55,7 @@ Worker 调整按子任务采样前，在共库核对并补齐 [反馈统计列](
 
 七张既有依赖表不是本次新建：swe_cron_jobs、swe_cron_executions、swe_cron_dispatch_scope_leases、swe_cron_dispatch_worker_capacity、swe_cron_dispatch_intents、swe_cron_dispatch_model_worker_policy、swe_cron_dispatch_worker_strategy。具体必需列由结构核对 SQL 列全。
 
-智拓使用 Workflow 时还依赖既有的 swe_workflow_bindings 和 swe_workflow_binding_versions，分别保存技能绑定及不可变发布版本。因此人工核对材料共覆盖 18 张表（新后台启动必检 16 张，加 Workflow 的 2 张），不是本次新建 18 张。绑定表缺失时对照既有 [Workflow SQL](../../scripts/sql/cron_workflow_bindings.sql)，由数据库负责人核对其中每条语句后人工处理；本次不重复新建同义表、不自动迁移配置，既有字段长度约束仍须核对。
+智拓使用 Workflow 时还依赖既有的 swe_workflow_bindings 和 swe_workflow_binding_versions，分别保存技能绑定及不可变发布版本。结构核对材料同时包含应用启动必检表和 Workflow 绑定表。绑定表缺失时对照既有 [Workflow SQL](../../scripts/sql/cron_workflow_bindings.sql)，由数据库负责人核对其中每条语句后人工处理。已有绑定表沿用既有字段长度约束。
 
 旧 swe_cron_jobs 继续保留新任务的兼容投影，不修改原 SWE/Monitor 写入逻辑；旧 swe_cron_executions 使用既有列和主键，不新增字段。原 swe_cron_broadcast_tasks/items 不作为新版队列，不让旧后台领取新版工作。
 

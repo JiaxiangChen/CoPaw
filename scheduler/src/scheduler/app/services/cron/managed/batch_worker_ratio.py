@@ -33,6 +33,8 @@ async def set_worker_ratio(db, caller, ratio, *, job_id=None, batch_id=None):
         key = caller.job_key(job_id)
     else:
         receipt = await read_batch(db, caller, batch_id)
+        if receipt.get("origin", "cron") != "cron":
+            raise ManagedCronNotFound("cron_batch_parent_not_found")
         key = tuple(receipt[name] for name in IDENTITY_FIELDS)
 
     async with transaction(db) as tx:
@@ -81,6 +83,7 @@ async def occupied_by_parent(cur, scope, parent=None):
     # 批成员关联已排除独立直派，只需再排除文本成员。
     conditions = (
         "r.source_id=%s AND r.provider_id=%s AND r.model_id=%s "
+        "AND c.origin='cron' "
         f"AND {occupied_run_sql('r')} AND NOT ({text_run_sql('r')}) "
         "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))="
         "'scheduler_managed_v1'"

@@ -37,6 +37,7 @@ STATE_COLUMNS = (
     "management_version",
     "state_version",
     "queue_invalidation_version",
+    "temp_queue_invalidation_version",
 )
 _SECRET_NAMES = {
     "authorization",

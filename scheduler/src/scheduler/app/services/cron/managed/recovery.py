@@ -6,6 +6,7 @@ import json
 import logging
 
 from .dispatcher import ExecutionDispatcher
+from .temp_queue import recover_pushes, sweep_cleared
 from .capacity import BatchWorkerQuotaReached
 from .dispatch_state import DispatchStateService
 from .distribution import TASKS
@@ -100,6 +101,7 @@ class ManagedRecoveryWorker:
                 self._isolated("direct_dispatched", self._dispatch_direct),
                 self._isolated("recovered", self._recover),
                 self._isolated("daily_failure_retry", self.daily_retry.tick),
+                self._isolated("temp_queue", self._temp_queue),
                 *rechecks,
             ),
         )
@@ -282,6 +284,13 @@ class ManagedRecoveryWorker:
             await self.dispatcher.dispatch_registered(row["execution_id"])
         return len(rows)
 
+    async def _temp_queue(self):
+        cancelled = await sweep_cleared(self.db, self.limit)
+        overrides = (
+            await self.retry_overrides() if self.retry_overrides else None
+        )
+        return cancelled + await recover_pushes(self.db, self.limit, overrides)
+
     async def run_loop(self, *, stop_event, interval_seconds=2):
         """各恢复工作域独立循环，长分发不阻塞执行派发和结果恢复。"""
         if interval_seconds <= 0:
@@ -299,6 +308,7 @@ class ManagedRecoveryWorker:
             self._dispatch_direct,
             self._recover,
             self.daily_retry.tick,
+            self._temp_queue,
         )
         if self.rechecks:
             lanes += (self.rechecks.tick,)

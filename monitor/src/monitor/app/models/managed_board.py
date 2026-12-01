@@ -11,7 +11,15 @@ class BoardListQuery(BaseModel):
     start_time: datetime | None = None
     end_time: datetime | None = None
     status: (
-        Literal["received", "pending", "running", "completed", "failed"] | None
+        Literal[
+            "received",
+            "pending",
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+        ]
+        | None
     ) = None
     child_status: (
         Literal[

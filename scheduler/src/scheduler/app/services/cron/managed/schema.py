@@ -2,6 +2,15 @@
 """启动前只读校验实际使用的字段，不创建或更新业务表。"""
 
 REQUIRED_COLUMNS = {
+    "swe_cron_temp_queue_control": "id paused generation cleared_by cleared_at",
+    "swe_cron_temp_queue_requests": (
+        "request_pk request_id request_scope request_hash entry_point actor_id remote_ip "
+        "accepted_generation accepted_at item_count next_item_index status lease_owner lease_until"
+    ),
+    "swe_cron_temp_queue_request_items": (
+        "request_pk item_index tenant_id source_id agent_id job_id outcome reason "
+        "batch_id execution_id execution_status attempt processed_at"
+    ),
     "swe_cron_jobs_v2": (
         "tenant_id source_id agent_id job_id scope_id name task_type "
         "tenant_name bbk_id skill_ids workflow_binding_id "
@@ -22,6 +31,7 @@ REQUIRED_COLUMNS = {
         "has_scheduled_result latest_scheduled_preview "
         "last_scheduled_run_at unread_execution_count management_status "
         "management_version state_version queue_invalidation_version "
+        "temp_queue_invalidation_version "
         "state_source management_updated_at created_at updated_at"
     ),
     "swe_cron_registration_journal": (
@@ -35,6 +45,7 @@ REQUIRED_COLUMNS = {
         "tenant_id source_id agent_id job_id "
         "scope_id actor_id definition_version provider_id model_id "
         "enqueued_state_version started_order kind trigger_key "
+        "temp_queue_generation "
         "scheduled_fire_at not_before_at spec_json dispatch_meta_json "
         "status dispatch_attempt dispatch_owner dispatch_lease_until "
         "run_owner run_lease_until accepted_at started_at finished_at "
@@ -68,6 +79,7 @@ REQUIRED_COLUMNS = {
         "receipt_id callback_key tenant_id source_id agent_id job_id "
         "external_job_id operation_id kind trigger_id logical_fire_at "
         "physical_fire_at batch_id status batch_paused response_json members_json "
+        "origin "
         "created_at"
     ),
     "swe_cron_jobs": (

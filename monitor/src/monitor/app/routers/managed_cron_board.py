@@ -63,7 +63,9 @@ def check_range(start, end):
 
 
 @router.get("/batches", summary="分页查询新版执行批次和全局概览")
+@router.get("/temp-queue", summary="分页查询临时任务")
 async def batches(
+    request: Request,
     filters: BoardListQuery = Depends(),
     source=Depends(manager_source),
     service=Depends(board_service),
@@ -82,6 +84,11 @@ async def batches(
             follow_max=filters.follow_max,
             page=filters.page,
             page_size=filters.page_size,
+            **(
+                {"temporary": True}
+                if request.url.path.endswith("/temp-queue")
+                else {}
+            ),
         )
     except Exception as exc:
         raise board_error(exc) from exc

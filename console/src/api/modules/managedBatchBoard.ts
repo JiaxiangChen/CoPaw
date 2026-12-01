@@ -3,6 +3,8 @@ import type { CronDispatchWorkersResponse } from "./monitor";
 
 export interface ManagedBatch {
   batch_id: string;
+  origin?: "cron" | "temp_queue";
+  cancelable?: boolean;
   tenant_id: string;
   source_id: string;
   agent_id: string;
@@ -226,6 +228,7 @@ export interface ManagedWorkerTrends {
 type Filters = Record<string, string | number | boolean | undefined>;
 const MONITOR = "/monitor/cron/managed-dispatch";
 const SCHEDULER = "/scheduler/cron/managed-dispatch/batches";
+const TEMP_QUEUE = "/scheduler/cron/temp-queue";
 const WORKER_CLEANUP = "/scheduler/cron/managed-dispatch/workers/cleanup";
 const idPath = (id: string) => encodeURIComponent(id);
 function call<T>(
@@ -302,6 +305,31 @@ export const managedBatchBoard = {
     ),
   batches: (source: string, filters: Filters, signal?: AbortSignal) =>
     call<ManagedBatchList>(source, `${MONITOR}/batches`, filters, signal),
+  tempBatches: (source: string, filters: Filters, signal?: AbortSignal) =>
+    call<ManagedBatchList>(source, `${MONITOR}/temp-queue`, filters, signal),
+  tempControl: (source: string, signal?: AbortSignal) =>
+    call<{ paused: boolean; generation: number }>(
+      source,
+      `${TEMP_QUEUE}/control`,
+      {},
+      signal,
+    ),
+  pauseTempQueue: (source: string, paused: boolean) =>
+    request<{ paused: boolean; generation: number }>(`${TEMP_QUEUE}/control`, {
+      method: "PUT",
+      headers: { "X-Source-Id": source },
+      body: JSON.stringify({ paused }),
+    }),
+  clearTempQueue: (source: string) =>
+    request<{ clear_generation: number }>(`${TEMP_QUEUE}/clear`, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+    }),
+  cancelTemp: (source: string, batch: string) =>
+    request<{ status: string }>(`${TEMP_QUEUE}/items/${idPath(batch)}/cancel`, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+    }),
   detail: (
     source: string,
     batch: string,

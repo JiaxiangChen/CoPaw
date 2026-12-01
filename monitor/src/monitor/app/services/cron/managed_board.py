@@ -41,6 +41,8 @@ def batch_item(row):
     result["dispatch_paused"] = bool(row["dispatch_paused"])
     result["batch_paused"] = bool(row["batch_paused"])
     result["batch_follow_level"] = row.get("batch_follow_level")
+    result["origin"] = row.get("origin", "cron")
+    result["cancelable"] = bool(row.get("cancelable"))
     result["batch_worker_ratio"] = row.get("batch_worker_ratio")
     result["batch_worker_ratio_editable"] = bool(
         row.get("batch_worker_ratio_editable"),
@@ -158,6 +160,10 @@ class ManagedBoardQuery:
         await self.db.fetch_all(
             "SELECT batch_worker_ratio FROM swe_cron_job_states LIMIT 0",
         )
+        await self.db.fetch_all(f"SELECT origin FROM {sql.RECEIPTS} LIMIT 0")
+        await self.db.fetch_all(
+            f"SELECT temp_queue_generation FROM {sql.RUNS} LIMIT 0",
+        )
         await self.db.fetch_all(
             f"SELECT event_id,event_key,event_order,details_json FROM {sql.EVENTS} LIMIT 0",
         )
@@ -208,6 +214,7 @@ class ManagedBoardQuery:
         has_members=None,
         follow_min=None,
         follow_max=None,
+        temporary=False,
     ):
         await self._ready()
         where, params = sql.batch_where(
@@ -221,7 +228,12 @@ class ManagedBoardQuery:
         )
         bound = (*params, status, status) if status else params
         rows = await self.db.fetch_all(
-            sql.list_query(where, bool(status), has_members),
+            sql.list_query(
+                where,
+                bool(status),
+                has_members,
+                temporary=temporary,
+            ),
             (*bound, page_size, (page - 1) * page_size),
         )
         # 全局统计左联分页；即使当前页为空，仍返回一行统计。
@@ -232,7 +244,7 @@ class ManagedBoardQuery:
             "items": [
                 batch_item(row) for row in rows if row["batch_id"] is not None
             ],
-            "total": int(stats["total_batches"]),
+            "total": int(stats.get("page_total", stats["total_batches"])),
             "stats": {
                 name: int(stats[name] or 0) for name in sql.STATS_FIELDS
             },

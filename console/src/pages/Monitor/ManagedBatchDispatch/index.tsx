@@ -8,6 +8,7 @@ import {
   Input,
   Modal,
   Pagination,
+  Popconfirm,
   Progress,
   Segmented,
   Select,
@@ -69,6 +70,9 @@ function buildRange(key: string): [Dayjs, Dayjs] {
   ];
 }
 function Board({ source, actor }: { source: string; actor: string }) {
+  const [tab, setTab] = useState<"cron" | "temp_queue">("cron");
+  const temporary = tab === "temp_queue";
+  const [controlSaving, setControlSaving] = useState(false);
   const [ratioEditor, setRatioEditor] = useState<{
     batchId: string;
     ratio: number;
@@ -120,7 +124,10 @@ function Board({ source, actor }: { source: string; actor: string }) {
   const loadBatches = useCallback(
     (signal: AbortSignal) => {
       void refresh;
-      return managedBatchBoard.batches(
+      const queryBatches = temporary
+        ? managedBatchBoard.tempBatches
+        : managedBatchBoard.batches;
+      return queryBatches(
         source,
         {
           ...batchFilters,
@@ -130,9 +137,39 @@ function Board({ source, actor }: { source: string; actor: string }) {
         signal,
       );
     },
-    [source, batchFilters, page, refresh],
+    [source, batchFilters, page, refresh, temporary],
   );
   const batches = useBoardResource(loadBatches);
+  const loadControl = useCallback(
+    (signal: AbortSignal) => {
+      void refresh;
+      return temporary
+        ? managedBatchBoard.tempControl(source, signal)
+        : Promise.resolve(null);
+    },
+    [source, refresh, temporary],
+  );
+  const tempControl = useBoardResource(loadControl);
+  const changeTempQueue = async (action: "pause" | "clear") => {
+    if (controlSaving || !tempControl.value) return;
+    setControlSaving(true);
+    try {
+      if (action === "clear") {
+        await managedBatchBoard.clearTempQueue(source);
+        message.success("清空已受理");
+      } else {
+        await managedBatchBoard.pauseTempQueue(
+          source,
+          !tempControl.value.paused,
+        );
+      }
+      reload();
+    } catch {
+      message.error("临时队列操作失败，请重试");
+    } finally {
+      setControlSaving(false);
+    }
+  };
   const loadWorkers = useCallback(
     (signal: AbortSignal) => {
       void refresh;
@@ -186,6 +223,46 @@ function Board({ source, actor }: { source: string; actor: string }) {
           </Button>
         </Space>
       </header>
+      <Space wrap>
+        <Segmented
+          aria-label="批次来源"
+          value={tab}
+          options={[
+            { value: "cron", label: "正常批次" },
+            { value: "temp_queue", label: "临时任务" },
+          ]}
+          onChange={(value) => {
+            setTab(value === "temp_queue" ? value : "cron");
+            setSelected("");
+            setMenuBatch(null);
+            setStatus("");
+            setPage(1);
+          }}
+        />
+        {temporary && (
+          <>
+            {tempControl.error && (
+              <Alert type="error" message={tempControl.error} />
+            )}
+            <Button
+              disabled={!tempControl.value || controlSaving}
+              onClick={() => void changeTempQueue("pause")}
+            >
+              {tempControl.value?.paused ? "恢复临时队列" : "暂停临时队列"}
+            </Button>
+            <Popconfirm
+              title="清空之前受理的未开始临时任务？"
+              okText="确认清空"
+              cancelText="返回"
+              onConfirm={() => changeTempQueue("clear")}
+            >
+              <Button danger disabled={!tempControl.value || controlSaving}>
+                清空未开始任务
+              </Button>
+            </Popconfirm>
+          </>
+        )}
+      </Space>
       <section className={styles.toolbar}>
         <Segmented
           value={shortcut}
@@ -224,6 +301,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
             { value: "running", label: "运行中" },
             { value: "completed", label: "已完成" },
             { value: "failed", label: "失败" },
+            ...(temporary ? [{ value: "cancelled", label: "已取消" }] : []),
           ]}
           onChange={(value) => {
             setStatus(value);
@@ -339,7 +417,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
                   key={item.batch_id}
                   trigger={["contextMenu"]}
                   autoFocus
-                  open={menuBatch === item.batch_id}
+                  open={!temporary && menuBatch === item.batch_id}
                   onOpenChange={(open) =>
                     setMenuBatch((current) =>
                       open
@@ -350,8 +428,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
                     )
                   }
                   disabled={
-                    typeof item.batch_follow_level !== "number" &&
-                    !item.batch_worker_ratio_editable
+                    temporary ||
+                    (typeof item.batch_follow_level !== "number" &&
+                      !item.batch_worker_ratio_editable)
                   }
                   menu={{
                     items: [
@@ -394,8 +473,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
                     onClick={() => setSelected(item.batch_id)}
                     onKeyDown={(event) => {
                       if (
-                        event.key === "ContextMenu" ||
-                        (event.shiftKey && event.key === "F10")
+                        !temporary &&
+                        (event.key === "ContextMenu" ||
+                          (event.shiftKey && event.key === "F10"))
                       ) {
                         event.preventDefault();
                         setMenuBatch(item.batch_id);
@@ -464,7 +544,11 @@ function Board({ source, actor }: { source: string; actor: string }) {
                 </Dropdown>
               ))}
               {!batches.loading && !items.length && (
-                <Empty description="当前范围内暂无批次" />
+                <Empty
+                  description={
+                    temporary ? "当前范围内暂无临时任务" : "当前范围内暂无批次"
+                  }
+                />
               )}
             </div>
           </Spin>

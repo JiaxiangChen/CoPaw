@@ -11,7 +11,9 @@ from scheduler.app.services.cron.managed.schema import REQUIRED_COLUMNS
 ROOT = Path(__file__).resolve().parents[3]
 SQL = ROOT / "docs/deployment/cron_phase2_manual_create.sql"
 MANAGED_TABLES = {
-    name for name in REQUIRED_COLUMNS if name.startswith("swe_cron_managed_")
+    name
+    for name in REQUIRED_COLUMNS
+    if name.startswith(("swe_cron_managed_", "swe_cron_temp_queue_"))
 } | {
     "swe_cron_jobs_v2",
     "swe_cron_job_states",

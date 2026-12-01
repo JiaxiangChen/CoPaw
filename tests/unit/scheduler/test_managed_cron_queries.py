@@ -83,6 +83,7 @@ class QueryDatabase:
                 management_status TEXT, management_version INTEGER DEFAULT 1,
                 state_version INTEGER DEFAULT 1,
                 queue_invalidation_version INTEGER DEFAULT 0,
+                temp_queue_invalidation_version INTEGER DEFAULT 0,
                 PRIMARY KEY (tenant_id, source_id, agent_id, job_id)
             );
             """,

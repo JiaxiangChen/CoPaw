@@ -56,6 +56,7 @@ def batch_ctes(source, business_date, now):
             where
             + " AND c.logical_fire_at<%s AND c.logical_fire_at<=%s"
             + " AND ps.batch_follow_level>=1"
+            + " AND c.origin='cron'"
             + " AND p.management_owner='scheduler'"
             + " AND p.deleted_at IS NULL",
         ),
@@ -186,7 +187,7 @@ async def model_pools(reader, source):
             capacity_at=sql.time_text(row["created_at"], local=True),
         )
     rows = await reader.fetch_all(
-        f"WITH occupants AS ({_MANAGED} UNION ALL {_LEGACY}) "
+        f"WITH occupants AS ({_MANAGED} AND r.temp_queue_generation IS NULL UNION ALL {_LEGACY}) "
         "SELECT provider_id,model_id,COUNT(*) AS occupied FROM occupants "
         "GROUP BY provider_id COLLATE utf8mb4_bin,model_id COLLATE utf8mb4_bin,"
         "provider_id,model_id",

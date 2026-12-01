@@ -39,6 +39,12 @@ from .date_policy import reason as date_reason
 from .batch_follow import read_batch_follow_level
 from .batch_worker_ratio import read_ratio_state
 from .capacity import BatchWorkerQuotaReached
+from .temp_queue_control import (
+    GENERATION,
+    WATERMARK,
+    claim_allowed,
+    control_for_run,
+)
 from .batch_pause import batch_for_execution, lock_batch
 from .definition import canonical
 
@@ -321,6 +327,7 @@ class ExecutionDispatcher:
             current_batch = None
             if permit is not None and not await self.capacity.lock(tx, permit):
                 return None
+            control = await control_for_run(tx, row)
             if receipt is not None:
                 current_batch = await lock_batch(tx, receipt)
                 if (
@@ -342,7 +349,7 @@ class ExecutionDispatcher:
                 f"SELECT * FROM {RUN_TABLE} WHERE execution_id=%s FOR UPDATE",
                 (row["execution_id"],),
             )
-            if not self._claimable(current, retry, recovery):
+            if not self._claimable(current, retry, recovery, control=control):
                 return None
             if not recovery and not self._due(current, definition):
                 return None
@@ -457,7 +464,7 @@ class ExecutionDispatcher:
             await append_run_event(tx, result, kind)
         return result
 
-    def _claimable(self, current, retry, recovery=False):
+    def _claimable(self, current, retry, recovery=False, *, control=None):
         if current is None or current["status"] in TERMINAL_STATUSES:
             return False
         if (current["status"] == "running") != recovery:
@@ -467,19 +474,24 @@ class ExecutionDispatcher:
         lease = current["dispatch_lease_until"]
         if isinstance(lease, str):
             lease = datetime.fromisoformat(lease)
-        return lease is None or lease <= self.clock()
+        return (lease is None or lease <= self.clock()) and claim_allowed(
+            current,
+            control,
+        )
 
     @staticmethod
     def _invalidated(row, definition):
         # 停用、删除及曾经停用的旧队列应尽快由 SWE 原子标记 skipped，
         # 不必等散列到期；恢复后也不能让旧队列重新具备执行资格。
+        temporary = row.get(GENERATION) is not None
+        watermark = WATERMARK if temporary else "queue_invalidation_version"
         return bool(
             definition["deleted_at"]
             or not definition["enabled"]
             or definition.get("state_pause_reason")
-            or date_reason(definition)
+            or (not temporary and date_reason(definition))
             or row["enqueued_state_version"]
-            < (definition.get("state_queue_invalidation_version") or 0),
+            < (definition.get(f"state_{watermark}") or 0),
         )
 
     def _due(self, row, definition):
@@ -501,10 +513,15 @@ class ExecutionDispatcher:
             return True
         if permit is not None:
             parent, ratio = None, 100
-            if receipt is not None and current["status"] in {
-                "queued",
-                "dispatch_failed",
-            }:
+            if (
+                receipt is not None
+                and current.get(GENERATION) is None
+                and current["status"]
+                in {
+                    "queued",
+                    "dispatch_failed",
+                }
+            ):
                 parent = tuple(receipt[name] for name in IDENTITY_FIELDS)
                 ratio = (await read_ratio_state(tx, parent))[
                     "batch_worker_ratio"
@@ -540,6 +557,7 @@ class ExecutionDispatcher:
             else None
         )
         async with transaction(self.db) as tx:
+            control = await control_for_run(tx, claimed)
             if receipt is not None:
                 # 与改级及其队列刷新串行，保持父任务先于执行记录加锁。
                 receipt = await lock_batch(tx, receipt)
@@ -591,7 +609,9 @@ class ExecutionDispatcher:
                 "version": row["version"] + 1,
                 "updated_at": self.clock(),
             }
-            if receipt is not None:
+            if control is not None:
+                values[GENERATION] = control["generation"]
+            elif receipt is not None:
                 meta = json.loads(row["dispatch_meta_json"])
                 level = await read_batch_follow_level(tx, receipt)
                 if meta.get("batch_follow_level", 0) != level:

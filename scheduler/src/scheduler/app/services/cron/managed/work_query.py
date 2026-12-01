@@ -10,6 +10,7 @@ from .run_accounting import (
     standalone_direct_sql,
 )
 from .date_policy import BEIJING
+from .temp_queue_control import CLAIMABLE_SQL, GENERATION, WATERMARK
 from datetime import timezone
 
 SCOPE_FIELDS = ("source_id", "provider_id", "model_id")
@@ -18,8 +19,9 @@ PARENT_PROJECTION = ",".join(
 )
 INVALIDATED = (
     "(d.deleted_at IS NOT NULL OR d.enabled=0 OR s.pause_reason IS NOT NULL "
-    "OR r.enqueued_state_version<s.queue_invalidation_version "
-    "OR ((d.run_start_date IS NOT NULL OR d.run_end_date IS NOT NULL) AND "
+    f"OR r.enqueued_state_version<CASE WHEN r.{GENERATION} IS NULL "
+    f"THEN s.queue_invalidation_version ELSE s.{WATERMARK} END "
+    f"OR (r.{GENERATION} IS NULL AND (d.run_start_date IS NOT NULL OR d.run_end_date IS NOT NULL) AND "
     "(d.run_start_date IS NULL OR d.run_end_date IS NULL OR d.run_start_date>%s OR d.run_end_date<%s)))"
 )
 
@@ -69,7 +71,7 @@ def _base(running, now=None, *, direct=False, with_parent=False):
     )
     parent_join = (
         " LEFT JOIN swe_cron_managed_trigger_receipts parent ON parent.receipt_id=("
-        f"SELECT c.receipt_id FROM {BATCH_LINK} WHERE {EXECUTION_LINK} "
+        f"SELECT c.receipt_id FROM {BATCH_LINK} WHERE {EXECUTION_LINK} AND c.origin='cron' "
         "ORDER BY c.batch_paused DESC,c.batch_id LIMIT 1)"
         if with_parent
         else ""
@@ -85,6 +87,7 @@ def _base(running, now=None, *, direct=False, with_parent=False):
     timestamp = moment.replace(tzinfo=None).isoformat(" ")
     params = [timestamp]
     if not running:
+        sql += f" AND {CLAIMABLE_SQL}"
         direction = "" if direct else "NOT "
         sql += f" AND {direction}{direct_dispatch_sql('r')}"
         # 两条派发路径均须在分页前排除已暂停的批次。
@@ -210,7 +213,7 @@ class ManagedWorkQuery:
             sql += (
                 " AND (r.status NOT IN ('queued','dispatch_failed') OR "
                 f"{INVALIDATED} OR NOT EXISTS (SELECT 1 FROM {BATCH_LINK} "
-                f"WHERE {EXECUTION_LINK} AND ({identity}) IN ({keys})))"
+                f"WHERE {EXECUTION_LINK} AND c.origin='cron' AND ({identity}) IN ({keys})))"
             )
             params.extend(
                 (
