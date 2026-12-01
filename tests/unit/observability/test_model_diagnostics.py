@@ -7,8 +7,11 @@ from types import SimpleNamespace
 from swe.observability import Scope, ObservabilityContext
 from swe.observability import model_io
 from swe.observability.instrumentation import (
+    _ModelCall,
     _ModelRequest,
     _provider_diagnostics,
+    record_model_request_failure,
+    record_model_retry,
 )
 from swe.observability.model_io import ModelCapture, RequestCapture
 from swe.observability.emitter import _project
@@ -265,3 +268,68 @@ def test_span_api_projects_hook_decision_for_guard_spans():
     result = _span_for_api(row)
     assert result["hook"]["hook_event"] == "PreToolUse"
     assert result["hook"]["handlers"][0]["failure_type"] == "timeout"
+
+
+class _FakeSpan:
+    def __init__(self):
+        self._base = {"streaming": False}
+        self._ended = False
+        self.span_id = "span"
+        self.ended = None
+
+    def end(self, **attributes):
+        self._ended = True
+        self.ended = attributes
+        return True
+
+
+class _FakeHandle:
+    def __init__(self, context):
+        self._context = context
+
+    def event(self, *_args, **_kwargs):
+        return True
+
+
+def _current_call_context():
+    return ObservabilityContext.new_run(
+        capture_enabled=True,
+        scope=Scope("swe", "source", "tenant", "agent"),
+        model_io_enabled=False,
+        business_ref={"chat_id": "chat"},
+    ).new_attempt()
+
+
+def test_record_model_retry_attaches_provider_diagnostics():
+    scope = _current_call_context()
+    span = _FakeSpan()
+    call = _ModelCall(_FakeHandle(scope), count_requests=True)
+    call.request = _ModelRequest(span)
+    error = RuntimeError("upstream failed api_key=supersecret")
+    error.status_code = 503
+    error.request_id = "req-1"
+
+    with call.bind():
+        record_model_retry(1, "APIStatusError", 0.2, error=error)
+
+    assert span.ended["provider_http_status"] == 503
+    assert span.ended["provider_request_id"] == "req-1"
+    assert "supersecret" not in span.ended["provider_error_summary"]
+
+
+def test_record_model_request_failure_closes_the_last_attempt():
+    scope = _current_call_context()
+    span = _FakeSpan()
+    call = _ModelCall(_FakeHandle(scope), count_requests=True)
+    call.request = _ModelRequest(span)
+    error = RuntimeError("final failure")
+    error.status_code = 500
+
+    with call.bind():
+        record_model_request_failure(error)
+        record_model_request_failure(error)
+
+    assert span._ended is True
+    assert span.ended["error_type"] == "RuntimeError"
+    assert span.ended["provider_http_status"] == 500
+    assert span.ended["phase"] == "model_request"
