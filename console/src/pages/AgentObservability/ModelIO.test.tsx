@@ -1,9 +1,19 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ModelIO from "./ModelIO";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../../api/request", () => ({ request }));
+vi.mock("@/api/config", () => ({ getApiUrl: (path: string) => `/api${path}` }));
+vi.mock("@/api/authHeaders", () => ({
+  buildAuthHeaders: () => ({ "X-User-Id": "user" }),
+}));
 beforeEach(() => request.mockReset());
 afterEach(cleanup);
 
@@ -61,4 +71,36 @@ it("ignores a late response after switching direction", async () => {
   await waitFor(() =>
     expect(screen.queryByText("1. old")).not.toBeInTheDocument(),
   );
+});
+
+it("shows media positions and reports missing or inaccessible originals", async () => {
+  request.mockResolvedValueOnce({
+    status: "available",
+    payload: {
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "image", media_reference: "/workspace/media/a.png" },
+            { type: "audio", media_reference: null },
+          ],
+        },
+      ],
+    },
+  });
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response("missing", { status: 404 }));
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  expect(
+    await screen.findByText(/图片.*\[0\].content\[0\]/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/音频.*\[0\].content\[1\]/)).toBeInTheDocument();
+  expect(screen.getAllByText("原内容不可回读")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /查\s*看/ }));
+  await waitFor(() =>
+    expect(screen.getAllByText("原内容不可回读")).toHaveLength(2),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  fetchMock.mockRestore();
 });

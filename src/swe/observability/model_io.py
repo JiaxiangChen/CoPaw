@@ -7,6 +7,8 @@ from pydantic import BaseModel
 
 from swe.content.store import ContentScope, ModelDocument, get_content_store
 
+from .model_media import media_descriptor
+
 
 class _BudgetExceeded(Exception):
     pass
@@ -14,6 +16,9 @@ class _BudgetExceeded(Exception):
 
 def _copy(value, reservation, seen=None):
     """Copy supported values while charging before retaining each value."""
+    descriptor = media_descriptor(value)
+    if descriptor is not None:
+        value = descriptor
     if seen is None:
         seen = set()
     if value is None or isinstance(value, (bool, int, float)):

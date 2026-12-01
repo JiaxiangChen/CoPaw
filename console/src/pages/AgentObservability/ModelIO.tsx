@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Spin } from "antd";
 import { request } from "../../api/request";
 import styles from "./evidence.module.less";
+import ModelMedia from "./ModelMedia";
 
 type Result = { status: string; payload?: Record<string, unknown> };
 
@@ -18,14 +19,17 @@ function ContentBlock({ label, value }: { label: string; value: unknown }) {
 function Payload({
   payload,
   direction,
+  mediaEndpoint,
 }: {
   payload: Record<string, unknown>;
   direction: "input" | "output";
+  mediaEndpoint: string;
 }) {
   if (direction === "input") {
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
     return (
       <>
+        <ModelMedia value={messages} endpoint={mediaEndpoint} />
         {messages.map((message, index) => {
           const role =
             typeof message === "object" && message !== null && "role" in message
@@ -58,6 +62,7 @@ function Payload({
     if (content.length === 0) return <p>模型返回空内容</p>;
     return (
       <>
+        <ModelMedia value={output} endpoint={mediaEndpoint} />
         {content.map((block, index) => (
           <ContentBlock key={index} label={`内容 ${index + 1}`} value={block} />
         ))}
@@ -65,7 +70,12 @@ function Payload({
       </>
     );
   }
-  return <ContentBlock label="结果" value={output} />;
+  return (
+    <>
+      <ModelMedia value={output} endpoint={mediaEndpoint} />
+      <ContentBlock label="结果" value={output} />
+    </>
+  );
 }
 
 export default function ModelIO({
@@ -155,7 +165,15 @@ export default function ModelIO({
         <>
           {result.payload?.completeness === "partial" && <p>部分输出</p>}
           {result.payload && (
-            <Payload payload={result.payload} direction={direction} />
+            <Payload
+              payload={result.payload}
+              direction={direction}
+              mediaEndpoint={`/agent-observability/runs/${encodeURIComponent(
+                runId,
+              )}/spans/${encodeURIComponent(
+                spanId,
+              )}/model-io/media?direction=${direction}`}
+            />
           )}
         </>
       )}
