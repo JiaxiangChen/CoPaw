@@ -49,6 +49,7 @@ _COUNTERS += tuple(
     f"{operation}_failures" for operation in _STORAGE_OPERATIONS
 )
 _CONTENT_KINDS = ("chat_message", "model_io")
+_COUNTERS += tuple(f"content_{kind}_written" for kind in _CONTENT_KINDS)
 _CONTENT_DROP_REASONS = (
     "budget",
     "capture",

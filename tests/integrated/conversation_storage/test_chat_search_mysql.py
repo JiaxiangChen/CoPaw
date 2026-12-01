@@ -179,7 +179,7 @@ async def test_search_combines_live_mysql_and_elasticsearch(
                     assert reservation.submit(
                         {"text": "😀 alpha beta & <example>"}
                     )
-                await asyncio.wait_for(content._idle.wait(), 3)
+                await asyncio.wait_for(content.join(), 3)
                 result = await client.post(
                     f"/{store.index_for_day(now)}/_refresh"
                 )

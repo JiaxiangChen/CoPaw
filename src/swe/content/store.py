@@ -273,6 +273,8 @@ class ContentStore:
         self._idle = asyncio.Event()
         self._idle.set()
         self._accepting = False
+        self._visibility_probe = None
+        self._next_visibility_probe = 0.0
 
     async def __aenter__(self) -> "ContentStore":
         self._accepting = True
@@ -281,12 +283,21 @@ class ContentStore:
 
     async def __aexit__(self, *_exc) -> None:
         self._accepting = False
-        for queue in self._queues.values():
-            while queue:
-                queue.popleft().reservation._finish("shutdown")
         self._ready.set()
-        await self._worker
-        self._idle.set()
+        try:
+            await asyncio.wait_for(self._worker, self._timeout)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            for queue in self._queues.values():
+                while queue:
+                    queue.popleft().reservation._finish("shutdown")
+            if self._visibility_probe is not None:
+                self._visibility_probe.cancel()
+                await asyncio.gather(
+                    self._visibility_probe, return_exceptions=True
+                )
+            self._idle.set()
 
     @property
     def reserved_bytes(self) -> int:
@@ -326,7 +337,7 @@ class ContentStore:
         await self._idle.wait()
 
     async def _run(self) -> None:
-        while self._accepting:
+        while True:
             await self._ready.wait()
             self._ready.clear()
             while (
@@ -335,6 +346,8 @@ class ContentStore:
             ):
                 await self._write(queue.popleft())
             self._idle.set()
+            if not self._accepting:
+                return
 
     async def _write(self, item: _Write) -> None:
         document = item.reservation.document
@@ -359,6 +372,10 @@ class ContentStore:
                 if response.is_success or response.status_code == 409
                 else "http"
             )
+            if reason is None:
+                METRICS.increment(f"content_{document.kind}_written")
+            if response.is_success and isinstance(document, ChatDocument):
+                self._sample_visibility(document)
         except _BodyTooLarge:
             reason = "budget"
         except (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException):
@@ -377,6 +394,43 @@ class ContentStore:
                 "write",
                 monotonic() - item.queued_at,
             )
+
+    def _sample_visibility(self, document: ChatDocument) -> None:
+        now = monotonic()
+        if not self._accepting or now < self._next_visibility_probe:
+            return
+        self._next_visibility_probe = now + 30
+        self._visibility_probe = asyncio.create_task(
+            self._measure_visibility(document),
+            name="content-visibility-probe",
+        )
+
+    async def _measure_visibility(self, document: ChatDocument) -> None:
+        # A non-realtime GET checks the refreshed shard without waiting in the writer.
+        deadline = monotonic() + 5
+        try:
+            while deadline - monotonic() > 0.25:
+                await asyncio.sleep(0.25)
+                response = await asyncio.wait_for(
+                    self._client.get(
+                        document.path,
+                        params={"realtime": "false", "_source": "false"},
+                    ),
+                    max(0, deadline - monotonic()),
+                )
+                if response.status_code == 404:
+                    continue
+                response.raise_for_status()
+                METRICS.record_content_timing(
+                    document.kind,
+                    "search_visible",
+                    (
+                        datetime.now(timezone.utc) - document.occurred_at
+                    ).total_seconds(),
+                )
+                return
+        except (asyncio.TimeoutError, httpx.HTTPError):
+            pass
 
     async def search_messages(self, scope, user_id, query, offset, size):
         from .search import search_messages
