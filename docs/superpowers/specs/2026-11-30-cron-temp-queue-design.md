@@ -75,8 +75,8 @@ Console 的「批次内优先策略」用于计算正常批的成员 `dispatch_o
 
 ## 5. 暂停、清空与单条取消
 
-- **全局暂停与恢复。** 队列控制状态持久化。暂停时继续受理推送，待派发项留队。恢复后按所在路径的排序继续领取。
-- **清空。** 持久记录清空开始时的受理边界。边界内的已入队、可取消执行，以及已持久受理但尚未逐项入队的待处理项，都记为本次清空取消。后者保留在原批量受理记录里。边界后的新请求照常受理。
+- **按渠道暂停与恢复。** 临时批次和正常批次一样按渠道隔离。同一渠道内的正常批和临时批共享模型池及总 Worker 容量。各渠道独立保存队列控制状态。暂停时继续受理推送，待派发项留队。恢复后按所在路径的排序继续领取。
+- **清空。** 持久记录本渠道的受理边界。边界内的已入队、可取消执行，以及已持久受理但尚未逐项入队的待处理项，都记为本次清空取消。后者保留在原批量受理记录里。边界后的新请求照常受理。一次推送含 A 和 B 渠道时，清空 A 只取消 A 的相关工作，B 的请求项仍按 B 的规则处理。
 - **判定是否可取消。** 以当前尝试的状态为准。`queued` 或 `dispatch_failed` 且已释放派发归属的执行可以取消，即便仍处于重投等待期。已经领取、受理或运行的执行继续处理。取消保留旧尝试历史，结果记为取消。
 - **与派发竞争。** 清空或单条取消、Scheduler 领取、SWE 受理都以锁定后的当前执行状态判定。取消先提交时，后续领取和迟到受理跳过这条记录。领取或受理先完成时，清空跳过该项。批量逐项入队也要在写入条目前复核清空边界，避免清空前已受理的待处理项随后又入队。 [领取状态变更](../../../scheduler/src/scheduler/app/services/cron/managed/dispatcher.py) · [SWE 受理](../../../src/swe/app/crons/managed_results.py)
 
@@ -86,10 +86,10 @@ Console 的「批次内优先策略」用于计算正常批的成员 `dispatch_o
 | --- | --- | --- |
 | `POST /scheduler/cron/temp-queue/items` | 平台内 manager | 单条同步，提交完整任务身份与 `request_id`，返回入队、丢弃或拒绝结果。 |
 | `POST /scheduler/cron/temp-queue/push` | 唯一可信外部入口，沿用既定无业务凭证接入方式 | 批量异步，提交 `request_id` 与任务身份数组。持久受理后返回 `202`，后台分块处理。 |
-| `GET /scheduler/cron/temp-queue/control`、`PUT .../control` | manager | 查询与设置全局暂停。 |
-| `POST /scheduler/cron/temp-queue/clear` | manager | 清空操作边界内仍可取消的工作。 |
-| `POST /scheduler/cron/temp-queue/items/{item_id}/cancel` | manager | 取消单条当前可取消的尝试。 |
-| `GET /monitor/.../temp-queue` | manager | 临时任务列表，支持时间、状态、来源筛选。详情沿用批次 ID 查询。 |
+| `GET /scheduler/cron/temp-queue/control`、`PUT .../control` | manager | 查询与设置当前渠道的暂停状态。 |
+| `POST /scheduler/cron/temp-queue/clear` | manager | 清空当前渠道操作边界内仍可取消的工作。 |
+| `POST /scheduler/cron/temp-queue/items/{item_id}/cancel` | manager | 取消当前渠道内单条可取消的尝试。 |
+| `GET /monitor/.../temp-queue` | manager | 当前渠道的临时任务列表，支持时间、状态筛选。详情沿用批次 ID 查询。 |
 
 任务身份缺字段或格式非法返回 `422`。任务不存在、已删除或停用等业务拒绝，同步接口沿用既定 `404` 或 `409` 语义，批量按逐项结果记录。批量沿用不限条数的约定，服务端分块处理。审计记录调用来源、来源 IP、时间、`request_id`、完整任务身份、结果及原因。已入队或因在途丢弃时，关联相关批次与执行 ID、状态和尝试次数。
 

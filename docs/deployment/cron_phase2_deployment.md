@@ -11,7 +11,7 @@
 
 ## 文件与执行顺序
 
-临时队列存量库先执行 [临时队列增量 SQL](../../scripts/sql/cron_temp_queue.sql)。新库的完整建表 SQL 已包含相关结构。完成结构核对后升级所有 Scheduler、SWE，再部署 Monitor 和 Console，最后开放可信推送入口。回退前停止推送，暂停并清空临时待领工作，核对取消已落库及现有尝试已收敛。 [临时队列部署边界](../../openspec/changes/add-cron-temp-queue/design.md)
+尚未安装临时队列的存量库先执行 [临时队列增量 SQL](../../scripts/sql/cron_temp_queue.sql)。新库的完整建表 SQL 已包含相关结构。若已安装使用 `id=1` 的旧控制表，先停止旧版 Scheduler 的临时队列写入，再执行 [渠道隔离迁移 SQL](../../scripts/sql/cron_temp_queue_source_isolation.sql)。已有渠道继承原暂停和清空边界。完成结构核对后升级所有 Scheduler、SWE，再部署 Monitor 和 Console，最后开放可信推送入口。回退前停止推送，按渠道暂停并清空临时待领工作，核对取消已落库及现有尝试已收敛。 [临时队列部署边界](../../openspec/changes/add-cron-temp-queue/design.md)
 
 新版批调度看板展示对齐需部署Monitor、Scheduler和Console，不改调度/重试写入，无SQL/配置增量。错误详情、中文优先信息、父任务冻结模型、批次结果提示及结构化Worker详情见[展示对齐验证](cron_batch_board_display_parity.md)。Owner项已按用户最新要求从新版详情头部移除，该删除展示操作只需更新Console，后端字段不变；入口暂停仍不阻止已入队执行。
 

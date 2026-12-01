@@ -31,10 +31,10 @@ def add_board_tables(connection):
             created_at TEXT
         );
         CREATE TABLE swe_cron_temp_queue_control (
-            id INTEGER PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0,
+            source_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0,
             generation INTEGER NOT NULL DEFAULT 0, cleared_by TEXT, cleared_at TEXT
         );
-        INSERT INTO swe_cron_temp_queue_control (id) VALUES (1);
+        INSERT INTO swe_cron_temp_queue_control (source_id) VALUES ('');
         CREATE TABLE swe_cron_temp_queue_requests (
             request_pk TEXT PRIMARY KEY, request_id TEXT, request_scope TEXT,
             request_hash TEXT, entry_point TEXT, actor_id TEXT, remote_ip TEXT,

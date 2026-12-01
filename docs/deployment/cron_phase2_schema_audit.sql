@@ -683,7 +683,7 @@ FROM (
   UNION ALL
   SELECT 'swe_workflow_binding_versions' AS table_name, 'config_json' AS column_name
   UNION ALL
-  SELECT 'swe_cron_temp_queue_control' AS table_name, 'id' AS column_name
+  SELECT 'swe_cron_temp_queue_control' AS table_name, 'source_id' AS column_name
   UNION ALL
   SELECT 'swe_cron_temp_queue_control' AS table_name, 'paused' AS column_name
   UNION ALL

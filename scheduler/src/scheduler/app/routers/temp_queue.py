@@ -132,7 +132,7 @@ async def push_single(
     return result
 
 
-@router.get("/control", summary="读取临时队列全局控制")
+@router.get("/control", summary="读取本渠道临时队列控制")
 async def get_control(
     caller=Depends(caller_identity),
     db=Depends(management_database),
@@ -140,7 +140,7 @@ async def get_control(
     """返回暂停状态与清空代号。"""
     try:
         require_manager(caller)
-        state = await read_control(db)
+        state = await read_control(db, caller.source_id)
         return {**state, "paused": bool(state["paused"])}
     except Exception as exc:
         raise _error(exc) from exc
@@ -155,7 +155,7 @@ async def update_control(
     """切换待领工作是否允许派发。"""
     try:
         require_manager(caller)
-        return await temp_queue.set_paused(db, body.paused)
+        return await temp_queue.set_paused(db, caller.source_id, body.paused)
     except Exception as exc:
         raise _error(exc) from exc
 
@@ -168,7 +168,7 @@ async def clear(
     """响应前提交新的清空代号，后台补齐取消结果。"""
     try:
         require_manager(caller)
-        return await temp_queue.clear(db, caller.actor_id)
+        return await temp_queue.clear(db, caller.source_id, caller.actor_id)
     except Exception as exc:
         raise _error(exc) from exc
 

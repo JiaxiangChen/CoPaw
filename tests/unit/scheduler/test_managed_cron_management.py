@@ -94,7 +94,13 @@ class ManagementDatabase(QueryDatabase):
             value.isoformat(" ") if isinstance(value, datetime) else value
             for value in (params or ())
         )
-        cursor = self.conn.execute(query.replace("%s", "?"), values)
+        cursor = self.conn.execute(
+            query.replace(
+                "ON DUPLICATE KEY UPDATE source_id=source_id",
+                "ON CONFLICT(source_id) DO NOTHING",
+            ).replace("%s", "?"),
+            values,
+        )
         return cursor.rowcount
 
 

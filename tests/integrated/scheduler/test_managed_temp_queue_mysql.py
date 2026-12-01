@@ -45,7 +45,7 @@ async def _race_with_clear(
         (racing["execution_id"],),
     )
     _, won_lease = await asyncio.gather(
-        queue.clear(db, caller.actor_id),
+        queue.clear(db, caller.source_id, caller.actor_id),
         dispatcher._claim(candidate, True, capacity_permit=permit),
     )
     assert await queue.recover_pushes(db, 2) == 1
@@ -95,7 +95,7 @@ async def test_mysql_persisted_push_and_clear_claim_order(
 
     monkeypatch.setattr(queue, "resolve_agent_model", resolve_model)
     monkeypatch.setattr(capacity_claim, "MANAGED_CAPACITY_ACCOUNTING", True)
-    original = await read_control(db)
+    original = await read_control(db, caller.source_id)
     race_id = caller.tenant_id + "-race"
     start = utc_now()
     await db.execute(
@@ -103,7 +103,7 @@ async def test_mysql_persisted_push_and_clear_claim_order(
         (*scope, caller.tenant_id, start + timedelta(hours=8, minutes=5)),
     )
     try:
-        await queue.set_paused(db, False)
+        await queue.set_paused(db, caller.source_id, False)
         first, duplicate = await asyncio.gather(
             *(
                 queue.accept_bulk(db, caller.tenant_id, [key, key])
@@ -183,8 +183,8 @@ async def test_mysql_persisted_push_and_clear_claim_order(
             (caller.tenant_id, race_id),
         )
         await db.execute(
-            "UPDATE swe_cron_temp_queue_control SET paused=%s,generation=%s,cleared_by=NULL,cleared_at=NULL WHERE id=1",
-            (original["paused"], original["generation"]),
+            "UPDATE swe_cron_temp_queue_control SET paused=%s,generation=%s,cleared_by=NULL,cleared_at=NULL WHERE source_id=%s",
+            (original["paused"], original["generation"], caller.source_id),
         )
         await db.execute(
             "DELETE FROM swe_cron_dispatch_scope_leases WHERE source_id=%s AND provider_id=%s AND model_id=%s AND lock_owner=%s",

@@ -147,7 +147,9 @@ async def test_bulk_recovery_replay_and_clear_boundary(target):
     with pytest.raises(TempQueueConflict):
         await queue.accept_bulk(db, "bulk", [key])
 
-    assert await queue.clear(db, caller.actor_id) == {"clear_generation": 1}
+    assert await queue.clear(db, caller.source_id, caller.actor_id) == {
+        "clear_generation": 1,
+    }
     new = await queue.accept_single(db, caller, "new-after-clear", key)
     assert new["outcome"] == "enqueued"
     assert await queue.recover_pushes(db, 8) == 2
@@ -162,6 +164,61 @@ async def test_bulk_recovery_replay_and_clear_boundary(target):
         "SELECT outcome FROM swe_cron_temp_queue_request_items WHERE reason='cancelled_by_clear'",
     ).fetchall()
     assert [row[0] for row in item_results] == ["cancelled", "cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_clear_pause_and_mixed_push_stay_in_their_source(
+    target,
+    execution_setup,
+):
+    from scheduler.app.services.cron.managed import temp_queue as queue
+    from scheduler.app.services.cron.managed.temp_queue_control import (
+        read_control,
+    )
+    from scheduler.app.services.cron.managed.work_query import ManagedWorkQuery
+
+    db, caller, key = target
+    other = replace(caller, source_id="branch-b")
+    manager = execution_setup[2]
+    created = await manager.create(other, create_payload("other-source"))
+    other_key = other.job_key(created["job_id"])
+    later = await manager.create(other, create_payload("other-source-later"))
+    later_key = other.job_key(later["job_id"])
+    await queue.accept_bulk(db, "mixed", [key, other_key, key, later_key])
+    assert await queue.recover_pushes(db, 2) == 2
+    first, second = await db.fetch_all(
+        "SELECT * FROM swe_cron_execution_runs ORDER BY queue_order",
+    )
+    work = ManagedWorkQuery(db, 8)
+
+    await queue.set_paused(db, caller.source_id, True)
+    assert not (await read_control(db, other.source_id))["paused"]
+    remaining = await work.rows(running=False)
+    assert remaining == [{"execution_id": second["execution_id"]}]
+    other_item = await db.fetch_one(
+        "SELECT batch_id FROM swe_cron_temp_queue_request_items WHERE item_index=1",
+    )
+    with pytest.raises(LookupError, match="cron_batch_not_found"):
+        await queue.cancel(db, caller, other_item["batch_id"])
+    await queue.clear(db, caller.source_id, caller.actor_id)
+    assert (await read_control(db, other.source_id))["generation"] == 0
+    assert await queue.recover_pushes(db, 8) == 2
+    outcomes = await db.fetch_all(
+        "SELECT outcome,reason FROM swe_cron_temp_queue_request_items WHERE item_index>=2 ORDER BY item_index",
+    )
+    assert outcomes == [
+        {"outcome": "cancelled", "reason": "cancelled_by_clear"},
+        {"outcome": "enqueued", "reason": None},
+    ]
+    assert await queue.sweep_cleared(db, 8) == 1
+    rows = await db.fetch_all(
+        "SELECT source_id,status FROM swe_cron_execution_runs ORDER BY queue_order",
+    )
+    assert rows == [
+        {"source_id": first["source_id"], "status": "cancelled"},
+        {"source_id": other.source_id, "status": "queued"},
+        {"source_id": other.source_id, "status": "queued"},
+    ]
 
 
 @pytest.mark.asyncio
@@ -222,16 +279,16 @@ async def test_model_claim_respects_temp_control_and_bypasses_normal_ratio(
     )
     assert item["outcome"] == "enqueued"
     service = dispatcher(db, [utc_now()], monkeypatch)
-    await queue.set_paused(db, True)
+    await queue.set_paused(db, caller.source_id, True)
     assert await ManagedWorkQuery(db, 8).rows(running=False) == []
     assert await service._claim(row, True) is None
-    await queue.set_paused(db, False)
+    await queue.set_paused(db, caller.source_id, False)
     db.conn.execute(
         "UPDATE swe_cron_job_states SET queue_invalidation_version=99",
     )
     claim = await service._claim(row, True)
     assert claim["status"] == "dispatching"
-    await queue.clear(db, caller.actor_id)
+    await queue.clear(db, caller.source_id, caller.actor_id)
     assert await queue.sweep_cleared(db, 8) == 0
     assert (
         db.conn.execute(
@@ -304,6 +361,9 @@ async def test_shared_sort_keeps_temp_out_of_normal_parent_quota():
             "UPDATE swe_cron_execution_runs SET temp_queue_generation=0 WHERE execution_id=?",
             temporary,
         )
+        db.conn.execute(
+            "INSERT INTO swe_cron_temp_queue_control (source_id) VALUES ('bank')",
+        )
         work = ManagedWorkQuery(db, 8)
         rows = await work.rows(
             running=False,
@@ -322,6 +382,6 @@ async def test_shared_sort_keeps_temp_out_of_normal_parent_quota():
             {"execution_id": temporary[0]},
         ]
         db.conn.execute(
-            "UPDATE swe_cron_temp_queue_control SET paused=1 WHERE id=1",
+            "UPDATE swe_cron_temp_queue_control SET paused=1 WHERE source_id='bank'",
         )
         assert await work.rows(running=False, direct=True) == []

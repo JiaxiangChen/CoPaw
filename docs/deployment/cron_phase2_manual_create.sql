@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_execution_runs (
   UNIQUE KEY uk_managed_queue_order (queue_order),
   KEY idx_managed_execution_job (tenant_id, source_id, agent_id, job_id, status, created_at),
   KEY idx_managed_execution_dispatch (status, dispatch_lease_until, not_before_at, updated_at),
-  KEY idx_managed_run_temp_clear (status, temp_queue_generation, queue_order),
+  KEY idx_managed_run_temp_clear (source_id, status, temp_queue_generation, queue_order),
   KEY idx_managed_execution_running (status, run_lease_until),
   KEY idx_managed_execution_pool (source_id, provider_id, model_id, status),
   KEY idx_managed_execution_history (history_execution_id),
@@ -306,14 +306,14 @@ CREATE TABLE IF NOT EXISTS swe_cron_managed_trigger_receipts (
 COMMENT='Scheduler新版普通批入口的持久触发回执表';
 
 CREATE TABLE IF NOT EXISTS swe_cron_temp_queue_control (
-  id TINYINT UNSIGNED NOT NULL PRIMARY KEY COMMENT '固定全局控制行',
+  source_id VARCHAR(128) NOT NULL PRIMARY KEY COMMENT '渠道标识，空值保留给清空代号发号行',
   paused TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否暂停临时领取',
   generation BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '已提交的清空代号',
   cleared_by VARCHAR(128) DEFAULT NULL COMMENT '清空操作者',
   cleared_at DATETIME(6) DEFAULT NULL COMMENT '清空提交时间'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-INSERT IGNORE INTO swe_cron_temp_queue_control (id) VALUES (1);
+INSERT IGNORE INTO swe_cron_temp_queue_control (source_id) VALUES ('');
 
 CREATE TABLE IF NOT EXISTS swe_cron_temp_queue_requests (
   request_pk CHAR(64) NOT NULL PRIMARY KEY COMMENT '请求内部幂等键',

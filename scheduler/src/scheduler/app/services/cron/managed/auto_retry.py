@@ -113,7 +113,7 @@ class AutoBatchRetry:
             return False
         async with transaction(self.db) as tx:
             control = (
-                await read_control(tx, lock=True)
+                await read_control(tx, receipt["source_id"], lock=True)
                 if receipt.get("origin") == TEMP_ORIGIN
                 else None
             )

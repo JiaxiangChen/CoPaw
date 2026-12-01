@@ -28,12 +28,15 @@ from .repository import ManagedCronRepository
 from .run_accounting import occupied_run_sql
 from .storage import insert, transaction, update
 from .temp_queue_control import (
+    CLEAR_SEQUENCE_SCOPE,
     CONTROL,
     GENERATION,
     TEMP_ORIGIN,
     WATERMARK,
     TempQueueConflict,
     cancel_waiting,
+    lock_clear_sequence,
+    lock_source_control,
     read_control,
 )
 
@@ -120,8 +123,7 @@ async def accept_bulk(db, request_id, targets, remote_ip=None):
         async with transaction(db) as tx:
             await insert(tx, REQUESTS, record)
             await _insert_items(tx, record["request_pk"], targets)
-            state = await read_control(tx, lock=True)
-            record["accepted_generation"] = state["generation"]
+            record["accepted_generation"] = await lock_clear_sequence(tx)
             record["accepted_at"] = utc_now()
             await update(
                 tx,
@@ -435,7 +437,7 @@ async def accept_single(
         return {name: saved[name] for name in _outcome("pending")}
     prepared = await _prepare(db, target)
     async with transaction(db) as tx:
-        state = await read_control(tx, lock=True)
+        state = await lock_source_control(tx, caller.source_id)
         if await _existing(tx, record, lock=True):
             saved = await _item(tx, record["request_pk"], 0)
             return {name: saved[name] for name in _outcome("pending")}
@@ -464,12 +466,12 @@ async def _lease(db, pk, owner):
 
 async def _process_item(db, record, owner, overrides):
     item = await _item(db, record["request_pk"], record["next_item_index"])
-    state = await read_control(db)
+    state = await read_control(db, item["source_id"])
     prepared = (None, None)
     if record["accepted_generation"] >= state["generation"]:
         prepared = await _prepare(db, _identity(item))
     async with transaction(db) as tx:
-        state = await read_control(tx, lock=True)
+        state = await lock_source_control(tx, item["source_id"])
         current = await tx.fetch_one(
             f"SELECT * FROM {REQUESTS} WHERE request_pk=%s FOR UPDATE",
             (record["request_pk"],),
@@ -526,26 +528,35 @@ async def recover_pushes(db, limit, overrides=None):
     return count
 
 
-async def set_paused(db, paused):
+async def set_paused(db, source_id, paused):
     async with transaction(db) as tx:
-        state = await read_control(tx, lock=True)
+        state = await lock_source_control(tx, source_id)
         if bool(state["paused"]) != paused:
             await tx.execute(
-                f"UPDATE {CONTROL} SET paused=%s WHERE id=1",
-                (int(paused),),
+                f"UPDATE {CONTROL} SET paused=%s WHERE source_id=%s",
+                (int(paused), source_id),
             )
         return {**state, "paused": paused}
 
 
-async def clear(db, actor):
+async def clear(db, source_id, actor):
     async with transaction(db) as tx:
-        state = await read_control(tx, lock=True)
-        generation = state["generation"] + 1
+        await lock_source_control(tx, source_id)
+        generation = (await lock_clear_sequence(tx)) + 1
         await tx.execute(
-            f"UPDATE {CONTROL} SET generation=%s,cleared_by=%s,cleared_at=%s WHERE id=1",
-            (generation, actor, utc_now()),
+            f"UPDATE {CONTROL} SET generation=%s WHERE source_id=%s",
+            (generation, CLEAR_SEQUENCE_SCOPE),
         )
-    logger.info("临时队列清空已受理 generation=%s actor=%s", generation, actor)
+        await tx.execute(
+            f"UPDATE {CONTROL} SET generation=%s,cleared_by=%s,cleared_at=%s WHERE source_id=%s",
+            (generation, actor, utc_now(), source_id),
+        )
+    logger.info(
+        "临时队列清空已受理 source_id=%s generation=%s actor=%s",
+        source_id,
+        generation,
+        actor,
+    )
     return {"clear_generation": generation}
 
 
@@ -554,7 +565,7 @@ async def cancel(db, caller, batch_id):
     if receipt.get("origin") != TEMP_ORIGIN:
         raise ManagedCronNotFound("cron_temp_item_not_found")
     async with transaction(db) as tx:
-        await read_control(tx, lock=True)
+        await read_control(tx, caller.source_id, lock=True)
         row = await tx.fetch_one(
             f"SELECT r.* FROM {MEMBERS} m JOIN {RUN_TABLE} r ON r.execution_id=m.current_execution_id "
             "WHERE m.batch_id=%s AND m.source_id=%s FOR UPDATE",
@@ -571,15 +582,26 @@ async def cancel(db, caller, batch_id):
 
 
 async def sweep_cleared(db, limit):
-    state = await read_control(db)
-    if not state["generation"]:
-        return 0
+    sources = await db.fetch_all(
+        f"SELECT source_id,generation FROM {CONTROL} WHERE source_id<>%s AND generation>0 "
+        "ORDER BY generation,source_id",
+        (CLEAR_SEQUENCE_SCOPE,),
+    )
+    count = 0
+    for state in sources:
+        count += await _sweep_source(db, state, limit - count)
+        if count >= limit:
+            break
+    return count
+
+
+async def _sweep_source(db, state, limit):
     async with transaction(db) as tx:
         rows = await tx.fetch_all(
-            f"SELECT * FROM {RUN_TABLE} WHERE status IN ('queued','dispatch_failed') "
+            f"SELECT * FROM {RUN_TABLE} WHERE source_id=%s AND status IN ('queued','dispatch_failed') "
             f"AND {GENERATION}<%s AND dispatch_owner='' "
             f"ORDER BY status,{GENERATION},queue_order LIMIT %s FOR UPDATE SKIP LOCKED",
-            (state["generation"], limit),
+            (state["source_id"], state["generation"], limit),
         )
         for row in rows:
             await cancel_waiting(tx, row, "cancelled_by_clear")

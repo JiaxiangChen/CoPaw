@@ -2,7 +2,7 @@
 """启动前只读校验实际使用的字段，不创建或更新业务表。"""
 
 REQUIRED_COLUMNS = {
-    "swe_cron_temp_queue_control": "id paused generation cleared_by cleared_at",
+    "swe_cron_temp_queue_control": "source_id paused generation cleared_by cleared_at",
     "swe_cron_temp_queue_requests": (
         "request_pk request_id request_scope request_hash entry_point actor_id remote_ip "
         "accepted_generation accepted_at item_count next_item_index status lease_owner lease_until"
