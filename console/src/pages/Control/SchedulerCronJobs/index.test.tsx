@@ -96,6 +96,36 @@ beforeEach(() => {
   });
 });
 
+it("工具栏组合筛选并在清除后恢复完整列表", async () => {
+  const enabled = {
+    ...job,
+    id: "other-ID",
+    name: "批次日报",
+    enabled: true,
+    dispatch_state: "batch_paused",
+  } as const;
+  vi.mocked(request).mockResolvedValue({
+    items: [job, enabled],
+    next_cursor: null,
+  });
+  render(<SchedulerCronJobsPage />);
+  await screen.findByText("批次日报");
+  const filters = screen.getByRole("group", { name: "定时任务筛选" });
+  const search = within(filters).getByRole("textbox", {
+    name: "搜索任务名称或 ID",
+  });
+  const select = within(filters).getByRole("combobox", { name: "任务开关" });
+  fireEvent.mouseDown(select.closest(".ant-select-selector")!);
+  fireEvent.click(await screen.findByText("已启用", { exact: true }));
+  expect(screen.queryByText("新版任务")).toBeNull();
+  fireEvent.change(search, { target: { value: "other-id" } });
+  expect(screen.getByText("批次日报")).toBeVisible();
+  fireEvent.change(search, { target: { value: "未匹配" } });
+  fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+  expect(screen.getByText("新版任务")).toBeVisible();
+  expect(search).toHaveValue("");
+}, 20000);
+
 it("编辑读取最新详情后同步列表排程，不保留旧列表10点而表单9点", async () => {
   const listed = { ...job, schedule: { ...job.schedule, cron: "0 10 * * *" } };
   vi.mocked(request).mockImplementation(async (url) => {

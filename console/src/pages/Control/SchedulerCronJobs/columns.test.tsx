@@ -44,7 +44,7 @@ function column(key: string): ColumnType<ManagedJob> {
   }).find((item) => item.key === key)! as ColumnType<ManagedJob>;
 }
 
-it("仅保留八个管理列，不继承旧页面的技术字段", () => {
+it("管理列包括可排序的创建时间和更新时间", () => {
   const columns = createManagedColumns({
     t: ((key: string) => key) as TFunction,
     models: { options: [], tenantDefaultLabel: "默认模型" },
@@ -61,8 +61,33 @@ it("仅保留八个管理列，不继承旧页面的技术字段", () => {
     "dispatch_state",
     "management_status",
     "last_status",
+    "created_at",
+    "updated_at",
     "action",
   ]);
+  expect(typeof column("created_at").sorter).toBe("function");
+  expect(typeof column("updated_at").sorter).toBe("function");
+});
+
+it("两个时间列分别比较实际 UTC 时刻", () => {
+  const first = {
+    ...job("ordinary", false),
+    created_at: "2026-12-01T08:00:00+08:00",
+    updated_at: "2026-12-01T09:00:00Z",
+  };
+  const later = {
+    ...job("ordinary", false),
+    created_at: "2026-12-01T01:00:00Z",
+    updated_at: "2026-12-01T10:00:00+08:00",
+  };
+  const created = column("created_at").sorter;
+  const updated = column("updated_at").sorter;
+  expect(typeof created === "function" && created(first, later)).toBeLessThan(
+    0,
+  );
+  expect(
+    typeof updated === "function" && updated(first, later),
+  ).toBeGreaterThan(0);
 });
 
 it("名称和ID各自复制完整原文，不复制截断值", async () => {

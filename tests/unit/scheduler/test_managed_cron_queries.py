@@ -341,6 +341,32 @@ PATH = "/api/scheduler/cron/jobs"
 
 
 @pytest.mark.asyncio
+async def test_job_list_and_detail_include_definition_timestamps(
+    client,
+    database,
+):
+    database.conn.execute(
+        "ALTER TABLE swe_cron_jobs_v2 ADD COLUMN created_at TEXT",
+    )
+    database.conn.execute(
+        "ALTER TABLE swe_cron_jobs_v2 ADD COLUMN updated_at TEXT",
+    )
+    database.add("dated-job")
+    database.conn.execute(
+        "UPDATE swe_cron_jobs_v2 SET created_at='2026-11-30 16:30:00',"
+        "updated_at='2026-12-01 02:15:00' WHERE job_id='dated-job'",
+    )
+    listing = await client.get(PATH, headers=HEADERS)
+    detail = await client.get(f"{PATH}/dated-job", headers=HEADERS)
+    assert listing.status_code == detail.status_code == 200
+    created = "2026-11-30T16:30:00Z"
+    updated = "2026-12-01T02:15:00Z"
+    for job in (listing.json()["items"][0], detail.json()):
+        assert job["created_at"].replace("+00:00", "Z") == created
+        assert job["updated_at"].replace("+00:00", "Z") == updated
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("include_deleted", [False, True])
 async def test_list_separates_current_children_from_distribution_history(
     client,

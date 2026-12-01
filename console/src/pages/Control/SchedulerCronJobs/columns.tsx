@@ -9,7 +9,12 @@ import type { ExecutionModelOption } from "@/hooks/useExecutionModelOptions";
 import { isBroadcastChildJob } from "../CronJobs/components/columns";
 import { isBatchDispatchMode, MODE_LABELS, scheduleLabel } from "./helpers";
 import { dateRangeLabel, isDatePause } from "./dateRange";
-import { managementLabel, schedulingReasons } from "./presentation";
+import {
+  beijingRunTime,
+  managedTimeValue,
+  managementLabel,
+  schedulingReasons,
+} from "./presentation";
 import { ExecutionResult, TaskIdentity } from "./ManagedJobCells";
 import styles from "../CronJobs/index.module.less";
 import layout from "./management.module.less";
@@ -294,6 +299,22 @@ export function createManagedColumns({
       width: 130,
       render: (_, job) => <ExecutionResult job={job} />,
     },
+    ...(
+      [
+        ["created_at", "创建时间"],
+        ["updated_at", "更新时间"],
+      ] as const
+    ).map(([key, title]) => ({
+      title,
+      key,
+      dataIndex: key,
+      width: 168,
+      sorter: (a: ManagedJob, b: ManagedJob) =>
+        (managedTimeValue(a[key]) ?? 0) - (managedTimeValue(b[key]) ?? 0),
+      render: (value?: string | null) => (
+        <span className={layout.dateRange}>{beijingRunTime(value)}</span>
+      ),
+    })),
     actions,
   ];
 }

@@ -63,6 +63,8 @@ export type ManagedCronSpec = Omit<CronJobSpecInput, "id" | "schedule"> & {
 };
 
 export interface ManagedJob extends CronJobSpecOutput {
+  created_at?: string | null;
+  updated_at?: string | null;
   has_distributed_children?: boolean;
   has_undeleted_children?: boolean;
   run_date_range?: ManagedRunDateRange | null;

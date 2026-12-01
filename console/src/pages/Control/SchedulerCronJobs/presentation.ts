@@ -1,5 +1,23 @@
 import type { ManagedJob } from "@/api/types/schedulerCron";
 
+export const SCHEDULING_STATES = [
+  "可调度",
+  "未到生效日期",
+  "已过期",
+  "本任务已停用",
+  "本任务已暂停",
+  "未读过多自动暂停",
+  "批入口已暂停",
+  "已删除",
+] as const;
+
+export interface ManagedListFilters {
+  keyword?: string;
+  enabled?: "enabled" | "disabled";
+  scheduling?: string;
+  created?: [string, string];
+}
+
 export const MANAGEMENT_LABELS: Record<string, string> = {
   ready: "正常",
   creating: "创建中",
@@ -27,13 +45,15 @@ export function managementLabel(value: string) {
     (value?.endsWith("_failed") ? "操作失败" : "处理中")
   );
 }
+const BEIJING_DAY = new Intl.DateTimeFormat("en", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 export function beijingDay(now = new Date()) {
-  const parts = new Intl.DateTimeFormat("en", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(now);
+  const parts = BEIJING_DAY.formatToParts(now);
   return ["year", "month", "day"]
     .map((key) => parts.find((p) => p.type === key)?.value)
     .join("-");
@@ -53,13 +73,19 @@ export function schedulingReasons(job: ManagedJob, today = beijingDay()) {
   if (job.dispatch_state === "batch_paused") result.push("批入口已暂停");
   return result.length ? result : ["可调度"];
 }
-export function beijingRunTime(value?: string | null) {
-  if (!value) return "未记录";
+export function managedTimeValue(value?: string | null) {
+  if (!value) return null;
   // 新版状态时间是 UTC；无偏移的持久时间也按 UTC 解读。
-  const date = new Date(
+  const time = Date.parse(
     /[zZ]$|[+-]\d\d:\d\d$/.test(value) ? value : `${value.replace(" ", "T")}Z`,
   );
-  if (Number.isNaN(date.getTime())) return "时间格式异常";
+  return Number.isFinite(time) ? time : null;
+}
+
+export function beijingRunTime(value?: string | null) {
+  if (!value) return "未记录";
+  const time = managedTimeValue(value);
+  if (time === null) return "时间格式异常";
   return new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai",
     year: "numeric",
@@ -70,6 +96,38 @@ export function beijingRunTime(value?: string | null) {
     second: "2-digit",
     hourCycle: "h23",
   })
-    .format(date)
+    .format(time)
     .replace(/\//g, "-");
+}
+
+export function filterManagedJobs(
+  jobs: ManagedJob[],
+  filters: ManagedListFilters,
+  today = beijingDay(),
+) {
+  const keyword = filters.keyword?.trim().toLowerCase();
+  const scheduling = filters.scheduling;
+  return jobs.filter((job) => {
+    if (
+      keyword &&
+      !job.name.toLowerCase().includes(keyword) &&
+      !job.id.toLowerCase().includes(keyword)
+    )
+      return false;
+    if (filters.enabled && job.enabled !== (filters.enabled === "enabled"))
+      return false;
+    if (scheduling?.startsWith("mode:")) {
+      if (scheduling !== `mode:${job.dispatch_state}`) return false;
+    } else if (
+      scheduling &&
+      !schedulingReasons(job, today).includes(scheduling)
+    ) {
+      return false;
+    }
+    if (!filters.created) return true;
+    const timestamp = managedTimeValue(job.created_at);
+    if (timestamp === null) return false;
+    const day = beijingDay(new Date(timestamp));
+    return day >= filters.created[0] && day <= filters.created[1];
+  });
 }
