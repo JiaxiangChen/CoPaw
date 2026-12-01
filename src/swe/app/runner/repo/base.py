@@ -312,6 +312,60 @@ class BaseChatRepository(ABC):
             raise ValueError("Invalid chat pagination cursor")
         return version, (timestamp, chat_id)
 
+    async def search_titles(
+        self,
+        *,
+        query,
+        user_id,
+        source_id,
+        agent_id,
+        limit,
+        cursor=None,
+    ):
+        from ..chat_search import (
+            ChatSearchPage,
+            decode_cursor,
+            encode_cursor,
+            search_scope,
+        )
+
+        scope = search_scope(
+            query,
+            user_id,
+            source_id,
+            agent_id,
+            getattr(getattr(self, "scope", None), "values", None),
+        )
+        boundary = (
+            self._decode_cursor(decode_cursor(cursor, scope))[1]
+            if cursor
+            else None
+        )
+        chats = self.sort_chats_by_recency(
+            await self.filter_chats(user_id=user_id, channel="console"),
+        )
+        chats = [
+            chat
+            for chat in chats
+            if query.lower() in chat.name.lower()
+            and (chat.meta.get("source_id") or source_id) == source_id
+            and (chat.meta.get("agent_id") or agent_id) == agent_id
+            and chat.meta.get("session_kind") != "task"
+            and (boundary is None or self._recency_sort_key(chat) < boundary)
+        ]
+        items = chats[:limit]
+        return ChatSearchPage(
+            items=[ChatSummary.from_chat(chat) for chat in items],
+            next_cursor=(
+                encode_cursor(
+                    scope,
+                    self._encode_cursor(self._recency_sort_key(items[-1])),
+                )
+                if len(chats) > limit
+                else None
+            ),
+        )
+
     async def list_summaries(
         self,
         *,

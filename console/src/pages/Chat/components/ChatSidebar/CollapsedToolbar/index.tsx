@@ -1,5 +1,6 @@
 import React from "react";
 import { Tooltip } from "antd";
+import { Search } from "lucide-react";
 import { NewChatIcon, TasksIcon, HistoryIcon } from "./icons";
 import Style from "./style";
 
@@ -10,6 +11,7 @@ export interface CollapsedToolbarProps {
   onIconClick: (panel: PanelType) => void;
   onNewChat: () => void;
   taskBadgeCount?: number;
+  onSearch?: () => void;
 }
 
 export default function CollapsedToolbar({
@@ -17,6 +19,7 @@ export default function CollapsedToolbar({
   onIconClick,
   onNewChat,
   taskBadgeCount = 0,
+  onSearch,
 }: CollapsedToolbarProps) {
   const handleNewChat = () => {
     onNewChat();
@@ -51,6 +54,19 @@ export default function CollapsedToolbar({
               <NewChatIcon active={false} />
             </button>
           </Tooltip>
+
+          {onSearch && (
+            <Tooltip title="搜索会话" placement="right">
+              <button
+                className="collapsed-toolbar-icon-btn"
+                onClick={onSearch}
+                type="button"
+                aria-label="搜索会话"
+              >
+                <Search size={18} />
+              </button>
+            </Tooltip>
+          )}
 
           {/* Tasks */}
           <Tooltip

@@ -177,6 +177,65 @@ class MetadataCatalog(BaseChatRepository):
         )
         return int(row["total"])
 
+    async def search_titles(
+        self,
+        *,
+        query,
+        user_id,
+        source_id,
+        agent_id,
+        limit,
+        cursor=None,
+    ):
+        from ..runner.chat_search import (
+            ChatSearchPage,
+            decode_cursor,
+            encode_cursor,
+            search_scope,
+        )
+
+        scope = search_scope(
+            query, user_id, source_id, agent_id, self.scope.values
+        )
+        where, params = self._where(user_id=user_id, channel="console")
+        escaped = (
+            query.lower()
+            .replace("!", "!!")
+            .replace("%", "!%")
+            .replace("_", "!_")
+        )
+        where += " AND LOWER(c.title) LIKE %s ESCAPE '!'"
+        params.append("%" + escaped + "%")
+        where += " AND COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.metadata_text, '$.session_kind')) AS BINARY), '') <> 'task'"
+        if cursor:
+            version, (stamp, key) = self._decode_cursor(
+                decode_cursor(cursor, scope)
+            )
+            if version != "v2":
+                raise ValueError("Invalid chat search cursor")
+            where += " AND (c.updated_at<%s OR (c.updated_at=%s AND c.external_chat_key<%s))"
+            params.extend(
+                [_sql_time(stamp), _sql_time(stamp), chat_key_bytes(key)]
+            )
+        rows = await self.db.fetch_all(
+            self.select_summary
+            + where
+            + " ORDER BY c.updated_at DESC,c.external_chat_key DESC LIMIT %s",
+            (*params, limit + 1),
+        )
+        items = [self._summary(row) for row in rows[:limit]]
+        return ChatSearchPage(
+            items=items,
+            next_cursor=(
+                encode_cursor(
+                    scope,
+                    self._encode_cursor(self._recency_sort_key(items[-1])),
+                )
+                if len(rows) > limit
+                else None
+            ),
+        )
+
     async def list_summaries(
         self,
         *,
