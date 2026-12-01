@@ -1569,6 +1569,7 @@ class ToolGuardMixin:
         hook: dict[str, Any] | None = None,
     ) -> NoReturn:
         """Record a terminal pre-tool stop and cancel peer tool calls."""
+        self._take_pre_tool_hook_metadata(str(tool_call.get("id") or ""))
         self._observe_guard_decision(
             tool_call,
             "rejected",
