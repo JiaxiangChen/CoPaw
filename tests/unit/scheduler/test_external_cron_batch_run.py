@@ -48,6 +48,14 @@ async def test_external_batch_enqueues_parent_and_children(callback_setup):
     parent = await create_source(callback_setup, "batch_enabled")
     job_id = parent["job_id"]
     distribution = await BroadcastStore(db).submit(caller, job_id, payload())
+    async with batch_client(db) as client:
+        blocked = await client.post(
+            PATH,
+            json={"jobId": job_id},
+            headers=HEADERS,
+        )
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"] == "cron_broadcast_in_progress"
     await BroadcastProcessor(
         db,
         management.resources,

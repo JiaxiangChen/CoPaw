@@ -24,6 +24,8 @@ const BATCH_RUN_ERRORS: Record<string, string> = {
   job_outside_date_range: "当前日期不在任务可执行区间",
   job_not_eligible: "当前没有符合条件的批成员",
   job_not_ready: "任务尚未就绪",
+  cron_broadcast_in_progress: "子任务分发中，请在分发结束后重试",
+  cron_batch_delete_in_progress: "子任务删除中，请在删除处理结束后重试",
   cron_managed_runtime_not_ready: "Scheduler 后台未就绪",
   cron_batch_run_unavailable: "批调度服务暂不可用",
 };

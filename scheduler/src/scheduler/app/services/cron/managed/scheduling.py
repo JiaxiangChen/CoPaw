@@ -13,12 +13,12 @@ from .callback_contract import (
     trigger_times,
 )
 from .contracts import ManagedCronNotFound
-from .definition import canonical
+from .definition import canonical, request_hash
 from .dispatch_state_store import CONTROLS
-from .distribution import _children
+from .distribution import TASKS, _children
 from .executions import ExecutionConflict, ExecutionRequest, ExecutionStore
 from .identity import CallerIdentity, identity_value
-from .operations import IDENTITY_FIELDS, WHERE_JOB
+from .operations import IDENTITY_FIELDS, JOURNAL, WHERE_JOB
 from .batch_order import ordered_members
 from .repository import ManagedCronRepository
 from .storage import insert, transaction
@@ -355,9 +355,10 @@ class ManagedSchedulingService:
             reason = observation.calendar["skipped"]
         if observation.kind != "batch":
             return reason
+        key = tuple(root[name] for name in IDENTITY_FIELDS)
         control = await tx.fetch_one(
             f"SELECT state FROM {CONTROLS} WHERE {WHERE_JOB}",
-            tuple(root[name] for name in IDENTITY_FIELDS),
+            key,
         )
         state = control["state"] if control else root["state_dispatch_state"]
         if state == "batch_paused":
@@ -367,7 +368,21 @@ class ManagedSchedulingService:
             and state != "batch_enabled"
         ):
             return reason or "job_not_in_batch_mode"
-        return reason
+        if reason:
+            return reason
+        active_key = request_hash(key)
+        if await tx.fetch_one(
+            f"SELECT task_id FROM {TASKS} WHERE active_key=%s",
+            (active_key,),
+        ):
+            return "cron_broadcast_in_progress"
+        if await tx.fetch_one(
+            f"SELECT operation_id FROM {JOURNAL} WHERE active_key=%s "
+            "AND action='batch_delete' AND status IN ('pending','running')",
+            (active_key,),
+        ):
+            return "cron_batch_delete_in_progress"
+        return None
 
     @staticmethod
     def _gate(root, binding, physical, now):
