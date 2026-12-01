@@ -138,9 +138,14 @@ def test_provider_diagnostics_extracts_safe_fields():
     error = RuntimeError("api_key=supersecret upstream failed")
     error.status_code = 429
     error.request_id = "req-abc_123"
+    error.body = {"error": {"type": "rate_limit_error", "code": "429"}}
     fields = _provider_diagnostics(error)
     assert fields["provider_http_status"] == 429
     assert fields["provider_request_id"] == "req-abc_123"
+    assert fields["provider_error_summary"] == (
+        "RuntimeError: rate_limit_error: 429"
+    )
+    # 原始异常文本可能回显请求正文，不得进入观测元数据。
     assert "supersecret" not in fields["provider_error_summary"]
 
 
@@ -153,6 +158,7 @@ def test_provider_diagnostics_reads_headers_and_bounds_summary():
     fields = _provider_diagnostics(error)
     assert fields["provider_http_status"] == 502
     assert fields["provider_request_id"] == "gateway-1"
+    assert fields["provider_error_summary"] == "RuntimeError"
     assert len(fields["provider_error_summary"]) <= 256
 
 
@@ -333,3 +339,33 @@ def test_record_model_request_failure_closes_the_last_attempt():
     assert span.ended["error_type"] == "RuntimeError"
     assert span.ended["provider_http_status"] == 500
     assert span.ended["phase"] == "model_request"
+
+
+def test_record_model_request_failure_accepts_explicit_call():
+    scope = _current_call_context()
+    span = _FakeSpan()
+    call = _ModelCall(_FakeHandle(scope), count_requests=True)
+    call.request = _ModelRequest(span)
+    error = RuntimeError("final failure")
+    error.status_code = 500
+
+    # 模拟在 call.bind() 作用域之外捕获异常。
+    record_model_request_failure(error, call=call)
+
+    assert span.ended["provider_http_status"] == 500
+
+
+def test_request_end_prefers_its_own_capture_state():
+    handle = SimpleNamespace(_base={"streaming": False})
+    ended = {}
+
+    def end(**attributes):
+        ended.update(attributes)
+        return True
+
+    handle.end = end
+    request = _ModelRequest(handle)
+    request.capture = SimpleNamespace(finish=lambda _complete: "dropped")
+    request.end(status="failed", model_io_state="saved")
+
+    assert ended["model_io_state"] == "dropped"

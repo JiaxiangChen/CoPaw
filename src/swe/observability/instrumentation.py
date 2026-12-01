@@ -661,7 +661,7 @@ class _ModelRequest:
                 attributes.get("status") == "succeeded",
             )
             if state is not None:
-                attributes.setdefault("model_io_state", state)
+                attributes["model_io_state"] = state
         self.span.end(
             metrics=self.metrics,
             **{"model_key_source": "request_fallback", **self.response},
@@ -770,24 +770,49 @@ def _provider_diagnostics(error: Exception | None) -> dict[str, Any]:
                 request_id = None
     if isinstance(request_id, str) and _TOKEN_PATTERN.fullmatch(request_id):
         fields["provider_request_id"] = request_id
-    try:
-        from ..tracing.sanitizer import sanitize_trace_value
-
-        summary = sanitize_trace_value(str(error), max_bytes=256).value
-    except Exception:
-        summary = None
-    if isinstance(summary, str) and summary:
+    summary = _provider_error_summary(error)
+    if summary:
         fields["provider_error_summary"] = summary
     return fields
 
 
-def record_model_request_failure(error: Exception) -> None:
+def _provider_error_summary(error: Exception) -> str:
+    """构造结构化错误摘要，只保留异常类型与 Provider 错误码。
+
+    原始异常文本可能回显请求正文，按观测元数据边界不得落库。
+    """
+    parts = [type(error).__name__]
+    code = getattr(error, "code", None)
+    if isinstance(code, str) and code and _TOKEN_PATTERN.fullmatch(code):
+        parts.append(code)
+    body = getattr(error, "body", None)
+    detail = body.get("error") if isinstance(body, dict) else None
+    if isinstance(detail, dict):
+        for key in ("type", "code"):
+            value = detail.get(key)
+            if (
+                isinstance(value, str)
+                and value
+                and _TOKEN_PATTERN.fullmatch(value)
+                and value not in parts
+            ):
+                parts.append(value)
+    return ": ".join(dict.fromkeys(parts))[:256]
+
+
+def record_model_request_failure(
+    error: Exception,
+    *,
+    call: Any = None,
+) -> None:
     """Close the current request attempt with provider diagnostics.
 
     重试耗尽时 RetryChatModel 不再回调 retry，需要在此结束最后一次请求
-    Attempt，才能把 Provider 状态与脱敏摘要附加到正确尝试上。
+    Attempt，才能把 Provider 状态与脱敏摘要附加到正确尝试上。调用方在
+    ``call.bind()`` 之外捕获异常时必须显式传入 call，因为 ContextVar 已
+    在该作用域退出时恢复。
     """
-    call = _current_model_call.get()
+    call = call if call is not None else _current_model_call.get()
     if call is None or call.request is None:
         return
     if call.request.span._ended:
@@ -1083,7 +1108,7 @@ class ObservabilityModelWrapper:
             call.end(status="cancelled")
             raise
         except Exception as exc:
-            record_model_request_failure(exc)
+            record_model_request_failure(exc, call=call)
             call.end(
                 status="failed",
                 technical_status="ERROR",
@@ -1113,7 +1138,7 @@ class ObservabilityModelWrapper:
             call.end(status="cancelled")
             raise
         except Exception as exc:
-            record_model_request_failure(exc)
+            record_model_request_failure(exc, call=call)
             call.end(
                 status="failed",
                 technical_status="ERROR",

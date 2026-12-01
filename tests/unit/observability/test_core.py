@@ -817,6 +817,67 @@ async def test_model_wrapper_records_model_call_exception_without_details(
 
 
 @pytest.mark.asyncio
+async def test_model_wrapper_records_provider_diagnostics_on_final_attempt(
+    monkeypatch,
+):
+    stream = io.StringIO()
+    emitter = JsonlEmitter(EmitterConfig(), stream=stream)
+    monkeypatch.setattr(
+        "swe.observability.instrumentation.default_emitter",
+        lambda: emitter,
+    )
+
+    class ProviderError(RuntimeError):
+        status_code = 429
+        request_id = "req-provider-1"
+        body = {"error": {"type": "rate_limit_error", "code": "429"}}
+
+    class Model:
+        model_name = "retry-model"
+        stream = False
+
+        async def __call__(self, *_args, **_kwargs):
+            raise ProviderError("private provider detail")
+
+    async def on_attempt(index, streaming):
+        record_model_request_attempt(index, streaming=streaming)
+
+    retried = RetryChatModel(
+        Model(),
+        retry_config=RetryConfig(enabled=False, max_retries=1),
+        rate_limit_config=RateLimitConfig(max_qpm=0),
+        on_request_attempt=on_attempt,
+    )
+    context = Observability().admit_run(
+        scope=Scope("svc", "src", "tenant", "agent"),
+        enabled=True,
+    )
+    with bind_context(Observability().start_attempt(context)):
+        with pytest.raises(ProviderError):
+            await ObservabilityModelWrapper(
+                retried,
+                provider_key="provider",
+                model_key="retry-model",
+            )([])
+
+    assert emitter.close() == 0
+    payload = stream.getvalue()
+    records = [json.loads(line) for line in payload.splitlines()]
+    request_end = next(
+        record
+        for record in records
+        if record["event_name"] == "span.ended"
+        and record["operation"] == "request_attempt"
+    )
+    assert request_end["provider_http_status"] == 429
+    assert request_end["provider_request_id"] == "req-provider-1"
+    assert request_end["provider_error_summary"] == (
+        "ProviderError: rate_limit_error: 429"
+    )
+    assert "private provider detail" not in payload
+
+
+@pytest.mark.asyncio
 async def test_model_wrapper_records_stream_iteration_exception_and_closes_source(
     monkeypatch,
 ):

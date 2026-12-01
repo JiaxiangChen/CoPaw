@@ -2017,6 +2017,17 @@ class ToolGuardMixin:
                 ),
             )
             return hook_result
+        hook_metadata = self._take_pre_tool_hook_metadata(
+            str(tool_call.get("id") or ""),
+        )
+        if hook_metadata is not None and hook_metadata.get("failed") is True:
+            # 失败放行的 Hook handler 没有短路工具，但仍需记录自身故障。
+            self._observe_guard_decision(
+                tool_call,
+                "failed",
+                reason_code="hook_failure",
+                hook=hook_metadata,
+            )
         if await self._acting_policy_denial(
             tool_call,
             tool_name,
