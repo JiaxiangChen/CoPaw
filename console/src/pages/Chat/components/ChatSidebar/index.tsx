@@ -170,6 +170,7 @@ export default function ChatSidebar(props: ChatSidebarProps) {
   const { selectedAgent, setSelectedAgent } = useAgentStore();
   const bbk = useIframeStore((state) => state.bbk);
   const source = useIframeStore((state) => state.source);
+  const userId = useIframeStore((state) => state.userId);
   const isOriginY = useIframeStore((state) => state.isOriginY);
   const isOperationGuideContext =
     bbk === OPERATION_GUIDE_BBK && source === OPERATION_GUIDE_SOURCE;
@@ -432,6 +433,7 @@ export default function ChatSidebar(props: ChatSidebarProps) {
           />
           {searchOpen && (
             <ChatSearchModal
+              key={JSON.stringify([source, userId, selectedAgent])}
               open={searchOpen}
               onClose={() => setSearchOpen(false)}
               onOpenChat={handleSessionClick}
@@ -587,6 +589,7 @@ export default function ChatSidebar(props: ChatSidebarProps) {
       </div>
       {searchOpen && (
         <ChatSearchModal
+          key={JSON.stringify([source, userId, selectedAgent])}
           open={searchOpen}
           onClose={() => setSearchOpen(false)}
           onOpenChat={handleSessionClick}

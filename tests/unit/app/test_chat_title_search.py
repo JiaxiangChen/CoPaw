@@ -41,13 +41,13 @@ async def test_title_search_scopes_pages_and_reflects_mutations():
             chat("d", "Old other", agent="other"),
         ],
     )
-    args = dict(
-        query="Old",
-        user_id="alice",
-        source_id="source",
-        agent_id="agent",
-        limit=1,
-    )
+    args = {
+        "query": "Old",
+        "user_id": "alice",
+        "source_id": "source",
+        "agent_id": "agent",
+        "limit": 1,
+    }
     first = await repo.search_titles(**args)
     assert [item.id for item in first.items] == ["b"]
     second = await repo.search_titles(**args, cursor=first.next_cursor)
@@ -62,7 +62,9 @@ async def test_title_search_scopes_pages_and_reflects_mutations():
     assert [item.id for item in (await repo.search_titles(**args)).items] == []
     assert [
         item.id
-        for item in (await repo.search_titles(**{**args, "query": "Renamed"})).items
+        for item in (
+            await repo.search_titles(**{**args, "query": "Renamed"})
+        ).items
     ] == ["a"]
 
 
@@ -73,7 +75,9 @@ async def test_search_api_requires_switch_and_user(monkeypatch):
     from swe.app.runner.api import ChatSearchRequest, search_chats
 
     request = SimpleNamespace(
-        state=SimpleNamespace(user_id="alice", source_id="source", agent_id="agent")
+        state=SimpleNamespace(
+            user_id="alice", source_id="source", agent_id="agent"
+        ),
     )
     workspace = SimpleNamespace(agent_id="agent")
     repo = MemoryRepository([chat("a", "Title")])
@@ -83,17 +87,50 @@ async def test_search_api_requires_switch_and_user(monkeypatch):
     monkeypatch.delenv("SWE_CHAT_SEARCH_ENABLED", raising=False)
     with pytest.raises(HTTPException) as error:
         await search_chats(
-            request, ChatSearchRequest(query="Title"), manager, workspace
+            request,
+            ChatSearchRequest(query="Title"),
+            manager,
+            workspace,
         )
     assert error.value.status_code == 404
     monkeypatch.setenv("SWE_CHAT_SEARCH_ENABLED", "true")
     result = await search_chats(
-        request, ChatSearchRequest(query="Title"), manager, workspace
+        request,
+        ChatSearchRequest(query="Title"),
+        manager,
+        workspace,
     )
     assert [item.id for item in result.items] == ["a"]
     request.state.user_id = None
     with pytest.raises(HTTPException) as error:
         await search_chats(
-            request, ChatSearchRequest(query="Title"), manager, workspace
+            request,
+            ChatSearchRequest(query="Title"),
+            manager,
+            workspace,
         )
     assert error.value.status_code == 401
+
+
+def test_search_cursor_limits_consumed_candidates():
+    from swe.app.runner.chat_search import decode_cursor, encode_cursor
+
+    cursor = encode_cursor("scope", "boundary", 999)
+    assert decode_cursor(cursor, "scope") == ("boundary", 999)
+    with pytest.raises(ValueError):
+        decode_cursor(encode_cursor("scope", "boundary", 1001), "scope")
+
+
+@pytest.mark.asyncio
+async def test_recent_search_uses_summary_paging_and_excludes_tasks():
+    repo = MemoryRepository([chat("a", "Recent"), chat("b", "Task")])
+    repo.chats[1].meta["session_kind"] = "task"
+    result = await repo.search_titles(
+        query="",
+        user_id="alice",
+        source_id="source",
+        agent_id="agent",
+        limit=1,
+    )
+    assert [item.id for item in result.items] == ["a"]
+    assert result.next_cursor is None

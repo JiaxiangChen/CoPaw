@@ -47,3 +47,45 @@ it("loads recent sessions, pages, and opens a selected session", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /Second/ }));
   expect(openChat).toHaveBeenCalledWith("session-2");
 });
+
+it("discards a delayed response when the scope changes", async () => {
+  let resolveOld!: (value: unknown) => void;
+  request.mockReset();
+  request.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveOld = resolve;
+      }),
+  );
+  request.mockResolvedValueOnce({
+    items: [
+      {
+        id: "new",
+        session_id: "new",
+        name: "New scope",
+        updated_at: "2026-01-01",
+      },
+    ],
+    next_cursor: null,
+  });
+  const renderModal = (scope: string) => (
+    <ChatSearchModal key={scope} open onClose={vi.fn()} onOpenChat={vi.fn()} />
+  );
+  const view = render(renderModal("old"));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  view.rerender(renderModal("new"));
+  expect(await screen.findByRole("button", { name: /New scope/ })).toBeTruthy();
+  resolveOld({
+    items: [
+      {
+        id: "old",
+        session_id: "old",
+        name: "Old scope",
+        updated_at: "2026-01-01",
+      },
+    ],
+    next_cursor: null,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.queryByText("Old scope")).toBeNull();
+});

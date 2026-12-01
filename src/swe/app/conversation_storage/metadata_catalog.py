@@ -189,6 +189,7 @@ class MetadataCatalog(BaseChatRepository):
     ):
         from ..runner.chat_search import (
             ChatSearchPage,
+            MAX_SEARCH_RESULTS,
             decode_cursor,
             encode_cursor,
             search_scope,
@@ -197,6 +198,31 @@ class MetadataCatalog(BaseChatRepository):
         scope = search_scope(
             query, user_id, source_id, agent_id, self.scope.values
         )
+        encoded_boundary, consumed = (
+            decode_cursor(cursor, scope) if cursor else (None, 0)
+        )
+        limit = min(limit, MAX_SEARCH_RESULTS - consumed)
+        if limit <= 0:
+            return ChatSearchPage(items=[])
+        if not query:
+            page = await self.list_summaries(
+                page_size=limit,
+                cursor=encoded_boundary,
+                user_id=user_id,
+                channel="console",
+                history_only=True,
+            )
+            return ChatSearchPage(
+                items=page.items,
+                next_cursor=(
+                    encode_cursor(
+                        scope, page.next_cursor, consumed + len(page.items)
+                    )
+                    if page.next_cursor
+                    and consumed + len(page.items) < MAX_SEARCH_RESULTS
+                    else None
+                ),
+            )
         where, params = self._where(user_id=user_id, channel="console")
         escaped = (
             query.lower()
@@ -208,9 +234,7 @@ class MetadataCatalog(BaseChatRepository):
         params.append("%" + escaped + "%")
         where += " AND COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.metadata_text, '$.session_kind')) AS BINARY), '') <> 'task'"
         if cursor:
-            version, (stamp, key) = self._decode_cursor(
-                decode_cursor(cursor, scope)
-            )
+            version, (stamp, key) = self._decode_cursor(encoded_boundary)
             if version != "v2":
                 raise ValueError("Invalid chat search cursor")
             where += " AND (c.updated_at<%s OR (c.updated_at=%s AND c.external_chat_key<%s))"
@@ -230,8 +254,10 @@ class MetadataCatalog(BaseChatRepository):
                 encode_cursor(
                     scope,
                     self._encode_cursor(self._recency_sort_key(items[-1])),
+                    consumed + len(items),
                 )
-                if len(rows) > limit
+                if consumed + len(items) < MAX_SEARCH_RESULTS
+                and len(rows) > limit
                 else None
             ),
         )
@@ -245,10 +271,15 @@ class MetadataCatalog(BaseChatRepository):
         channel=None,
         session_id=None,
         include_history_total=False,
+        history_only=False,
+        source_id=None,
+        agent_id=None,
     ):
         """Read lightweight metadata and optionally count chat history."""
         validate_summary_page(page_size, cursor)
         where, params = self._where(user_id=user_id, channel=channel)
+        if history_only:
+            where += " AND COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.metadata_text, '$.session_kind')) AS BINARY), '') <> 'task'"
         if session_id is not None:
             where += (
                 " AND s.external_session_key=%s"

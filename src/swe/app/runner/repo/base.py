@@ -324,6 +324,7 @@ class BaseChatRepository(ABC):
     ):
         from ..chat_search import (
             ChatSearchPage,
+            MAX_SEARCH_RESULTS,
             decode_cursor,
             encode_cursor,
             search_scope,
@@ -336,11 +337,34 @@ class BaseChatRepository(ABC):
             agent_id,
             getattr(getattr(self, "scope", None), "values", None),
         )
-        boundary = (
-            self._decode_cursor(decode_cursor(cursor, scope))[1]
-            if cursor
-            else None
-        )
+        boundary, consumed = None, 0
+        if cursor:
+            encoded_boundary, consumed = decode_cursor(cursor, scope)
+            boundary = self._decode_cursor(encoded_boundary)[1]
+        limit = min(limit, MAX_SEARCH_RESULTS - consumed)
+        if limit <= 0:
+            return ChatSearchPage(items=[])
+        if not query:
+            page = await self.list_summaries(
+                page_size=limit,
+                cursor=encoded_boundary if cursor else None,
+                user_id=user_id,
+                channel="console",
+                history_only=True,
+                source_id=source_id,
+                agent_id=agent_id,
+            )
+            return ChatSearchPage(
+                items=page.items,
+                next_cursor=(
+                    encode_cursor(
+                        scope, page.next_cursor, consumed + len(page.items)
+                    )
+                    if page.next_cursor
+                    and consumed + len(page.items) < MAX_SEARCH_RESULTS
+                    else None
+                ),
+            )
         chats = self.sort_chats_by_recency(
             await self.filter_chats(user_id=user_id, channel="console"),
         )
@@ -360,8 +384,10 @@ class BaseChatRepository(ABC):
                 encode_cursor(
                     scope,
                     self._encode_cursor(self._recency_sort_key(items[-1])),
+                    consumed + len(items),
                 )
-                if len(chats) > limit
+                if consumed + len(items) < MAX_SEARCH_RESULTS
+                and len(chats) > limit
                 else None
             ),
         )
@@ -375,6 +401,9 @@ class BaseChatRepository(ABC):
         channel=None,
         session_id=None,
         include_history_total=False,
+        history_only=False,
+        source_id=None,
+        agent_id=None,
     ):
         """Compatibility path; SQL repositories override with a bounded query."""
         validate_summary_page(page_size, cursor)
@@ -386,6 +415,14 @@ class BaseChatRepository(ABC):
         chats = self.sort_chats_by_recency(
             await self.filter_chats(user_id=user_id, channel=channel),
         )
+        if history_only:
+            chats = [
+                chat
+                for chat in chats
+                if chat.meta.get("session_kind") != "task"
+                and (chat.meta.get("source_id") or source_id) == source_id
+                and (chat.meta.get("agent_id") or agent_id) == agent_id
+            ]
         if session_id is not None:
             chats = [chat for chat in chats if chat.session_id == session_id]
         history_total = (
