@@ -28,14 +28,19 @@ export default function ChatSearchModal({
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const version = useRef(0);
+  const controller = useRef<AbortController | null>(null);
 
   const load = async (value: string, next?: string) => {
     const current = ++version.current;
+    controller.current?.abort();
+    const abort = new AbortController();
+    controller.current = abort;
     setLoading(true);
     setFailed(false);
     try {
       const page = await request<SearchPage>("/chats/-/search", {
         method: "POST",
+        signal: abort.signal,
         body: JSON.stringify({
           query: value.trim(),
           limit: 20,
@@ -61,15 +66,19 @@ export default function ChatSearchModal({
   useEffect(() => {
     if (!open) {
       ++version.current;
+      controller.current?.abort();
       setQuery("");
       setItems([]);
       setCursor(null);
       return;
     }
+    setItems([]);
+    setCursor(null);
     const timer = window.setTimeout(() => void load(query), 250);
     return () => {
       window.clearTimeout(timer);
       ++version.current;
+      controller.current?.abort();
     };
   }, [open, query]);
 
