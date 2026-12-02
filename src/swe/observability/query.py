@@ -38,6 +38,30 @@ def _request_tenant_id(request: Request) -> str:
     return str(value)
 
 
+async def _workspace_for_run(request: Request, run: dict[str, Any]):
+    """Resolve the Run owner's workspace after the Run's Source is authorized."""
+    from ..app.runner.api import get_workspace
+    from ..config.context import resolve_runtime_tenant_id, tenant_context
+    from .identity import same_tenant_scope
+
+    source = _population_identity(run.get("source_key"))
+    tenant = _population_identity(run.get("tenant_key"))
+    agent = _population_identity(run.get("agent_key"))
+    if (
+        source not in _authorized_sources(request, None)
+        or not tenant
+        or not agent
+    ):
+        raise HTTPException(status_code=404, detail="Not found")
+    if same_tenant_scope(tenant, _request_tenant_id(request), source):
+        return await get_workspace(request, agent_id=agent)
+    with tenant_context(tenant_id=tenant, source_id=source):
+        return await request.app.state.multi_agent_manager.get_agent(
+            agent,
+            tenant_id=resolve_runtime_tenant_id(tenant, source),
+        )
+
+
 router = APIRouter(prefix="/agent-observability", tags=["agent-observability"])
 _MAX_PAGE_SIZE = 200
 _MAX_EVENT_PAGE_SIZE = 500
@@ -1301,7 +1325,6 @@ async def run_detail(
             service_unit_id=service_unit_id(),
             run_id=run_id,
             source_ids=sources,
-            tenant_id=_request_tenant_id(request),
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -1392,7 +1415,6 @@ async def search_run_spans(
             service_unit_id=service_unit_id(),
             run_id=run_id,
             source_ids=sources,
-            tenant_id=_request_tenant_id(request),
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -1493,7 +1515,6 @@ async def run_events(
             service_unit_id=service_unit_id(),
             run_id=run_id,
             source_ids=sources,
-            tenant_id=_request_tenant_id(request),
         )
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -2189,9 +2210,7 @@ async def _load_evidence_item(
     occurrence_no = reference.get("occurrence_id")
     if history is None:
         try:
-            from ..app.runner.api import get_workspace
-
-            workspace = await get_workspace(request)
+            workspace = await _workspace_for_run(request, run)
             history = getattr(
                 getattr(workspace, "conversation_storage", None),
                 "history",
@@ -2416,7 +2435,6 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     reference: str | None = None,
 ):
     from ..app.conversation_storage.runtime import resolved_scope
-    from ..app.runner.api import get_workspace
     from ..content.store import (
         ContentIdentityMismatch,
         ContentScope,
@@ -2442,7 +2460,6 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
         service_unit_id=service_unit_id(),
         run_id=run_id,
         source_ids=_authorized_sources(request, None),
-        tenant_id=_request_tenant_id(request),
     )
     if run is None:
         raise HTTPException(status_code=404, detail="Not found")
@@ -2460,10 +2477,7 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
         return value.decode("utf-8") if isinstance(value, bytes) else value
 
     try:
-        workspace = await get_workspace(
-            request,
-            agent_id=text(run.get("agent_key")),
-        )
+        workspace = await _workspace_for_run(request, run)
         scope = resolved_scope(
             workspace,
             service_unit_id=text(run.get("service_unit_key")),
@@ -2667,7 +2681,6 @@ async def span_evidence(
             service_unit_id=service_unit_id(),
             run_id=run_id,
             source_ids=sources,
-            tenant_id=_request_tenant_id(request),
         )
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -2785,7 +2798,6 @@ async def run_assets(
             service_unit_id=service_unit_id(),
             run_id=run_id,
             source_ids=sources,
-            tenant_id=_request_tenant_id(request),
         )
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -2850,7 +2862,6 @@ async def span_ancestors(
             service_unit_id=service_unit_id(),
             run_id=run_id,
             source_ids=sources,
-            tenant_id=_request_tenant_id(request),
         )
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")

@@ -11,6 +11,7 @@ type SessionItem = {
   chat_id: string;
   session_id: string;
   title: string;
+  tenant_id: string;
   agent_id: string;
   source_id: string;
   updated_at: string;
@@ -22,6 +23,14 @@ type SessionList = {
   history_total: number | null;
 };
 const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
+const timelineUrl = (item: SessionItem, embedded: string) => {
+  const query = new URLSearchParams(embedded);
+  if (item.tenant_id) query.set("tenant_id", item.tenant_id);
+  if (item.agent_id) query.set("agent_id", item.agent_id);
+  return `/agent-observability/sessions/${encodeURIComponent(
+    item.chat_id,
+  )}?${query}`;
+};
 
 export default function Sessions() {
   const source = useIframeStore((s) => s.source);
@@ -85,12 +94,7 @@ function SessionListView({
           !value.next_cursor &&
           !cursor
         ) {
-          navigate(
-            `/agent-observability/sessions/${encodeURIComponent(
-              value.items[0].chat_id,
-            )}${embedded}`,
-            { replace: true },
-          );
+          navigate(timelineUrl(value.items[0], embedded), { replace: true });
           return;
         }
         setList(value);
@@ -175,7 +179,9 @@ function SessionListView({
       ) : (
         <>
           <Table<SessionItem>
-            rowKey="chat_id"
+            rowKey={(item) =>
+              JSON.stringify([item.tenant_id, item.agent_id, item.chat_id])
+            }
             dataSource={list.items}
             pagination={false}
             scroll={{ x: 880 }}
@@ -183,21 +189,12 @@ function SessionListView({
               tabIndex: 0,
               "aria-label": `打开会话 ${item.chat_id}`,
               className: styles.runRow,
-              onClick: () =>
-                navigate(
-                  `/agent-observability/sessions/${encodeURIComponent(
-                    item.chat_id,
-                  )}${embedded}`,
-                ),
+              onClick: () => navigate(timelineUrl(item, embedded)),
               onKeyDown: (event) => {
                 if (event.target !== event.currentTarget) return;
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
-                  navigate(
-                    `/agent-observability/sessions/${encodeURIComponent(
-                      item.chat_id,
-                    )}${embedded}`,
-                  );
+                  navigate(timelineUrl(item, embedded));
                 }
               },
             })}
@@ -223,6 +220,7 @@ function SessionListView({
                   <span className={styles.mono}>{item.session_id}</span>
                 ),
               },
+              { title: "租户", dataIndex: "tenant_id" },
               { title: "Source", dataIndex: "source_id" },
               { title: "Agent", dataIndex: "agent_id" },
               {

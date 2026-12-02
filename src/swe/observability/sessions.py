@@ -56,6 +56,7 @@ class SessionItem(BaseModel):
     chat_id: str
     session_id: str
     title: str
+    tenant_id: str = ""
     agent_id: str
     source_id: str
     updated_at: datetime
@@ -137,6 +138,7 @@ def _session_item(chat: Any, scope: Any) -> SessionItem:
         chat_id=str(chat.id),
         session_id=str(chat.session_id),
         title=str(chat.name or ""),
+        tenant_id=str(scope.tenant_id),
         agent_id=str(scope.agent_id),
         source_id=str(scope.source_id),
         updated_at=chat.updated_at,
@@ -147,13 +149,33 @@ def _session_item(chat: Any, scope: Any) -> SessionItem:
 async def _session_scope(
     request: Request,
     agent_id: str | None = None,
+    tenant_id: str | None = None,
 ) -> tuple[Any, Any]:
     """解析并校验当前工作区，返回工作区与受信会话作用域。"""
     _require_observability_reader(request)
     sources = _authorized_sources(request, None)
     from ..app.runner.api import get_workspace
 
-    workspace = await get_workspace(request, agent_id=agent_id or "default")
+    if tenant_id is not None:
+        from ..config.context import encode_scope_id, is_valid_identity_value
+
+        if not is_valid_identity_value(tenant_id) or not agent_id:
+            raise HTTPException(status_code=400, detail="Invalid target scope")
+        try:
+            workspace = await request.app.state.multi_agent_manager.get_agent(
+                agent_id,
+                tenant_id=encode_scope_id(tenant_id, sources[0]),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=404,
+                detail="Chat not found",
+            ) from exc
+    else:
+        workspace = await get_workspace(
+            request,
+            agent_id=agent_id or "default",
+        )
     try:
         scope = resolved_scope(workspace, service_unit_id=service_unit_id())
     except ValueError as exc:
@@ -161,7 +183,9 @@ async def _session_scope(
             status_code=503,
             detail="Conversation storage scope unavailable",
         ) from exc
-    if scope.source_id not in sources:
+    if scope.source_id not in sources or (
+        tenant_id is not None and scope.tenant_id != tenant_id
+    ):
         raise HTTPException(status_code=403, detail="Source scope denied")
     return workspace, scope
 
@@ -213,6 +237,51 @@ async def list_sessions(
     limit: int = Query(50, ge=1, le=_MAX_PAGE_SIZE),
 ) -> SessionListResponse:
     """按最近更新时间倒序列出当前授权范围内的 Chat Record。"""
+    from ..app.conversation_storage import runtime
+    from ..app.conversation_storage.metadata_catalog import _text, _utc
+    from ..app.conversation_storage.observability_catalog import (
+        list_source_chats,
+    )
+
+    if runtime.storage_authority() == runtime.METADATA_AUTHORITY:
+        _require_observability_reader(request)
+        source = _authorized_sources(request, None)[0]
+        try:
+            if runtime._metadata_database is None:
+                raise RuntimeError("Conversation metadata unavailable")
+            rows, next_cursor = await list_source_chats(
+                runtime._metadata_database,
+                service_unit_id(),
+                source,
+                limit=limit,
+                cursor=cursor,
+                session_id=session_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Conversation storage unavailable",
+            ) from exc
+        return SessionListResponse(
+            items=[
+                SessionItem(
+                    chat_id=_text(row["external_chat_key"]),
+                    session_id=_text(row["external_session_key"]),
+                    title=row["title"] or "",
+                    tenant_id=_text(row["tenant_key"]),
+                    agent_id=_text(row["agent_key"]),
+                    source_id=source,
+                    updated_at=_utc(row["updated_at"]),
+                    status=row["status"] or "",
+                )
+                for row in rows
+            ],
+            next_cursor=next_cursor,
+            history_total=None,
+            generated_at=datetime.now(timezone.utc),
+        )
     workspace, scope = await _session_scope(request)
     manager = _chat_manager(workspace)
     try:
@@ -602,11 +671,13 @@ async def session_turns(
     anomaly: bool = Query(False),
     include_summary: bool = Query(True),
     agent_id: str | None = Query(None, min_length=1, max_length=256),
+    tenant_id: str | None = Query(None, min_length=1, max_length=256),
 ) -> TurnPageResponse:
     """返回一个 Chat 按业务顺序排列的已留存轮次及其观测 Run。"""
     workspace, scope = await _session_scope(
         request,
         agent_id if isinstance(agent_id, str) else None,
+        tenant_id if isinstance(tenant_id, str) else None,
     )
     chat = await _authorized_chat(workspace, scope, chat_id)
     turns = await _load_turns(workspace, chat)
@@ -741,12 +812,14 @@ async def session_unlinked_runs(
     chat_id: str,
     limit: int = Query(100, ge=1, le=_MAX_PAGE_SIZE),
     agent_id: str | None = Query(None, min_length=1, max_length=256),
+    tenant_id: str | None = Query(None, min_length=1, max_length=256),
     cursor: str | None = Query(None, max_length=4096),
 ) -> UnlinkedRunsResponse:
     """列出能确认属于当前 Chat、但无法关联到已留存轮次的 Run。"""
     workspace, scope = await _session_scope(
         request,
         agent_id if isinstance(agent_id, str) else None,
+        tenant_id if isinstance(tenant_id, str) else None,
     )
     chat = await _authorized_chat(workspace, scope, chat_id)
     turns = await _load_turns(workspace, chat)

@@ -876,3 +876,90 @@ def test_session_routes_serialize_timeline_responses(monkeypatch):
     )
     assert unlinked.status_code == 200
     assert unlinked.json()["has_more"] is False
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_reads_all_tenants_from_mysql_catalog(monkeypatch):
+    from swe.app.conversation_storage import runtime
+
+    now = datetime.now(timezone.utc)
+    db = SimpleNamespace(
+        fetch_all=AsyncMock(
+            return_value=[
+                {
+                    "id": 3,
+                    "tenant_key": b"other-tenant",
+                    "agent_key": b"other-agent",
+                    "external_chat_key": b"chat-other",
+                    "external_session_key": b"session-other",
+                    "title": "other",
+                    "updated_at": now,
+                    "status": "idle",
+                },
+            ],
+        ),
+    )
+    monkeypatch.setattr(
+        runtime,
+        "storage_authority",
+        lambda: runtime.METADATA_AUTHORITY,
+    )
+    monkeypatch.setattr(runtime, "_metadata_database", db)
+    _patch_workspace(
+        monkeypatch,
+        SimpleNamespace(chat_manager=SimpleNamespace()),
+    )
+
+    page = await sessions.list_sessions(
+        _request(_store([])),
+        session_id=None,
+        cursor=None,
+        limit=10,
+    )
+
+    assert page.items[0].tenant_id == "other-tenant"
+    assert page.items[0].agent_id == "other-agent"
+    assert page.items[0].source_id == "source-a"
+    sql, params = db.fetch_all.await_args.args
+    assert "c.tenant_key=%s" not in sql
+    assert b"source-a" in params
+
+
+@pytest.mark.asyncio
+async def test_session_turns_resolves_authorized_target_tenant(monkeypatch):
+    from swe.config.context import encode_scope_id
+    from swe.app.conversation_storage.identity import WorkspaceScope
+
+    chat = _chat()
+    workspace = _workspace(chat, {"turn_states": {"q1": _turn(1)}})
+    workspace.conversation_scope = WorkspaceScope(
+        "tenant-b",
+        "source-a",
+        "agent-a",
+        service_unit_id="swe",
+    )
+    workspace.agent_id = "agent-a"
+    monkeypatch.setattr(
+        sessions,
+        "resolved_scope",
+        lambda *args, **kwargs: workspace.conversation_scope,
+    )
+    req = _request()
+    req.app.state.multi_agent_manager = SimpleNamespace(
+        get_agent=AsyncMock(return_value=workspace),
+    )
+    page = await sessions.session_turns(
+        req,
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+        agent_id="agent-a",
+        tenant_id="tenant-b",
+    )
+    assert page.chat.tenant_id == "tenant-b"
+    req.app.state.multi_agent_manager.get_agent.assert_awaited_once_with(
+        "agent-a",
+        tenant_id=encode_scope_id("tenant-b", "source-a"),
+    )

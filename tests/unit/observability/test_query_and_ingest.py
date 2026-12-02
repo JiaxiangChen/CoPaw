@@ -1123,7 +1123,12 @@ async def test_span_evidence_reads_only_authorized_saved_occurrence(
     store = ObservabilityStore(SimpleNamespace())
     run_id, span_id = str(uuid4()), str(uuid4())
     store.get_run = AsyncMock(
-        return_value={"chat_key": b"chat-1"},
+        return_value={
+            "chat_key": b"chat-1",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
     )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
@@ -1194,7 +1199,14 @@ async def test_span_evidence_keeps_nonavailable_states_distinct(monkeypatch):
 
     states = ("pending", "not_saved", "compacted", "unavailable", "unknown")
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-1"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-1",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1252,7 +1264,14 @@ async def test_span_evidence_rejects_cross_chat_reference(monkeypatch):
     from swe.observability.store import ObservabilityStore
 
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-1"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-1",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1303,7 +1322,14 @@ async def test_span_evidence_marks_oversize_saved_body_as_truncated(
         AsyncMock(return_value=workspace),
     )
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-a",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1363,7 +1389,14 @@ async def test_span_evidence_continues_redacted_message_chunks(
         AsyncMock(return_value=workspace),
     )
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-a",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1488,7 +1521,14 @@ async def test_many_long_evidence_items_keep_continuation_cursors(monkeypatch):
     from swe.observability.store import ObservabilityStore
 
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-a",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -2646,3 +2686,45 @@ def test_run_where_clause_binds_tenant_when_provided():
     )
     assert "tenant_key" not in unfiltered
     assert unfiltered_params == [b"svc", b"source-a"]
+
+
+@pytest.mark.asyncio
+async def test_run_workspace_uses_authorized_run_owner():
+    from swe.config.context import resolve_runtime_tenant_id
+    from swe.observability.query import _workspace_for_run
+
+    from swe.app.conversation_storage.identity import WorkspaceScope
+
+    workspace = SimpleNamespace(
+        agent_id="agent-b",
+        conversation_scope=WorkspaceScope(
+            "tenant-b",
+            "source-a",
+            "agent-b",
+            service_unit_id="swe",
+        ),
+    )
+    manager = SimpleNamespace(get_agent=AsyncMock(return_value=workspace))
+    request = SimpleNamespace(
+        headers={"X-User-Role": "manager"},
+        state=SimpleNamespace(
+            source_id="source-a",
+            effective_tenant_id="tenant-a",
+        ),
+        app=SimpleNamespace(
+            state=SimpleNamespace(multi_agent_manager=manager),
+        ),
+    )
+    run = {
+        "source_key": b"source-a",
+        "tenant_key": b"tenant-b",
+        "agent_key": b"agent-b",
+    }
+    assert await _workspace_for_run(request, run) is workspace
+    manager.get_agent.assert_awaited_once_with(
+        "agent-b",
+        tenant_id=resolve_runtime_tenant_id("tenant-b", "source-a"),
+    )
+    with pytest.raises(HTTPException) as denied:
+        await _workspace_for_run(request, {**run, "source_key": b"other"})
+    assert denied.value.status_code == 404

@@ -10,6 +10,7 @@ type SessionItem = {
   chat_id: string;
   session_id: string;
   title: string;
+  tenant_id: string;
   agent_id: string;
   source_id: string;
   updated_at: string;
@@ -109,7 +110,17 @@ export default function SessionTimeline() {
   const manager = useIframeStore((s) => s.manager);
   const admin = useIframeStore((s) => s.isSuperManager);
   const { chatId } = useParams();
-  const scopeKey = JSON.stringify([chatId, source, userId, manager, admin]);
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const scopeKey = JSON.stringify([
+    chatId,
+    source,
+    userId,
+    manager,
+    admin,
+    params.get("tenant_id"),
+    params.get("tenant_id") ? params.get("agent_id") : null,
+  ]);
   return (
     <TimelineView
       key={scopeKey}
@@ -134,6 +145,8 @@ function TimelineView({
   const anomaly = params.get("anomaly") === "true";
   const focus = params.get("focus") || "";
   const cursor = params.get("cursor") || "";
+  const tenantId = params.get("tenant_id") || "";
+  const agentId = tenantId ? params.get("agent_id") || "" : "";
   const [page, setPage] = useState<TurnPage | null>(null);
   const [unlinkedOpen, setUnlinkedOpen] = useState(false);
   const [unlinked, setUnlinked] = useState<UnlinkedRuns | null>(null);
@@ -161,6 +174,8 @@ function TimelineView({
     if (anomaly) query.set("anomaly", "true");
     if (focus) query.set("focus", focus);
     if (cursor) query.set("cursor", cursor);
+    if (tenantId) query.set("tenant_id", tenantId);
+    if (agentId) query.set("agent_id", agentId);
     const base = `/agent-observability/sessions/${encodeURIComponent(chatId)}`;
     request<TurnPage>(`${base}/turns?${query}`)
       .then((value) => {
@@ -189,7 +204,7 @@ function TimelineView({
     return () => {
       active = false;
     };
-  }, [allowed, anomaly, chatId, cursor, focus, retry]);
+  }, [allowed, anomaly, chatId, cursor, focus, retry, tenantId, agentId]);
   const hasUnlinked = (summary.current?.count ?? 0) > 0;
   const diagnosticsStatus =
     page?.diagnostics_status === "available"
@@ -202,6 +217,8 @@ function TimelineView({
     setUnlinkedError(false);
     const query = new URLSearchParams({ limit: "100" });
     if (unlinkedCursor) query.set("cursor", unlinkedCursor);
+    if (tenantId) query.set("tenant_id", tenantId);
+    if (agentId) query.set("agent_id", agentId);
     const base = `/agent-observability/sessions/${encodeURIComponent(chatId)}`;
     request<UnlinkedRuns>(`${base}/unlinked-runs?${query}`)
       .then((value) => {
@@ -221,9 +238,18 @@ function TimelineView({
     return () => {
       active = false;
     };
-  }, [allowed, chatId, unlinkedOpen, unlinkedCursor, unlinkedRetry]);
+  }, [
+    allowed,
+    chatId,
+    unlinkedOpen,
+    unlinkedCursor,
+    unlinkedRetry,
+    tenantId,
+    agentId,
+  ]);
   const updateQuery = (next: URLSearchParams) => {
-    next.delete("agent_id");
+    if (tenantId) next.set("tenant_id", tenantId);
+    if (agentId) next.set("agent_id", agentId);
     navigate({
       pathname: `/agent-observability/sessions/${encodeURIComponent(chatId)}`,
       search: next.toString(),

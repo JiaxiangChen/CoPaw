@@ -5,7 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Page from "./Sessions";
 
@@ -30,6 +30,16 @@ const session = {
   status: "idle",
 };
 
+function TimelineTarget() {
+  const location = useLocation();
+  return (
+    <div>
+      <span>timeline-page</span>
+      <span>{location.search}</span>
+    </div>
+  );
+}
+
 function mount(path = "/agent-observability/sessions?hideMenu=true") {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -37,7 +47,7 @@ function mount(path = "/agent-observability/sessions?hideMenu=true") {
         <Route path="/agent-observability/sessions" element={<Page />} />
         <Route
           path="/agent-observability/sessions/:chatId"
-          element={<div>timeline-page</div>}
+          element={<TimelineTarget />}
         />
       </Routes>
     </MemoryRouter>,
@@ -141,4 +151,24 @@ it("denies access without a manager or admin role", async () => {
   mount();
   expect(await screen.findByText("无权访问智能体观测")).toBeInTheDocument();
   expect(request).not.toHaveBeenCalled();
+});
+
+it("opens the selected tenant and agent when chat IDs overlap", async () => {
+  request.mockResolvedValue({
+    items: [
+      { ...session, tenant_id: "tenant-a" },
+      { ...session, tenant_id: "tenant-b", agent_id: "agent-b" },
+    ],
+    next_cursor: null,
+    history_total: null,
+  });
+  mount();
+  expect(await screen.findByText("tenant-a")).toBeInTheDocument();
+  expect(screen.getByText("tenant-b")).toBeInTheDocument();
+  const rows = screen.getAllByRole("row", { name: "打开会话 chat-1" });
+  expect(rows).toHaveLength(2);
+  fireEvent.click(rows[1]);
+  expect(
+    await screen.findByText(/tenant_id=tenant-b.*agent_id=agent-b/),
+  ).toBeInTheDocument();
 });
