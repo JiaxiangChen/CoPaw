@@ -1033,6 +1033,7 @@ class ObservabilityStore:
 
     async def pending_terminal_runs(self, *, run_scope, chat, runs):
         """Find validated terminal events awaiting projection for these Runs."""
+        from .identity import same_tenant_scope
         from .projector import _validate_payload
 
         candidates = {
@@ -1065,13 +1066,17 @@ class ObservabilityStore:
                             run is not None
                             and event.get("event_name") == "run.ended"
                             and event.get("entity_id") == run_id
-                            and event.get("scope") == {
-                                key: run_scope[key]
-                                for key in (
-                                    "service_unit_id", "source_id",
-                                    "tenant_id", "agent_id",
-                                )
-                            }
+                            and all(
+                                event.get("scope", {}).get(key) == run_scope[key]
+                                for key in ("service_unit_id", "source_id", "agent_id")
+                            )
+                            and event["scope"].get("tenant_id")
+                            == bytes(run["tenant_key"]).decode("utf-8")
+                            and same_tenant_scope(
+                                event["scope"]["tenant_id"],
+                                run_scope["tenant_id"],
+                                run_scope["source_id"],
+                            )
                             and business.get("chat_id") == str(chat.id)
                             and business.get("session_id") == str(chat.session_id)
                             and business.get("root_question_msgid")

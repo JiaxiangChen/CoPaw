@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 
+from swe.config.context import resolve_runtime_tenant_id
 from swe.database import DatabaseConfig, DatabaseConnection
 from swe.observability.models import MetadataEvent, ObservabilityContext, Scope
 from swe.observability.store import ObservabilityStore
@@ -65,6 +66,7 @@ async def test_pending_terminal_lookup_checks_exact_identity():
     run = {
         "run_id": run_id,
         "root_question_key": question.encode(),
+        "tenant_key": scope.tenant_id.encode(),
         "capture_enabled": 1,
         "ended_at": None,
     }
@@ -118,10 +120,51 @@ async def test_pending_terminal_lookup_checks_exact_identity():
                 "EXPLAIN SELECT payload_text FROM swe_agentobs_inbox FORCE INDEX (ix_agentobs_inbox_pending_run) WHERE processing_state=0 AND pending_run_id IN (%s) LIMIT 1000",
                 (run_id,),
             )
+        other_run_id = str(uuid4())
+        other_run = {**run, "run_id": other_run_id}
+        other_event = {
+            **event,
+            "event_id": str(uuid4()),
+            "obs_run_id": other_run_id,
+            "entity_id": other_run_id,
+        }
+        assert await store.pending_terminal_runs(
+            run_scope=run_scope, chat=chat, runs=[run, other_run]
+        ) == {run_id}
+        async with db.acquire() as session:
+            await session.execute(
+                "INSERT INTO swe_agentobs_inbox (payload_text) VALUES (%s)",
+                (json.dumps(other_event),),
+            )
+            row = await session.fetch_one("SELECT LAST_INSERT_ID() AS id", ())
+            inserted.append(row["id"])
+        assert await store.pending_terminal_runs(
+            run_scope=run_scope, chat=chat, runs=[run, other_run]
+        ) == {run_id, other_run_id}
         assert plan[0]["key"] == "ix_agentobs_inbox_pending_run"
         assert await store.pending_terminal_runs(
             run_scope=run_scope, chat=chat, runs=[run]
         ) == {run_id}
+        assert (
+            await store.pending_terminal_runs(
+                run_scope=run_scope,
+                chat=chat,
+                runs=[{**run, "tenant_key": b"other"}],
+            )
+            == set()
+        )
+        runtime_tenant = resolve_runtime_tenant_id(scope.tenant_id, scope.source_id)
+        assert await store.pending_terminal_runs(
+            run_scope={**run_scope, "tenant_id": runtime_tenant}, chat=chat, runs=[run]
+        ) == {run_id}
+        assert (
+            await store.pending_terminal_runs(
+                run_scope=run_scope,
+                chat=chat,
+                runs=[{**run, "tenant_key": runtime_tenant.encode()}],
+            )
+            == set()
+        )
         assert (
             await store.pending_terminal_runs(
                 run_scope={**run_scope, "source_id": "other"}, chat=chat, runs=[run]
