@@ -134,10 +134,7 @@ def _store(runs, spans=None, *, truncated=False):
                 key=lambda run: (run["started_at"], run["run_id"]),
             )
             if (question_ids is None or sessions._run_key(run) in question_ids)
-            and (
-                session_key is None
-                or sessions._run_session(run) in ("", session_key)
-            )
+            and (session_key is None or sessions._run_session(run) in ("", session_key))
             and (after is None or (run["started_at"], run["run_id"]) > after)
         ][: limit + 1]
 
@@ -484,7 +481,7 @@ async def test_session_turns_anomaly_filter_and_focus(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_anomaly_page_uses_projected_summary_without_span_queries(
+async def test_anomaly_page_uses_projected_summary_and_page_span_queries(
     monkeypatch,
 ):
     chat = _chat()
@@ -523,10 +520,9 @@ async def test_anomaly_page_uses_projected_summary_without_span_queries(
     )
     assert second.items[0].anomalies == ["run_failed"]
     assert second.unlinked_run_count is None
-    store.session_span_diagnostics.assert_not_awaited()
+    assert store.session_span_diagnostics.await_count == 2
     assert all(
-        not call.kwargs.get("summarize")
-        for call in store.session_runs.await_args_list
+        not call.kwargs.get("summarize") for call in store.session_runs.await_args_list
     )
 
 
@@ -876,6 +872,96 @@ def test_session_routes_serialize_timeline_responses(monkeypatch):
     )
     assert unlinked.status_code == 200
     assert unlinked.json()["has_more"] is False
+
+
+@pytest.mark.asyncio
+async def test_turn_node_summaries_keep_run_attempt_and_span_identity(
+    monkeypatch,
+):
+    chat = _chat()
+    _patch_workspace(monkeypatch, _workspace(chat, {"turn_states": {"q1": _turn(1)}}))
+    runs = [_run("q1", diagnostic_flags=80)]
+    spans = [
+        {
+            "run_id": "run-q1",
+            "attempt_id": "a1",
+            "span_id": "s1",
+            "span_type": "LLM",
+            "name": "model",
+            "status": "timed_out",
+            "error_type": "model_timeout",
+            "duration_us": 500,
+        },
+        {
+            "run_id": "run-q1",
+            "attempt_id": "a2",
+            "span_id": "s2",
+            "span_type": "Tool",
+            "name": "tool",
+            "status": "failed",
+            "duration_us": 800,
+        },
+    ]
+    store = _store(runs, spans)
+    page = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+        include_summary=False,
+    )
+    assert [
+        (node.kind, node.obs_run_id, node.attempt_id, node.span_id)
+        for node in page.items[0].anomaly_nodes
+    ] == [
+        ("model_timeout", "run-q1", "a1", "s1"),
+        ("tool_failure", "run-q1", "a2", "s2"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_turn_node_summaries_are_bounded_and_exclude_policy_blocks(
+    monkeypatch,
+):
+    chat = _chat()
+    _patch_workspace(monkeypatch, _workspace(chat, {"turn_states": {"q1": _turn(1)}}))
+    spans = [
+        {
+            "run_id": "run-q1",
+            "attempt_id": "a1",
+            "span_id": "policy",
+            "span_type": "Tool",
+            "status": "failed",
+            "error_type": "policy_denied",
+        },
+        *[
+            {
+                "run_id": "run-q1",
+                "attempt_id": "a2",
+                "span_id": f"s{i}",
+                "span_type": "Tool",
+                "name": f"tool {i}",
+                "status": "failed",
+            }
+            for i in range(15)
+        ],
+    ]
+    page = await sessions.session_turns(
+        _request(_store([_run("q1", diagnostic_flags=17)], spans)),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+        include_summary=False,
+    )
+    assert page.items[0].policy_blocked
+    assert len(page.items[0].anomaly_nodes) == 10
+    assert [node.span_id for node in page.items[0].anomaly_nodes] == [
+        f"s{i}" for i in range(10)
+    ]
 
 
 @pytest.mark.asyncio

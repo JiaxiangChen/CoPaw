@@ -317,6 +317,21 @@ def bind_tool_span(span: SpanHandle | None):
         _current_tool_span.reset(token)
 
 
+def link_background_subagent(span: SpanHandle | None) -> None:
+    """Record both directions when the active tool belongs to this attempt."""
+    tool = _current_tool_span.get()
+    if (
+        span is None
+        or tool is None
+        or tool._context.obs_run_id != span._context.obs_run_id
+        or tool._context.obs_attempt_id != span._context.obs_attempt_id
+        or tool._context.scope != span._context.scope
+    ):
+        return
+    tool.link_to("starts_subagent", span)
+    span.link_to("started_by_tool", tool)
+
+
 def emit_tool_output_evidence(
     *,
     chat_id: str,

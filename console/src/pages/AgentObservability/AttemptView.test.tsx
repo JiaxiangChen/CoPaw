@@ -236,7 +236,7 @@ it("shows linked hook decisions beside the blocked tool call", async () => {
       {
         ...span("hook-guard", null),
         span_type: "Guard",
-        status: "rejected",
+        status: "succeeded",
         tool: {
           tool_key: "execute_shell_command",
           tool_call_id: "call-1",
@@ -272,7 +272,9 @@ it("shows linked hook decisions beside the blocked tool call", async () => {
       />
     </MemoryRouter>,
   );
-  fireEvent.click(await screen.findByRole("treeitem", { name: /hook-guard/ }));
+  const hookRow = await screen.findByRole("treeitem", { name: /hook-guard/ });
+  expect(hookRow).toHaveTextContent("异常");
+  fireEvent.click(hookRow);
   fireEvent.click(screen.getByRole("tab", { name: "详情" }));
   const label = screen.getByText("Hook 判定");
   expect(label.nextSibling).toHaveTextContent("PreToolUse");

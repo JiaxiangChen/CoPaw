@@ -87,8 +87,13 @@ const fields: [string, string, boolean?][] = [
 const isErrorSpan = (span: Span) =>
   span.has_error === true ||
   span.has_error === 1 ||
+  (span.hook != null &&
+    typeof span.hook === "object" &&
+    (span.hook as { failed?: boolean }).failed === true) ||
   String(span.technical_status || "").toUpperCase() === "ERROR" ||
-  ["failed", "rejected"].includes((span.status || "").toLowerCase());
+  ["failed", "timed_out", "rejected"].includes(
+    (span.status || "").toLowerCase(),
+  );
 
 const requestFields: [string, string][] = [
   ["request_attempt_index", "请求序号"],
@@ -263,7 +268,7 @@ export default function AttemptView({
     else next.delete("span");
     navigate(
       { pathname: location.pathname, search: next.toString() },
-      { replace: true },
+      { replace: true, state: location.state },
     );
   };
   const search = async (mode: "text" | "errors", nextCursor?: string) => {
