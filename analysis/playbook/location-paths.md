@@ -16,12 +16,10 @@
 - 消息声明入口：`migration/importer.py::_session`；长会话每批只锁实际 Chat/Turn，避免全部 Turn × 批次的锁查询。
 - MySQL 锁验收：`tests/integrated/conversation_storage/test_migration_association_locks_mysql.py`；假数据库计数不代表真实 InnoDB 锁验收。
 
-## HTML 批注入口隐藏与报告意见空壳
+## 会话文件预览与报告意见
 
-- 聊天 HTML 批注主体在 `console/src/components/agentscope-chat/HtmlAnnotations/` 和 `FilePreviewModal/index.tsx`；先检查 `pages/Chat/index.tsx` 的 `FileManager enableSessionAnnotations` 与 `FilePreviewDrawer/index.tsx` 的 `enableAnnotations`，当前均显式为 false。2026-10-09 的 `0e7c6a8c7`（hide annotations function）主动隐藏入口，代码保留不代表用户可见。
-- 请求链路为 Chat 上传原始 HTML、`/console/chat` 的 `_append_document_annotation_context`、`src/swe/app/document_annotations.py` 校验，再由请求级 `publish_annotated_html` 发布独立的新文件。进度清单见 `openspec/changes/add-html-drawer-annotations/tasks.md`，未勾选项应结合实际代码与测试复核，不能直接当作缺失实现。
-- `pages/ReportView/annotation/` 是另一套报告意见占位代码：Hook 仅返回模式状态，工具栏和列表为空，ReportView 未引用；`api/modules/reportAnnotation.ts` 的 `/report/note/rework` 声明不能证明该流程已经接通。
-- 回归入口：`tests/unit/app/test_document_annotations.py`、`tests/unit/agents/tools/test_publish_annotated_html.py`、前端 `HtmlAnnotations/*.test.*` 与 `FilePreviewModal/index.test.tsx`。2026-11-23 本地核查后端 29 项通过，前端上述范围 48 项中 46 项通过，失败项为 HTML URL 切换和原始字节保留（收到 `[object Blob]`）；尚未验证真实 Chromium 108、嵌入场景及模型端到端产物。
+- 普通会话文件从 `pages/Chat/components/FileManager/index.tsx` 进入 `FilePreviewModal`，后者也承载文件抽屉和报告预览。排查时区分 `workspace`、`drawer` 和 `modal` 展示方式，以及普通文件加载和动态报告渲染。
+- 旧聊天 HTML 元素批注及其 Agent 改写链路已移除。报告意见由 `pages/ReportView/annotation/` 提供，报告补充流程调用 `/report/note/rework`；相关入口在 `FilePreviewModal` 的 `supplementEnabled` 分支。
 
 ## 只暂停当前执行批次
 

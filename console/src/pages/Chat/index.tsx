@@ -95,17 +95,6 @@ import DragUploadOverlay from "@/components/agentscope-chat/DragUploadOverlay";
 // ==================== userId 统一整改 (Kun He) ====================
 // 使用统一的 getUserId/getChannel helper
 import { getUserId, getChannel } from "../../utils/identity";
-import {
-  HtmlAnnotationProvider,
-  useHtmlAnnotations,
-} from "@/components/agentscope-chat/HtmlAnnotations/context";
-import HtmlAnnotationComposerSummary from "@/components/agentscope-chat/HtmlAnnotations/ComposerSummary";
-import { isAnnotationForNewChat } from "@/components/agentscope-chat/HtmlAnnotations/sessionMigration";
-import {
-  discardStaleHtmlAnnotationSubmission,
-  prepareHtmlAnnotationExecutionMode,
-  prepareHtmlAnnotationSubmit,
-} from "@/components/agentscope-chat/HtmlAnnotations/submission";
 // ==================== userId 统一整改结束 ====================
 // ==================== 品牌主题 (Kun He) ====================
 import { useBrandTheme } from "../../contexts/BrandThemeContext";
@@ -700,7 +689,7 @@ const addPlanModeScopeAlias = (
   };
 };
 
-function ChatPageContent() {
+export default function ChatPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
@@ -802,16 +791,6 @@ function ChatPageContent() {
   }));
   const composerDisabled = Boolean(composerInputState.disabled);
   const composerLoading = Boolean(composerInputState.loading);
-  const {
-    pendingBundle: pendingHtmlAnnotationBundle,
-    consumeBundle: consumeHtmlAnnotationBundle,
-    migrateBundle: migrateHtmlAnnotationBundle,
-  } = useHtmlAnnotations();
-  const pendingHtmlAnnotationBundleRef = useRef(pendingHtmlAnnotationBundle);
-  pendingHtmlAnnotationBundleRef.current = pendingHtmlAnnotationBundle;
-  const annotationSessionMigrationRef = useRef(
-    new Map<string, { fromChatKey: string; token: string }>(),
-  );
   const [taskEditForm] = Form.useForm<CronJobSpecOutput>();
   const [editingTask, setEditingTask] = useState<CronJobSpecOutput | null>(
     null,
@@ -1016,21 +995,10 @@ function ChatPageContent() {
   // Register session API event callbacks for URL synchronization
 
   useEffect(() => {
-    const annotationSessionMigrations = annotationSessionMigrationRef.current;
     sessionApi.onSessionIdResolved = (tempId, realId) => {
       if (!isChatActiveRef.current) return;
       const expertScope = expertSelectionScopeRef.current;
       if (expertScope.aliases.has(tempId)) expertScope.aliases.add(realId);
-      migrateHtmlAnnotationBundle(tempId, realId);
-      const annotationMigration = annotationSessionMigrations.get(tempId);
-      if (annotationMigration) {
-        migrateHtmlAnnotationBundle(
-          annotationMigration.fromChatKey,
-          realId,
-          annotationMigration.token,
-        );
-        annotationSessionMigrations.delete(tempId);
-      }
       if (pendingPlanModePersistScopesRef.current.delete(tempId)) {
         pendingPlanModePersistScopesRef.current.add(realId);
         resolvedPlanModePersistScopesRef.current.set(tempId, realId);
@@ -1126,13 +1094,6 @@ function ChatPageContent() {
       // Session creation gives the current draft a new identity, not a new expert selection.
       const expertScope = expertSelectionScopeRef.current;
       if (expertScope.aliases.delete("")) expertScope.aliases.add(sessionId);
-      const pendingAnnotation = pendingHtmlAnnotationBundleRef.current;
-      if (isAnnotationForNewChat(pendingAnnotation)) {
-        annotationSessionMigrations.set(sessionId, {
-          fromChatKey: pendingAnnotation.chatKey,
-          token: pendingAnnotation.token,
-        });
-      }
       setPlanModeLocalState((current) =>
         current.enabled ||
         pendingPlanModePersistScopesRef.current.has(current.scopeKey)
@@ -1154,9 +1115,8 @@ function ChatPageContent() {
       sessionApi.onSessionRemoved = null;
       sessionApi.onSessionSelected = null;
       sessionApi.onSessionCreated = null;
-      annotationSessionMigrations.clear();
     };
-  }, [migrateHtmlAnnotationBundle]);
+  }, []);
 
   useEffect(() => {
     setTaskProgress(null);
@@ -2517,7 +2477,6 @@ function ChatPageContent() {
         .map(extractUserMessageText)
         .join("\n")
         .trim();
-      const submittedDocumentAnnotations = biz_params?.document_annotations;
 
       const resolvedLogicalSessionId = resolveLogicalRequestSessionId(
         {
@@ -2577,7 +2536,7 @@ function ChatPageContent() {
       );
       Object.assign(requestBody, { chat_id: backendChatId || undefined });
       let routedAsSteering = false;
-      if (backendChatId && userText && !submittedDocumentAnnotations) {
+      if (backendChatId && userText) {
         try {
           const activeGoal = await chatApi.getRecentGoal(backendChatId);
           if (
@@ -2719,13 +2678,6 @@ function ChatPageContent() {
         ) {
           await refreshExpertBinding();
         }
-        if (
-          response.ok &&
-          submittedDocumentAnnotations &&
-          pendingHtmlAnnotationBundle
-        ) {
-          consumeHtmlAnnotationBundle(pendingHtmlAnnotationBundle.token);
-        }
         if (shouldClearPendingScenarioPreset(response.status)) {
           pendingScenarioPresetIdRef.current = null;
         }
@@ -2747,8 +2699,6 @@ function ChatPageContent() {
       refreshExpertBinding,
       syncExpertBindingConflict,
       setSessions,
-      pendingHtmlAnnotationBundle,
-      consumeHtmlAnnotationBundle,
     ],
   );
 
@@ -2975,48 +2925,11 @@ function ChatPageContent() {
           selected_expert_id: expertMainEnabled ? null : selectedExpertId,
         },
       };
-      let annotationPrepared =
-        discardStaleHtmlAnnotationSubmission(requestData);
-      if (pendingHtmlAnnotationBundle) {
-        try {
-          if (goalModeEnabled) await handleGoalModeChange(false);
-          annotationPrepared = await prepareHtmlAnnotationExecutionMode(
-            annotationPrepared,
-            {
-              planModeEnabled,
-              persistPlanMode,
-              goalModeEnabled: false,
-              setGoalModeEnabled,
-            },
-          );
-        } catch {
-          return false;
-        }
-        setPendingPlanRevision(null);
-        try {
-          annotationPrepared = await prepareHtmlAnnotationSubmit(
-            annotationPrepared,
-            pendingHtmlAnnotationBundle,
-            {
-              uploadFile: chatApi.uploadFile,
-              filePreviewUrl: chatApi.filePreviewUrl,
-            },
-          );
-        } catch (error) {
-          messageRef.current.error(
-            error instanceof Error ? error.message : "页面批注源文件上传失败",
-          );
-          return false;
-        }
-      }
       const skillPrepared = await handleSkillMentionsBeforeSubmit(
-        annotationPrepared,
+        requestData,
       );
       if (skillPrepared === false || snapshot !== getExpertBindingSnapshot())
         return false;
-      if (pendingHtmlAnnotationBundle) {
-        return skillPrepared;
-      }
       let prepared = await preparePlanModeSubmit(skillPrepared, {
         planModeEnabled,
         persistPlanMode,
@@ -3177,7 +3090,7 @@ function ChatPageContent() {
             <RuntimeLoadingBridge bridgeRef={runtimeLoadingBridgeRef} />
             <ChatHeaderTitle />
             <span style={{ flex: 1 }} />
-            {!isContentOnly && <FileManager enableSessionAnnotations={false} />}
+            {!isContentOnly && <FileManager />}
             {!isContentOnly && <ChatActionGroup chatId={chatId} />}
             {!isContentOnly && <ModelSelector />}
           </>
@@ -3196,7 +3109,6 @@ function ChatPageContent() {
         // 使用自定义欢迎页渲染，替代默认 WelcomePrompts
         render: ({ greeting, onSubmit }) => (
           <>
-            <HtmlAnnotationComposerSummary />
             <WelcomeCenterLayout
               greeting={
                 typeof greeting === "string"
@@ -3236,7 +3148,6 @@ function ChatPageContent() {
         beforeSubmit: handleBeforeSubmit,
         beforeUI: (
           <>
-            <HtmlAnnotationComposerSummary />
             {taskProgressEnabled ? (
               <TaskProgressFloatingCard progress={taskProgress} />
             ) : null}
@@ -3407,7 +3318,6 @@ function ChatPageContent() {
     contextUsageChatId,
     contextUsage,
     pendingPlanRevision,
-    pendingHtmlAnnotationBundle,
     persistPlanMode,
     planModeEnabled,
     resolveLogicalRequestSessionId,
@@ -3634,25 +3544,5 @@ function ChatPageContent() {
         </Modal>
       </AgentScopeRuntimeWebUIComposedProvider>
     </ChatShareSelectionProvider>
-  );
-}
-
-export default function ChatPage() {
-  const location = useLocation();
-  const showContentOnly = useChatPresentationStore(
-    (state) => state.showContentOnly,
-  );
-  const activeChatKey = useMemo(() => {
-    const match = location.pathname.match(/^\/chat\/(.+)$/);
-    return match?.[1] || "new-chat";
-  }, [location.pathname]);
-
-  return (
-    <HtmlAnnotationProvider
-      activeChatKey={activeChatKey}
-      composerAvailable={!showContentOnly}
-    >
-      <ChatPageContent />
-    </HtmlAnnotationProvider>
   );
 }
