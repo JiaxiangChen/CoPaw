@@ -56,8 +56,8 @@ type TurnPage = {
   diagnostics_status: "available" | "unavailable" | "truncated" | "partial";
   items: TurnItem[];
   next_cursor: string | null;
-  total_turn_count: number;
-  filtered_turn_count: number;
+  total_turn_count: number | null;
+  filtered_turn_count: number | null;
   has_anomaly_filter: boolean;
   unlinked_run_count: number | null;
   coverage_status?: TurnPage["diagnostics_status"] | null;
@@ -170,6 +170,7 @@ function TimelineView({
   const summary = useRef<{
     retry: number;
     count: number | null;
+    total: number | null;
     status: TurnPage["diagnostics_status"] | null;
   } | null>(null);
   useEffect(() => {
@@ -193,6 +194,7 @@ function TimelineView({
           summary.current = {
             retry,
             count: value.unlinked_run_count,
+            total: value.total_turn_count,
             status: value.coverage_status ?? value.diagnostics_status,
           };
         }
@@ -373,8 +375,9 @@ function TimelineView({
           )}
           <div className={styles.timelineToolbar}>
             <span>
-              业务轮次 {page.total_turn_count} 条
-              {anomaly &&
+              {(page.total_turn_count ?? summary.current?.total) != null &&
+                `业务轮次 ${page.total_turn_count ?? summary.current?.total} 条`}
+              {anomaly && page.filtered_turn_count != null &&
                 ` · 异常 ${page.filtered_turn_count} 条${
                   diagnosticsIncomplete ? "（可能不完整）" : ""
                 }`}

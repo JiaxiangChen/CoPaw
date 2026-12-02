@@ -520,6 +520,7 @@ async def test_anomaly_page_uses_projected_summary_and_page_span_queries(
     )
     assert second.items[0].anomalies == ["run_failed"]
     assert second.unlinked_run_count is None
+    assert second.total_turn_count is None
     assert store.session_span_diagnostics.await_count == 2
     assert all(
         not call.kwargs.get("summarize") for call in store.session_runs.await_args_list

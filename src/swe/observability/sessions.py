@@ -115,8 +115,8 @@ class TurnPageResponse(BaseModel):
     diagnostics_status: str
     items: list[TurnItem]
     next_cursor: str | None
-    total_turn_count: int
-    filtered_turn_count: int
+    total_turn_count: int | None
+    filtered_turn_count: int | None
     has_anomaly_filter: bool
     unlinked_run_count: int | None
     coverage_status: str | None = None
@@ -818,8 +818,8 @@ async def session_turns(
         diagnostics_status=diagnostics_status,
         items=items,
         next_cursor=next_cursor,
-        total_turn_count=len(turns),
-        filtered_turn_count=len(filtered),
+        total_turn_count=len(turns) if include_summary is not False else None,
+        filtered_turn_count=len(filtered) if include_summary is not False or anomaly else None,
         has_anomaly_filter=anomaly,
         unlinked_run_count=unlinked_count,
         coverage_status=coverage_status,
