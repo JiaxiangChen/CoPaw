@@ -362,3 +362,17 @@ it("links each anomaly to its run, attempt and span and preserves the timeline l
     ),
   ).toBeInTheDocument();
 });
+
+it("shows terminal observations separately from the business result", async () => {
+  mockApi({
+    diagnostics_status: "partial",
+    items: [
+      { ...turn, observation_status: "terminal_unobserved" },
+      { ...turn, question_id: "q2", order: 1, observation_status: "partial" },
+    ],
+  });
+  mount();
+  expect(await screen.findByText("Run 终态未观测")).toBeInTheDocument();
+  expect(screen.getByText("部分记录")).toBeInTheDocument();
+  expect(screen.getAllByText("成功")).toHaveLength(2);
+});

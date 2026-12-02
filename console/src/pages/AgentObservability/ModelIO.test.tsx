@@ -132,3 +132,22 @@ it("shows media positions and reports missing or inaccessible originals", async 
   expect(fetchMock).toHaveBeenCalledTimes(1);
   fetchMock.mockRestore();
 });
+
+it("keeps input available when only the output snapshot is missing", async () => {
+  request
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: { messages: [{ role: "user", content: "input" }] },
+    })
+    .mockResolvedValueOnce({ status: "not_saved", reason: "snapshot_missing" });
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  expect(await screen.findByText("1. user")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
+  expect(
+    await screen.findByText("未留存 · 已尝试写入，但未读到快照"),
+  ).toBeInTheDocument();
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    expect.stringContaining("direction=input"),
+    expect.stringContaining("direction=output"),
+  ]);
+});

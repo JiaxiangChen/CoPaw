@@ -91,6 +91,9 @@ const OBSERVATION_LABEL: Record<string, string> = {
   not_collected: "未关联",
   capture_disabled: "采集关闭",
   pending: "等待结束",
+  running: "执行中",
+  terminal_unobserved: "Run 终态未观测",
+  partial: "部分记录",
   unknown: "未知",
 };
 const ANOMALY_LABEL: Record<string, string> = {
@@ -217,7 +220,8 @@ function TimelineView({
     };
   }, [allowed, anomaly, chatId, cursor, focus, retry, tenantId, agentId]);
   useEffect(() => {
-    if (focus && page) focusedTurn.current?.scrollIntoView?.({ block: "center" });
+    if (focus && page)
+      focusedTurn.current?.scrollIntoView?.({ block: "center" });
   }, [focus, page]);
   const hasUnlinked = (summary.current?.count ?? 0) > 0;
   const diagnosticsStatus =
@@ -385,8 +389,11 @@ function TimelineView({
           <div className={styles.timelineToolbar}>
             <span>
               {(page.total_turn_count ?? summary.current?.total) != null &&
-                `业务轮次 ${page.total_turn_count ?? summary.current?.total} 条`}
-              {anomaly && page.filtered_turn_count != null &&
+                `业务轮次 ${
+                  page.total_turn_count ?? summary.current?.total
+                } 条`}
+              {anomaly &&
+                page.filtered_turn_count != null &&
                 ` · 异常 ${page.filtered_turn_count} 条${
                   diagnosticsIncomplete ? "（可能不完整）" : ""
                 }`}

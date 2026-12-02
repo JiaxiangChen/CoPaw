@@ -153,7 +153,7 @@ async def test_timeline_walks_a_40_day_session_beyond_one_page(
     )
     assert first.total_turn_count == 120
     assert [item.question_id for item in first.items[:2]] == ["q1", "q2"]
-    assert first.items[0].observation_status == "not_collected"
+    assert first.items[0].observation_status == "unknown"
     assert first.items[-1].question_id == "q50"
 
     second = await sessions.session_turns(

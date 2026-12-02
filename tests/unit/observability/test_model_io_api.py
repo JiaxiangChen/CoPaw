@@ -310,3 +310,18 @@ async def test_media_read_rechecks_chat_and_limits_reference(
             headers=headers,
         )
     ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_model_io_direction_missing_does_not_inherit_other_direction_state(api):
+    api.content_store.read_model.return_value = None
+    api.span.update({
+        "ended_at": api.now - timedelta(minutes=3),
+        "model_io_input_state": "dropped",
+        "model_io_state": "dropped",
+    })
+    response = await api.client.get(
+        api.path.replace("direction=input", "direction=output"),
+        headers={"X-User-Role": "manager"},
+    )
+    assert response.json() == {"status": "not_saved", "reason": "unknown"}
