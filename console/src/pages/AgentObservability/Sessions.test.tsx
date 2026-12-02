@@ -172,3 +172,34 @@ it("opens the selected tenant and agent when chat IDs overlap", async () => {
     await screen.findByText(/tenant_id=tenant-b.*agent_id=agent-b/),
   ).toBeInTheDocument();
 });
+
+it("shows observation states and retries the observed-only filter", async () => {
+  request.mockResolvedValueOnce({
+    items: [
+      { ...session, chat_id: "one", observation_status: "available" },
+      { ...session, chat_id: "two", observation_status: "absent" },
+      { ...session, chat_id: "three", observation_status: "unknown" },
+    ],
+    next_cursor: "cursor",
+    history_total: null,
+  });
+  request.mockRejectedValueOnce(
+    Object.assign(new Error("unavailable"), { status: 503 }),
+  );
+  request.mockResolvedValueOnce({
+    items: [],
+    next_cursor: null,
+    history_total: null,
+  });
+  mount();
+  expect(await screen.findByText("有观测记录")).toBeInTheDocument();
+  expect(screen.getByText("暂无观测记录")).toBeInTheDocument();
+  expect(screen.getByText("观测状态未知")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("checkbox", { name: "仅看有观测记录" }));
+  expect(await screen.findByText("观测筛选暂不可用")).toBeInTheDocument();
+  expect(request).toHaveBeenLastCalledWith(
+    "/agent-observability/sessions?limit=50&only_observed=true",
+  );
+  fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
+  expect(await screen.findByText("没有可查看的会话")).toBeInTheDocument();
+});

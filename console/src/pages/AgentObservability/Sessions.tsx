@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Input, Spin, Table, Tag } from "antd";
+import { Alert, Button, Checkbox, Input, Spin, Table, Tag } from "antd";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import { useIframeStore } from "../../stores/iframeStore";
@@ -16,6 +16,7 @@ type SessionItem = {
   source_id: string;
   updated_at: string;
   status: string;
+  observation_status?: "available" | "absent" | "unknown";
 };
 type SessionList = {
   items: SessionItem[];
@@ -74,6 +75,7 @@ function SessionListView({
   const [retry, setRetry] = useState(0);
   const sessionId = params.get("session_id") || "";
   const cursor = params.get("cursor") || "";
+  const onlyObserved = params.get("only_observed") === "true";
   useEffect(() => {
     setDraft(sessionId);
   }, [sessionId]);
@@ -84,6 +86,7 @@ function SessionListView({
     setError(null);
     const query = new URLSearchParams({ limit: "50" });
     if (sessionId) query.set("session_id", sessionId);
+    if (onlyObserved) query.set("only_observed", "true");
     if (cursor) query.set("cursor", cursor);
     request<SessionList>(`/agent-observability/sessions?${query}`)
       .then((value) => {
@@ -112,7 +115,7 @@ function SessionListView({
     return () => {
       active = false;
     };
-  }, [allowed, cursor, embedded, navigate, retry, sessionId]);
+  }, [allowed, cursor, embedded, navigate, retry, sessionId, onlyObserved]);
   const updateQuery = (next: URLSearchParams) =>
     navigate({
       pathname: "/agent-observability/sessions",
@@ -122,6 +125,7 @@ function SessionListView({
     event.preventDefault();
     const next = new URLSearchParams(embedded);
     if (draft.trim()) next.set("session_id", draft.trim());
+    if (onlyObserved) next.set("only_observed", "true");
     updateQuery(next);
   };
   const clearFilters = () => {
@@ -153,6 +157,19 @@ function SessionListView({
             placeholder="完整 Session ID"
           />
         </label>
+        <Checkbox
+          checked={onlyObserved}
+          onChange={(event) => {
+            const next = new URLSearchParams(location.search);
+            if (event.target.checked) next.set("only_observed", "true");
+            else next.delete("only_observed");
+            next.delete("cursor");
+            next.delete("previous");
+            updateQuery(next);
+          }}
+        >
+          仅看有观测记录
+        </Checkbox>
         <Button type="primary" htmlType="submit">
           查找
         </Button>
@@ -169,7 +186,7 @@ function SessionListView({
         </div>
       ) : error === "unavailable" ? (
         <div className={styles.state}>
-          <p>会话存储或查询暂不可用</p>
+          <p>{onlyObserved ? "观测筛选暂不可用" : "会话存储或查询暂不可用"}</p>
           <Button onClick={() => setRetry((n) => n + 1)}>重试</Button>
         </div>
       ) : !list ? (
@@ -228,6 +245,15 @@ function SessionListView({
                 render: (_, item) => date(item.updated_at),
               },
               { title: "状态", render: (_, item) => <Tag>{item.status}</Tag> },
+              {
+                title: "观测记录",
+                render: (_, item) =>
+                  ({
+                    available: "有观测记录",
+                    absent: "暂无观测记录",
+                    unknown: "观测状态未知",
+                  })[item.observation_status || "unknown"],
+              },
             ]}
           />
           <div className={styles.pagination}>

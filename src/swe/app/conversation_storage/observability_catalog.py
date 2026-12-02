@@ -32,6 +32,17 @@ def _decode_cursor(cursor, scope):
         raise ValueError("Invalid source session cursor") from exc
 
 
+def encode_source_cursor(scope, row):
+    """Create the directory cursor immediately after a specific Chat row."""
+    stamp = row["updated_at"]
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    payload = {"scope": scope, "updated_at": stamp.isoformat(), "id": row["id"]}
+    return base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode(),
+    ).decode()
+
+
 async def list_source_chats(
     db,
     service_unit_id,
@@ -72,16 +83,5 @@ async def list_source_chats(
     items = rows[:limit]
     next_cursor = None
     if len(rows) > limit:
-        last = items[-1]
-        stamp = last["updated_at"]
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-        payload = {
-            "scope": scope,
-            "updated_at": stamp.isoformat(),
-            "id": last["id"],
-        }
-        next_cursor = base64.urlsafe_b64encode(
-            json.dumps(payload, separators=(",", ":")).encode(),
-        ).decode()
+        next_cursor = encode_source_cursor(scope, items[-1])
     return items, next_cursor
