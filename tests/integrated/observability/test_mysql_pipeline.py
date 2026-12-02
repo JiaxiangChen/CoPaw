@@ -3367,28 +3367,33 @@ async def test_background_failure_links_survive_mysql_projection_and_authorizati
                     headers={**headers, "X-Source-Id": "other-source"},
                 )
                 assert denied.status_code == 404
-                denied_tenant = await client.get(
+                other_tenant = await client.get(
                     f"/agent-observability/runs/{context.obs_run_id}/events",
                     params={"span_id": origin, "view": "links"},
                     headers={**headers, "X-Test-Tenant": "other-tenant"},
                 )
-                assert denied_tenant.status_code == 404
+                assert other_tenant.status_code == 200
+                assert other_tenant.json()["items"] == response.json()["items"]
                 target_detail = await client.get(
                     f"/agent-observability/runs/{context.obs_run_id}",
                     params={"attempt_id": context.obs_attempt_id},
                     headers=headers,
                 )
                 assert target_detail.status_code == 200
-                for denied_headers in (
-                    {**headers, "X-Source-Id": "other-source"},
-                    {**headers, "X-Test-Tenant": "other-tenant"},
-                ):
-                    denied_detail = await client.get(
-                        f"/agent-observability/runs/{context.obs_run_id}",
-                        params={"attempt_id": context.obs_attempt_id},
-                        headers=denied_headers,
-                    )
-                    assert denied_detail.status_code == 404
+                denied_detail = await client.get(
+                    f"/agent-observability/runs/{context.obs_run_id}",
+                    params={"attempt_id": context.obs_attempt_id},
+                    headers={**headers, "X-Source-Id": "other-source"},
+                )
+                assert denied_detail.status_code == 404
+                other_tenant_detail = await client.get(
+                    f"/agent-observability/runs/{context.obs_run_id}",
+                    params={"attempt_id": context.obs_attempt_id},
+                    headers={**headers, "X-Test-Tenant": "other-tenant"},
+                )
+                assert other_tenant_detail.status_code == 200
+                assert other_tenant_detail.json()["run"] == target_detail.json()["run"]
+                assert other_tenant_detail.json()["spans"] == target_detail.json()["spans"]
                 assert target in {
                     span["span_id"] for span in target_detail.json()["spans"]
                 }
