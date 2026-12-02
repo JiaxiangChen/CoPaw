@@ -6,7 +6,7 @@ import {
   IAgentScopeRuntimeResponse,
 } from "../types";
 
-function hasVisibleMessageContent(message: IAgentScopeRuntimeMessage) {
+export function hasVisibleMessageContent(message: IAgentScopeRuntimeMessage) {
   if (message.type !== AgentScopeRuntimeMessageType.MESSAGE) {
     return false;
   }

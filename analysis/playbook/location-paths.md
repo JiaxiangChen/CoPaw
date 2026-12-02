@@ -16,12 +16,10 @@
 - 消息声明入口：`migration/importer.py::_session`；长会话每批只锁实际 Chat/Turn，避免全部 Turn × 批次的锁查询。
 - MySQL 锁验收：`tests/integrated/conversation_storage/test_migration_association_locks_mysql.py`；假数据库计数不代表真实 InnoDB 锁验收。
 
-## HTML 批注入口隐藏与报告意见空壳
+## 会话文件预览与报告意见
 
-- 聊天 HTML 批注主体在 `console/src/components/agentscope-chat/HtmlAnnotations/` 和 `FilePreviewModal/index.tsx`；先检查 `pages/Chat/index.tsx` 的 `FileManager enableSessionAnnotations` 与 `FilePreviewDrawer/index.tsx` 的 `enableAnnotations`，当前均显式为 false。2026-10-09 的 `0e7c6a8c7`（hide annotations function）主动隐藏入口，代码保留不代表用户可见。
-- 请求链路为 Chat 上传原始 HTML、`/console/chat` 的 `_append_document_annotation_context`、`src/swe/app/document_annotations.py` 校验，再由请求级 `publish_annotated_html` 发布独立的新文件。进度清单见 `openspec/changes/add-html-drawer-annotations/tasks.md`，未勾选项应结合实际代码与测试复核，不能直接当作缺失实现。
-- `pages/ReportView/annotation/` 是另一套报告意见占位代码：Hook 仅返回模式状态，工具栏和列表为空，ReportView 未引用；`api/modules/reportAnnotation.ts` 的 `/report/note/rework` 声明不能证明该流程已经接通。
-- 回归入口：`tests/unit/app/test_document_annotations.py`、`tests/unit/agents/tools/test_publish_annotated_html.py`、前端 `HtmlAnnotations/*.test.*` 与 `FilePreviewModal/index.test.tsx`。2026-11-23 本地核查后端 29 项通过，前端上述范围 48 项中 46 项通过，失败项为 HTML URL 切换和原始字节保留（收到 `[object Blob]`）；尚未验证真实 Chromium 108、嵌入场景及模型端到端产物。
+- 普通会话文件从 `pages/Chat/components/FileManager/index.tsx` 进入 `FilePreviewModal`，后者也承载文件抽屉和报告预览。排查时区分 `workspace`、`drawer` 和 `modal` 展示方式，以及普通文件加载和动态报告渲染。
+- 旧聊天 HTML 元素批注及其 Agent 改写链路已移除。报告意见由 `pages/ReportView/annotation/` 提供，报告补充流程调用 `/report/note/rework`；相关入口在 `FilePreviewModal` 的 `supplementEnabled` 分支。
 
 ## 只暂停当前执行批次
 
@@ -45,6 +43,11 @@
 - 日期/年份/日历组合从 `scheduler/.../calendar_schedule.py`、`managed/calendar_views.py`、`managed/external_query.py` 查起；外部查询缓存键必须包含日期区间。SWE 的 `managed_models.py` 也要接受同样的新版年份与 W/LW，不能只修 Scheduler 后在 prepare 再报 422。
 - 新通知从 `managed_execution_api._source_config_scope` 的来源快照传到后台，再在 `ExecutionWriter.complete` 事务外查询原定通知日。`managed_history.notification_fields` 写 pending/not_required；Monitor 子任务汇总不重置该字段，领取必须仍为 pending。
 - 排查先区分手动执行（豁免）、来源开关关闭、任务根本未执行、日历 fallback，以及已有 pending 积压记录。发送 worker 不按实际发送日重新过滤，不能把工作日旧通知在周末发送误判为本轮判定失效。
+
+## 聊天回复浏览器通知
+
+- 先检查「系统特性配置 → 受控功能开关」中当前来源的 `feature_switches.chat_reply_browser_notifications_enabled`，默认关闭。浏览器权限属于 CoPaw 的域名，通过独立授权页申请，嵌入聊天页复用已授予的权限。
+- 通知由 [聊天请求流](../../console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx) 的交互成功终态触发，页面须留在后台标签页，且带有助手回复。定时任务执行和打开会话时的历史恢复不触发。跨域排查时先确认 iframe 在切换浏览器标签页后仍挂载，再验证权限和通知点击回跳。
 - 系统任务使用独立 `system.platform.system_platform_cron`，保留原五段平台规则，不走用户 W/LW 每日候选；不能将共享年份解析的放宽误传给不携带年字段的系统转换器。
 - 最新范围和预发检查见 `docs/deployment/cron_workday_system_port_20261104.md`；组合回归见 `test_managed_workday_year_dates.py` 和 `test_managed_notification_calendar_context.py`。
 

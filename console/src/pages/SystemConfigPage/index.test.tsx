@@ -285,6 +285,30 @@ describe("SystemConfigPage", () => {
     expect(mocks.messageApi.success).toHaveBeenCalled();
   });
 
+  it("keeps browser reply notifications off until the manager enables them", async () => {
+    const feature_switches = { chat_reply_browser_notifications_enabled: true };
+    mocks.sourceSystemConfigApi.updateCurrent.mockResolvedValue({
+      source_id: "portal",
+      config: { feature_switches },
+      version: 1,
+      is_default: false,
+    });
+    render(<SystemConfigPage />);
+
+    const title = "Claw 回答完成浏览器通知";
+    await screen.findByText(title);
+    const notificationSwitch = getSwitchByTitle(title);
+    expect(notificationSwitch).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(notificationSwitch);
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+
+    await waitFor(() =>
+      expect(mocks.sourceSystemConfigApi.updateCurrent).toHaveBeenCalledWith({
+        config: { feature_switches },
+      }),
+    );
+  });
+
   it("keeps a dirty draft until the manager confirms a source switch", async () => {
     render(<SystemConfigPage />);
 

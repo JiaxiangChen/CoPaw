@@ -8,7 +8,6 @@ import React, {
 import {
   Button,
   Drawer,
-  Input,
   message,
   Modal,
   Tooltip,
@@ -41,8 +40,6 @@ import {
 import { useIframeStore } from "@/stores/iframeStore";
 import type { FilePreviewPresentation } from "../FilePreviewPresentationContext";
 import styles from "./index.module.less";
-import { useHtmlAnnotations } from "../HtmlAnnotations/context";
-import { useHtmlAnnotationController } from "../HtmlAnnotations/useHtmlAnnotationController";
 import { cronAccessKey } from "@/api/cronTaskContext";
 import { useCronAccessKey } from "@/hooks/useCronAccessKey";
 import { useCronReportRead } from "./useCronReportRead";
@@ -87,7 +84,6 @@ export interface FilePreviewModalProps {
   presentation?: FilePreviewPresentation;
   nestedPreviewMode?: "stack" | "replace";
   onBack?: () => void;
-  enableAnnotations?: boolean;
 }
 
 function FilePreviewModal(props: FilePreviewModalProps) {
@@ -108,7 +104,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     presentation = "modal",
     nestedPreviewMode = "stack",
     onBack,
-    enableAnnotations = false,
   } = props;
   const iframeState = useIframeStore((state) => state);
   const { userId, bbk, pageSource, platformSource } = iframeState;
@@ -128,7 +123,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
   const [error, setError] = useState<string | null>(null);
   const [nestedPreview, setNestedPreview] =
     useState<NestedHtmlPreviewRequest | null>(null);
-  const [iframeLoadKey, setIframeLoadKey] = useState(0);
   const [dynamicRenderLoading, setDynamicRenderLoading] = useState(false);
   const [isFileGenerating, setIsFileGenerating] = useState(false);
   const pollingTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -137,7 +131,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
   const [renderedHtmlContent, setRenderedHtmlContent] = useState<string | null>(
     null,
   );
-  const [canonicalHtml, setCanonicalHtml] = useState<string | null>(null);
   const [templateResult, setTemplateResult] = useState<RecordDataResponse>();
   const [templateResultKey, setTemplateResultKey] = useState("");
   const reportScopeKey = useCronAccessKey();
@@ -429,7 +422,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
           if (previewLoadGenerationRef.current !== loadGeneration) return;
           if (renderedHtml) {
             setRenderedHtmlContent(renderedHtml);
-            setCanonicalHtml(enableAnnotations ? renderedHtml : null);
           } else {
             setError("静态模板渲染失败");
           }
@@ -481,7 +473,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
             JSON.stringify([loadScope, resultId, templateId]),
           );
           setRenderedHtmlContent(renderedHtml);
-          setCanonicalHtml(enableAnnotations ? renderedHtml : null);
         } else {
           setError("模板渲染失败");
         }
@@ -502,7 +493,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
       renderStaticTemplate,
       isStaticTemplate,
       isTemplateListLoaded,
-      enableAnnotations,
     ],
   );
 
@@ -591,7 +581,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
       setError(null);
       setBlobUrl(null);
       setMarkdownContent(null);
-      setCanonicalHtml(null);
       setIsFileGenerating(false);
 
       // 清理之前的轮询定时器
@@ -631,12 +620,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
           }
 
           const blob = await res.blob();
-          const canonicalContent =
-            enableAnnotations && isHtmlPreview ? await blob.text() : null;
           if (cancelled) return;
-          if (canonicalContent !== null) {
-            setCanonicalHtml(canonicalContent);
-          }
           const contentType = getContentType(fileName);
           const newBlob = new Blob([blob], { type: contentType });
           const url = URL.createObjectURL(newBlob);
@@ -657,7 +641,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     fileUrl,
     fileName,
     custUid,
-    enableAnnotations,
     isHtmlPreview,
     isMarkdownFile,
     isDynamicRender,
@@ -683,7 +666,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
   useEffect(() => {
     return () => {
       setRenderedHtmlContent(null);
-      setCanonicalHtml(null);
     };
   }, []);
 
@@ -877,24 +859,9 @@ function FilePreviewModal(props: FilePreviewModalProps) {
   }, []);
 
   const handleIframeLoad = useCallback(() => {
-    setIframeLoadKey((key) => key + 1);
     reattachTrackersRef.current?.();
   }, []);
 
-  const annotationContext = useHtmlAnnotations();
-  const annotationEligible =
-    enableAnnotations &&
-    isHtmlPreview &&
-    annotationContext.composerAvailable &&
-    Boolean(canonicalHtml);
-  const annotationController = useHtmlAnnotationController({
-    iframeRef,
-    enabled: annotationEligible,
-    canonicalHtml,
-    sourceKey: fileUrl,
-    fileName,
-    loadKey: iframeLoadKey,
-  });
   const recordingEnabled = !trackingContext.disableEventRecording;
 
   const metaData = useMemo(
@@ -940,9 +907,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
       {
         metaData,
         load: recordingEnabled ? htmlPreviewEventsApi.recordClick : null,
-        click: annotationController.annotationMode
-          ? null
-          : isHtmlPreview && enableClickTracking
+        click: isHtmlPreview && enableClickTracking
             ? {
               reporter: recordingEnabled
                 ? htmlPreviewEventsApi.recordClick
@@ -967,7 +932,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
             : null,
       },
       [isHtmlPreview, enableClickTracking, enableListSnapshotTracking],
-      annotationController.annotationMode,
     );
   const reattachTrackersRef = useRef(reattachTrackers);
   reattachTrackersRef.current = reattachTrackers;
@@ -1037,10 +1001,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
       }
       if (renderedHtmlContent) {
         return (
-          <div
-            className={styles.annotatablePreview}
-            style={{ width: "100%", height: previewHeight }}
-          >
+          <div style={{ width: "100%", height: previewHeight }}>
             <iframe
               ref={iframeRef}
               srcDoc={renderedHtmlContent}
@@ -1048,45 +1009,12 @@ function FilePreviewModal(props: FilePreviewModalProps) {
               title="File Preview"
               onLoad={handleIframeLoad}
             />
-            {annotationEligible && annotationController.annotationMode && (
-              <div className={styles.annotationOverlay}>
-                {annotationController.hoverRect && (
-                  <span
-                    className={styles.annotationHover}
-                    style={annotationController.hoverRect}
-                    aria-hidden="true"
-                  />
-                )}
-                {annotationController.annotations.map((annotation, index) =>
-                  annotation.rect ? (
-                    <button
-                      key={annotation.id}
-                      type="button"
-                      className={styles.annotationMarker}
-                      style={{
-                        left: annotation.rect.left,
-                        top: annotation.rect.top,
-                      }}
-                      aria-label={`编辑批注 ${index + 1}`}
-                      onClick={() =>
-                        annotationController.editAnnotation(annotation)
-                      }
-                    >
-                      {index + 1}
-                    </button>
-                  ) : null,
-                )}
-              </div>
-            )}
           </div>
         );
       }
       if (blobUrl) {
         return (
-          <div
-            className={styles.annotatablePreview}
-            style={{ width: "100%", height: previewHeight }}
-          >
+          <div style={{ width: "100%", height: previewHeight }}>
             <iframe
               ref={iframeRef}
               src={blobUrl}
@@ -1094,36 +1022,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
               title="File Preview"
               onLoad={handleIframeLoad}
             />
-            {annotationEligible && annotationController.annotationMode && (
-              <div className={styles.annotationOverlay}>
-                {annotationController.hoverRect && (
-                  <span
-                    className={styles.annotationHover}
-                    style={annotationController.hoverRect}
-                    aria-hidden="true"
-                  />
-                )}
-                {annotationController.annotations.map((annotation, index) =>
-                  annotation.rect ? (
-                    <button
-                      key={annotation.id}
-                      type="button"
-                      className={styles.annotationMarker}
-                      style={{
-                        left: annotation.rect.left,
-                        top: annotation.rect.top,
-                      }}
-                      aria-label={`编辑批注 ${index + 1}`}
-                      onClick={() =>
-                        annotationController.editAnnotation(annotation)
-                      }
-                    >
-                      {index + 1}
-                    </button>
-                  ) : null,
-                )}
-              </div>
-            )}
           </div>
         );
       }
@@ -1179,8 +1077,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     color,
     handleDownload,
     handleIframeLoad,
-    annotationController,
-    annotationEligible,
   ]);
 
   const headerActions = useMemo(() => {
@@ -1331,115 +1227,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     </>
   );
 
-  const annotationAction = annotationEligible ? (
-    <Button
-      size="small"
-      type={annotationController.annotationMode ? "primary" : "default"}
-      aria-label={annotationController.annotationMode ? "完成批注" : "添加批注"}
-      onClick={() => {
-        if (annotationController.annotationMode) {
-          if (annotationController.completeAnnotations()) {
-            message.success("批注已加入聊天输入框");
-          } else {
-            message.error("请先至少添加一条批注");
-          }
-          return;
-        }
-        annotationController.setAnnotationMode(true);
-      }}
-    >
-      {annotationController.annotationMode
-        ? `完成批注 (${annotationController.annotations.length})`
-        : "添加批注"}
-    </Button>
-  ) : null;
-
-  const annotationPanel = (
-    <>
-      {annotationEligible && annotationController.sourceConflict && (
-        <div className={styles.annotationWarning} role="alert">
-          页面源码已更新，原批注草稿已清除，请基于新页面重新批注。
-        </div>
-      )}
-      {annotationEligible && annotationController.annotationMode && (
-        <div
-          className={styles.annotationPanel}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              annotationController.exitAnnotationMode();
-            }
-          }}
-        >
-          <div className={styles.annotationInstruction}>
-            选择页面元素并描述修改；批注不会改变当前页面。
-          </div>
-          {annotationController.unsupportedReason && (
-            <div className={styles.annotationWarning} role="alert">
-              {annotationController.unsupportedReason}
-            </div>
-          )}
-          {annotationController.annotations.map((annotation, index) => (
-            <div className={styles.annotationListItem} key={annotation.id}>
-              <button
-                type="button"
-                onClick={() => annotationController.editAnnotation(annotation)}
-              >
-                {index + 1}. {annotation.comment}
-              </button>
-              <button
-                type="button"
-                aria-label={`删除批注 ${index + 1}`}
-                onClick={() =>
-                  annotationController.deleteAnnotation(annotation.id)
-                }
-              >
-                删除
-              </button>
-            </div>
-          ))}
-          {annotationController.pendingTarget && (
-            <div className={styles.annotationEditor}>
-              <Input.TextArea
-                autoFocus
-                value={annotationController.comment}
-                maxLength={2048}
-                placeholder="描述这里需要怎样修改"
-                aria-label="批注内容"
-                onChange={(event) =>
-                  annotationController.setComment(event.target.value)
-                }
-                onPressEnter={(event) => {
-                  if (!event.shiftKey) {
-                    event.preventDefault();
-                    annotationController.saveComment();
-                  }
-                }}
-              />
-              <div className={styles.annotationEditorActions}>
-                <Button
-                  size="small"
-                  onClick={annotationController.cancelComment}
-                >
-                  取消
-                </Button>
-                <Button
-                  size="small"
-                  type="primary"
-                  disabled={!annotationController.comment.trim()}
-                  onClick={annotationController.saveComment}
-                >
-                  保存批注
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </>
-  );
-
   const templateTabs =
     custUid && !clawPlanLoading && clawFilePlanList.length > 0 ? (
       <div className={styles.tabsWrapper}>
@@ -1481,7 +1268,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
       rootResultId={effectiveResultId}
       presentation={presentation}
       nestedPreviewMode={nestedPreviewMode}
-      enableAnnotations={enableAnnotations}
       urlParams={urlParams}
       onBack={
         nestedPreviewMode === "replace"
@@ -1513,13 +1299,11 @@ function FilePreviewModal(props: FilePreviewModalProps) {
               {fileName}
             </div>
             <div className={styles.headerActions}>
-              {annotationAction}
               {headerActions[headerActions.length - 1]}
             </div>
           </header>
           {templateTabs}
           <div className={styles.previewContent}>{previewBody}</div>
-          {annotationPanel}
         </div>
       ) : presentation === "drawer" ? (
         <Drawer
@@ -1543,7 +1327,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
           extra={
             <div className={styles.headerActions}>
               {headerActions}
-              {annotationAction}
               <Tooltip title="关闭预览">
                 <IconButton
                   size="small"
@@ -1567,7 +1350,6 @@ function FilePreviewModal(props: FilePreviewModalProps) {
         >
           {templateTabs}
           <div className={styles.previewContent}>{previewBody}</div>
-          {annotationPanel}
         </Drawer>
       ) : (
         <Modal
