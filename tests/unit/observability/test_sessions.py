@@ -925,3 +925,48 @@ async def test_turn_node_summaries_keep_run_attempt_and_span_identity(
         ("model_timeout", "run-q1", "a1", "s1"),
         ("tool_failure", "run-q1", "a2", "s2"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_turn_node_summaries_are_bounded_and_exclude_policy_blocks(
+    monkeypatch,
+):
+    chat = _chat()
+    _patch_workspace(
+        monkeypatch, _workspace(chat, {"turn_states": {"q1": _turn(1)}})
+    )
+    spans = [
+        {
+            "run_id": "run-q1",
+            "attempt_id": "a1",
+            "span_id": "policy",
+            "span_type": "Tool",
+            "status": "failed",
+            "error_type": "policy_denied",
+        },
+        *[
+            {
+                "run_id": "run-q1",
+                "attempt_id": "a2",
+                "span_id": f"s{i}",
+                "span_type": "Tool",
+                "name": f"tool {i}",
+                "status": "failed",
+            }
+            for i in range(15)
+        ],
+    ]
+    page = await sessions.session_turns(
+        _request(_store([_run("q1", diagnostic_flags=17)], spans)),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+        include_summary=False,
+    )
+    assert page.items[0].policy_blocked
+    assert len(page.items[0].anomaly_nodes) == 10
+    assert [node.span_id for node in page.items[0].anomaly_nodes] == [
+        f"s{i}" for i in range(10)
+    ]

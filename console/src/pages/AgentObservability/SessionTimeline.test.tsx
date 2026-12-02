@@ -5,7 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Page from "./SessionTimeline";
 
@@ -77,6 +77,11 @@ const page = {
   generated_at: "2026-12-01T00:00:00Z",
 };
 
+function ReturnState() {
+  const location = useLocation();
+  return <p>{(location.state as { timelineReturn: string }).timelineReturn}</p>;
+}
+
 function mount(path = "/agent-observability/sessions/chat-1?hideMenu=true") {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -84,6 +89,10 @@ function mount(path = "/agent-observability/sessions/chat-1?hideMenu=true") {
         <Route
           path="/agent-observability/sessions/:chatId"
           element={<Page />}
+        />
+        <Route
+          path="/agent-observability/runs/:runId"
+          element={<ReturnState />}
         />
       </Routes>
     </MemoryRouter>,
@@ -346,4 +355,10 @@ it("links each anomaly to its run, attempt and span and preserves the timeline l
     "href",
     "/agent-observability/runs/run-2?attempt=a2&span=s2&hideMenu=true",
   );
+  fireEvent.click(tool);
+  expect(
+    await screen.findByText(
+      "/agent-observability/sessions/chat-1?anomaly=true&cursor=abc&hideMenu=true&focus=q1",
+    ),
+  ).toBeInTheDocument();
 });
