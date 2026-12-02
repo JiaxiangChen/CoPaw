@@ -51,6 +51,7 @@ async def test_combined_source_filters_and_cursor_mysql():
                 ("a", "other", "expert", "Price 100%_!", "console", "same"),
                 ("a", "s", "default", "Price 100%_!", "console", "same"),
                 ("a", "s", "expert", "Price 100xx", "console", "same"),
+                ("task-only", "s", "expert", "task", "console", "same"),
             ],
             1,
         ):
@@ -67,7 +68,11 @@ async def test_combined_source_filters_and_cursor_mysql():
                     "user",
                     channel,
                     title,
-                    "{}",
+                    (
+                        '{"session_kind":"task"}'
+                        if tenant == "task-only"
+                        else "{}"
+                    ),
                     stamp.replace(tzinfo=None),
                     stamp.replace(tzinfo=None),
                 )

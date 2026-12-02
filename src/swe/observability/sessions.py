@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import hashlib
 from bisect import bisect_right
 from datetime import datetime, timezone
 from typing import Any
@@ -178,9 +179,11 @@ async def _session_scope(
             raise HTTPException(status_code=400, detail="Invalid target scope")
         try:
             with tenant_context(tenant_id=tenant_id, source_id=sources[0]):
-                workspace = await request.app.state.multi_agent_manager.get_agent(
-                    agent_id,
-                    tenant_id=encode_scope_id(tenant_id, sources[0]),
+                workspace = (
+                    await request.app.state.multi_agent_manager.get_agent(
+                        agent_id,
+                        tenant_id=encode_scope_id(tenant_id, sources[0]),
+                    )
                 )
         except Exception as exc:
             raise HTTPException(
@@ -231,10 +234,18 @@ async def _authorized_chat(workspace: Any, scope: Any, chat_id: str) -> Any:
         raise HTTPException(status_code=404, detail="Chat not found")
     meta = chat.meta if isinstance(chat.meta, dict) else {}
     chat_source = meta.get("source_id")
-    if isinstance(chat_source, str) and chat_source and chat_source != scope.source_id:
+    if (
+        isinstance(chat_source, str)
+        and chat_source
+        and chat_source != scope.source_id
+    ):
         raise HTTPException(status_code=404, detail="Chat not found")
     chat_agent = meta.get("agent_id")
-    if isinstance(chat_agent, str) and chat_agent and chat_agent != scope.agent_id:
+    if (
+        isinstance(chat_agent, str)
+        and chat_agent
+        and chat_agent != scope.agent_id
+    ):
         raise HTTPException(status_code=404, detail="Chat not found")
     return chat
 
@@ -379,6 +390,9 @@ async def _filtered_local_sessions(
         updated_from.isoformat() if updated_from else None,
         updated_to.isoformat() if updated_to else None,
     ]
+    filters = hashlib.sha256(
+        json.dumps(filters, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
     boundary = None
     if cursor:
         try:
@@ -596,12 +610,15 @@ async def _anomalous_questions(store, run_scope, chat, turns):
         diagnostics_only=True,
     ):
         linked = {
-            row["run_id"]: _run_key(row) for row in batch if _run_key(row) in questions
+            row["run_id"]: _run_key(row)
+            for row in batch
+            if _run_key(row) in questions
         }
         matched.update(
             linked[row["run_id"]]
             for row in batch
-            if row["run_id"] in linked and row.get("status") in {"failed", "timed_out"}
+            if row["run_id"] in linked
+            and row.get("status") in {"failed", "timed_out"}
         )
         matched.update(
             linked[row["run_id"]]
@@ -927,7 +944,9 @@ async def session_turns(
         or turn["status"] in {"failed", "timed_out"}
         or turn["question_id"] in matched
     ]
-    offset = bisect_right(filtered, position, key=_turn_position) if position else 0
+    offset = (
+        bisect_right(filtered, position, key=_turn_position) if position else 0
+    )
     if focus and position is None:
         offset = next(
             (
@@ -966,7 +985,9 @@ async def session_turns(
                 linked[turn["question_id"]],
                 spans_by_run,
                 observation_available,
-                previous_id=(filtered[index - 1]["question_id"] if index else None),
+                previous_id=(
+                    filtered[index - 1]["question_id"] if index else None
+                ),
                 next_id=(
                     filtered[index + 1]["question_id"]
                     if index + 1 < len(filtered)
@@ -988,12 +1009,16 @@ async def session_turns(
     )
     return TurnPageResponse(
         chat=_session_item(chat, scope),
-        observation_status=("available" if observation_available else "unavailable"),
+        observation_status=(
+            "available" if observation_available else "unavailable"
+        ),
         diagnostics_status=diagnostics_status,
         items=items,
         next_cursor=next_cursor,
         total_turn_count=len(turns) if include_summary is not False else None,
-        filtered_turn_count=len(filtered) if include_summary is not False or anomaly else None,
+        filtered_turn_count=(
+            len(filtered) if include_summary is not False or anomaly else None
+        ),
         has_anomaly_filter=anomaly,
         unlinked_run_count=unlinked_count,
         coverage_status=coverage_status,
@@ -1070,7 +1095,9 @@ async def session_unlinked_runs(
     ]
     return UnlinkedRunsResponse(
         chat=_session_item(chat, scope),
-        observation_status=("available" if observation_available else "unavailable"),
+        observation_status=(
+            "available" if observation_available else "unavailable"
+        ),
         items=items,
         has_more=next_cursor is not None,
         next_cursor=next_cursor,
