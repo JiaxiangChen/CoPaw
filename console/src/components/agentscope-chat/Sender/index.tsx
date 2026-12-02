@@ -27,6 +27,7 @@ import type {
 import BeforeUIContainer from "./BeforeUIContainer";
 import { SkillTokenEditor } from "../SkillMentions/SkillTokenEditor";
 import type { SkillMentionsData } from "../SkillMentions/useSkillMentions";
+import { getClipboardFiles } from "../Attachments/util";
 
 export type SubmitType = "enter" | "shiftEnter" | false;
 
@@ -515,15 +516,7 @@ const ForwardSender = React.forwardRef<SenderRef, SenderProps>((props, ref) => {
       onPaste?.(e);
       return;
     }
-    // Try to get files from clipboardData.files
-    let files = Array.from(e.clipboardData?.files || []);
-    if (files.length === 0) {
-      const items = Array.from(e.clipboardData?.items || []);
-      files = items
-        .filter((item) => item.kind === "file")
-        .map((item) => item.getAsFile())
-        .filter((file): file is File => file !== null);
-    }
+    const files = getClipboardFiles(e.clipboardData);
     if (files.length > 0) {
       files.forEach((file) => onPasteFile(file));
       e.preventDefault();
