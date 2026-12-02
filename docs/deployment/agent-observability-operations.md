@@ -58,7 +58,7 @@ scope 已登记后，workspace 根或 authority 改变会使普通登记和恢�
 
 ## 会话时间线与 Run 诊断
 
-- 发布前在独立观测库执行 [Run 诊断迁移](../../scripts/sql/agent_observability_run_diagnostics.sql)。投影器优先消费新事件，在 Inbox 空闲时或持续消费期间每处理 8 批后，分批回填历史 Run。回填前，时间线对缺少摘要的旧 Run 继续查询诊断 Span。
+- 独立观测库首次建表时使用[基础五表 DDL](../../.scratch/agent-observability/schema-draft.sql)。其中 `swe_agentobs_runs` 已包含 `diagnostic_flags` 和对应索引，供投影器维护 Run 诊断摘要和时间线筛选异常使用。
 - 已归档会话在首次打开时间线时生成轻量轮次索引，随后由会话写入流程随归档更新。Console 在首次进入和点击「刷新时间线」时计算会话覆盖率，展开「查看未关联执行」后加载独立列表。
 
 ## ES 模型正文与会话搜索
