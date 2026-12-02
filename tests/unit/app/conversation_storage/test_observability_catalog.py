@@ -120,3 +120,56 @@ async def test_source_tenant_candidates_are_scoped():
     sql, params = db.fetch_all.await_args.args
     assert "service_unit_key=%s" in sql and "source_key=%s" in sql
     assert params == (b"svc", b"source")
+
+
+@pytest.mark.asyncio
+async def test_cursor_fits_api_limit_for_long_multilingual_filters():
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    db = SimpleNamespace(
+        fetch_all=AsyncMock(
+            return_value=[
+                {"id": 1, "updated_at": now},
+                {"id": 2, "updated_at": now},
+            ]
+        )
+    )
+    filters = dict(
+        session_id="中" * 341,
+        tenant_id="租" * 85,
+        agent_id="代" * 85,
+        title="查" * 1024,
+    )
+    _, cursor = await list_source_chats(
+        db, "s" * 256, "x" * 256, limit=1, **filters
+    )
+    assert len(cursor) <= 2048
+    await list_source_chats(
+        db, "s" * 256, "x" * 256, limit=1, cursor=cursor, **filters
+    )
+
+
+@pytest.mark.asyncio
+async def test_ticket01_cursor_remains_valid_only_without_added_filters():
+    import base64
+    import json
+
+    payload = {
+        "scope": ["svc", "source", "session"],
+        "updated_at": "2026-12-01T00:00:00+00:00",
+        "id": 1,
+    }
+    cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+    db = SimpleNamespace(fetch_all=AsyncMock(return_value=[]))
+    await list_source_chats(
+        db, "svc", "source", limit=1, cursor=cursor, session_id="session"
+    )
+    with pytest.raises(ValueError):
+        await list_source_chats(
+            db,
+            "svc",
+            "source",
+            limit=1,
+            cursor=cursor,
+            session_id="session",
+            title="different",
+        )

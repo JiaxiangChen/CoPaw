@@ -127,6 +127,7 @@ function SessionListView({
     setList(null);
     setError(null);
     const query = new URLSearchParams({ limit: "50" });
+    const activeParams = new URLSearchParams(filterSearch);
     for (const key of [
       "session_id",
       "tenant_id",
@@ -135,7 +136,7 @@ function SessionListView({
       "updated_from",
       "updated_to",
     ]) {
-      const value = params.get(key);
+      const value = activeParams.get(key);
       if (value) query.set(key, value);
     }
     if (cursor) query.set("cursor", cursor);
