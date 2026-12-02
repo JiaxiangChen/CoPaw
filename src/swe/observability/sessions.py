@@ -179,7 +179,7 @@ async def _session_scope(
 
     if tenant_id is not None:
         from ..config.context import (
-            encode_scope_id,
+            resolve_runtime_tenant_id,
             is_valid_identity_value,
             tenant_context,
         )
@@ -191,7 +191,7 @@ async def _session_scope(
                 workspace = (
                     await request.app.state.multi_agent_manager.get_agent(
                         agent_id,
-                        tenant_id=encode_scope_id(tenant_id, sources[0]),
+                        tenant_id=resolve_runtime_tenant_id(tenant_id, sources[0]),
                     )
                 )
         except Exception as exc:

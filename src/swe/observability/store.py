@@ -9,6 +9,7 @@ from typing import Any
 
 from ..database import DatabaseConnection
 from .diagnostics import POLICY_FLAG
+from .identity import tenant_scope_aliases
 
 SPAN_DIAGNOSTICS_SELECT = (
     "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,attempt_id,span_id,span_type,name,duration_us,"
@@ -989,18 +990,20 @@ class ObservabilityStore:
             "SUM(ended_at IS NULL) AS pending_count,"
             "SUM(COALESCE(capture_enabled,0)=1) AS captured_count"
             if summarize
-            else "run_id,chat_key,session_key,root_question_key,status,quality,"
+            else "run_id,tenant_key,chat_key,session_key,root_question_key,status,quality,"
             "capture_enabled,started_at,ended_at,terminal_fact_source,error_span_count,diagnostic_flags"
         )
+        tenants = sorted(tenant_scope_aliases(tenant_id, source_id))
+        placeholders = ",".join(["%s"] * len(tenants))
         query = (
             f"SELECT /*+ MAX_EXECUTION_TIME(5000) */ {fields} "
             "FROM swe_agentobs_runs WHERE service_unit_key=%s "
-            "AND tenant_key=%s AND source_key=%s AND agent_key=%s "
+            f"AND tenant_key IN ({placeholders}) AND source_key=%s AND agent_key=%s "
             "AND chat_key=%s"
         )
         params: list[Any] = [
             service_unit_id.encode(),
-            tenant_id.encode(),
+            *(tenant.encode() for tenant in tenants),
             source_id.encode(),
             agent_id.encode(),
             chat_key.encode(),
