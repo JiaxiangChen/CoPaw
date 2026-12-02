@@ -137,6 +137,30 @@ export interface FileManagerDownload {
 
 const FILES_PREVIEW = "/files/preview";
 
+export function getChatFilePreviewRequestUrl(url?: string): string | undefined {
+  if (!url) return;
+
+  try {
+    const target = new URL(url, window.location.href);
+    const endpoint = new URL(
+      getApiUrl(`${FILES_PREVIEW}/`),
+      window.location.href,
+    );
+    if (
+      target.protocol !== endpoint.protocol ||
+      target.origin !== endpoint.origin ||
+      !target.pathname.startsWith(endpoint.pathname)
+    ) {
+      return;
+    }
+
+    target.searchParams.delete("token");
+    return target.href;
+  } catch {
+    return;
+  }
+}
+
 function fileManagerQuery(params: object) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
