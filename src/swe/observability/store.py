@@ -997,14 +997,16 @@ class ObservabilityStore:
         *,
         run_ids: list[str],
         limit: int = 20_000,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], bool]:
         """读取异常或策略相关 Span，用于聚合轮次异常与技术故障。
 
         Guard Span 即使没有 error 标记也可能表示预期策略拦截，因此单独纳入；
-        正文与参数不在 Span 元数据中，查询只返回分类所需字段。
+        正文与参数不在 Span 元数据中，查询只返回分类所需字段。返回的第二个
+        布尔值表示是否因行数上限而截断，调用方必须把它传给响应，避免把未读到
+        的 Run 当作没有异常。
         """
         if not run_ids:
-            return []
+            return [], False
         query = (
             "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,span_id,span_type,"
             "operation,status,technical_status,has_error,error_type,"
@@ -1015,12 +1017,15 @@ class ObservabilityStore:
             "OR span_type='Guard') ORDER BY run_id,started_at,span_id LIMIT %s"
         )
         rows: list[dict[str, Any]] = []
+        truncated = False
         async with self.connection.acquire() as session:
             for start in range(0, len(run_ids), 500):
                 chunk = run_ids[start : start + 500]
                 placeholders = ",".join(["%s"] * len(chunk))
+                # 多取一行用于判断是否还有未读取的诊断行。
                 remaining = limit + 1 - len(rows)
                 if remaining <= 0:
+                    truncated = True
                     break
                 rows.extend(
                     await session.fetch_all(
@@ -1028,7 +1033,11 @@ class ObservabilityStore:
                         (*chunk, remaining),
                     ),
                 )
-        return rows
+                if len(rows) > limit:
+                    truncated = True
+                    rows = rows[:limit]
+                    break
+        return rows, truncated
 
     async def list_span_ancestors(
         self,
@@ -1363,6 +1372,8 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
     if span_type == "LLM":
         result["model_io_capture"] = metadata.get("model_io_capture")
         result["model_io_state"] = metadata.get("model_io_state")
+        result["model_io_input_state"] = metadata.get("model_io_input_state")
+        result["model_io_output_state"] = metadata.get("model_io_output_state")
         if result.get("operation") == "request_attempt":
             ordinal = metadata.get("request_attempt_index")
             result["request_attempt_index"] = (

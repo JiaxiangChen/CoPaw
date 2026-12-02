@@ -55,6 +55,8 @@ _FIELD_BYTES = {
     "provider_error_summary": 256,
     "model_io_capture": 24,
     "model_io_state": 24,
+    "model_io_input_state": 24,
+    "model_io_output_state": 24,
 }
 _UUID_FIELDS = (
     "obs_run_id",

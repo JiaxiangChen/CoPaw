@@ -128,6 +128,7 @@ class TurnItem(BaseModel):
 class TurnPageResponse(BaseModel):
     chat: SessionItem
     observation_status: str
+    diagnostics_status: str
     items: list[TurnItem]
     next_cursor: str | None
     total_turn_count: int
@@ -664,13 +665,18 @@ async def session_turns(
     observation_available = store is not None
     linked, unlinked = _link_runs(turns, runs, chat.session_id)
     span_rows: list[dict[str, Any]] = []
+    diagnostics_status = "unavailable" if store is None else "available"
     if store is not None and runs:
         try:
-            span_rows = await store.session_span_diagnostics(
+            span_rows, truncated = await store.session_span_diagnostics(
                 run_ids=[run["run_id"] for run in runs],
             )
+            if truncated:
+                diagnostics_status = "truncated"
         except Exception:
+            # 诊断查询失败时不能把轮次投影成“没有异常”。
             span_rows = []
+            diagnostics_status = "unavailable"
     projections = []
     total = len(turns)
     spans_by_run: dict[str, list[dict[str, Any]]] = {}
@@ -747,6 +753,7 @@ async def session_turns(
         observation_status=(
             "available" if observation_available else "unavailable"
         ),
+        diagnostics_status=diagnostics_status,
         items=[TurnItem(**item) for item in page],
         next_cursor=next_cursor,
         total_turn_count=total,

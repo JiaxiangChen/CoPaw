@@ -75,8 +75,8 @@ def _copy_fields(fields, reservation, seen, *, public_only):
 class ModelCapture:
     """有界捕获一次逻辑模型调用的输入与输出快照。
 
-    ``state`` 记录最终写入结果，供查询侧区分采集关闭、适配器不支持、
-    队列/预算丢弃、部分输出与已保存，避免把缺失原因笼统标成未知。
+    ``states`` 分别记录输入与输出方向的写入结果，避免一侧丢弃被另一侧成功
+    覆盖；``state`` 是用于列表展示的总体状态（优先反映输出方向）。
     """
 
     def __init__(self, span):
@@ -85,6 +85,7 @@ class ModelCapture:
         self.result = None
         self.finished = False
         self.state = None
+        self.states = {"input": None, "output": None}
         context = span._context
         try:
             self.store = (
@@ -96,15 +97,15 @@ class ModelCapture:
     def _reserve(self, direction):
         context = self.span._context
         if not context.model_io_enabled:
-            self.state = "disabled"
+            self.states[direction] = "disabled"
             return None
         chat_id = context.business_ref.get("chat_id")
         if not self.store or not chat_id or not context.obs_attempt_id:
-            self.state = "unavailable"
+            self.states[direction] = "unavailable"
             return None
         scope = context.scope
         try:
-            return self.store.reserve(
+            reservation = self.store.reserve(
                 ModelDocument(
                     scope=ContentScope(
                         scope.service_unit_id,
@@ -123,8 +124,30 @@ class ModelCapture:
                 ),
             )
         except Exception:
-            self.state = "dropped"
+            self.states[direction] = "dropped"
             return None
+        if reservation is None:
+            self.states[direction] = "dropped"
+        return reservation
+
+    def _commit(self, direction, reservation, payload, state):
+        """提交一个方向的快照；失败时只把该方向记为丢弃。"""
+        try:
+            if reservation.submit(payload):
+                self.states[direction] = state
+                return
+        except Exception:
+            pass
+        reservation.discard()
+        self.states[direction] = "dropped"
+
+    def direction_states(self) -> dict[str, str]:
+        """返回非空的按方向状态，供查询侧区分输入与输出的缺失原因。"""
+        return {
+            f"model_io_{direction}_state": value
+            for direction, value in self.states.items()
+            if value is not None
+        }
 
     def input(self, messages, args, kwargs):
         try:
@@ -141,14 +164,15 @@ class ModelCapture:
                         },
                         reservation,
                     )
-                    reservation.submit(payload)
                 except Exception:
                     reservation.discard()
-                    self.state = "dropped"
+                    self.states["input"] = "dropped"
+                else:
+                    self._commit("input", reservation, payload, "saved")
             self.output = self._reserve("output")
         except Exception:
             self.output = None
-            self.state = "dropped"
+            self.states["output"] = "dropped"
 
     def observe(self, value):
         if not self.output:
@@ -163,29 +187,28 @@ class ModelCapture:
             self.output.discard()
             self.output = None
             self.result = None
-            self.state = "dropped"
+            self.states["output"] = "dropped"
 
     def finish(self, complete):
         if self.finished:
             return self.state
         self.finished = True
         if self.output:
-            try:
-                self.output.submit(
-                    {
-                        "version": 1,
-                        "boundary": "model.call",
-                        "completeness": "complete" if complete else "partial",
-                        "result": self.result,
-                    },
-                )
-                self.state = "saved" if complete else "partial"
-            except Exception:
-                self.output.discard()
-                self.state = "dropped"
+            self._commit(
+                "output",
+                self.output,
+                {
+                    "version": 1,
+                    "boundary": "model.call",
+                    "completeness": "complete" if complete else "partial",
+                    "result": self.result,
+                },
+                "saved" if complete else "partial",
+            )
             self.output = None
-        elif self.state is None:
-            self.state = "unknown"
+        if self.states["output"] is None:
+            self.states["output"] = "unknown"
+        self.state = self.states["output"] or self.states["input"] or "unknown"
         return self.state
 
 
@@ -234,23 +257,23 @@ class RequestCapture(ModelCapture):
             reservation = self._reserve("input")
             if reservation:
                 try:
-                    reservation.submit(
-                        _copy(
-                            {
-                                "version": 1,
-                                "boundary": "model.request_attempt",
-                                "kwargs": kwargs,
-                            },
-                            reservation,
-                        ),
+                    payload = _copy(
+                        {
+                            "version": 1,
+                            "boundary": "model.request_attempt",
+                            "kwargs": kwargs,
+                        },
+                        reservation,
                     )
                 except Exception:
                     reservation.discard()
-                    self.state = "dropped"
+                    self.states["input"] = "dropped"
+                else:
+                    self._commit("input", reservation, payload, "saved")
             self.output = self._reserve("output")
         except Exception:
             self.output = None
-            self.state = "dropped"
+            self.states["output"] = "dropped"
 
     def observe(self, value):
         if not self.output:
@@ -285,7 +308,7 @@ class RequestCapture(ModelCapture):
             self.output.discard()
             self.output = None
             self.result = None
-            self.state = "dropped"
+            self.states["output"] = "dropped"
 
     def finish(self, complete):
         if self.finished:
@@ -293,22 +316,21 @@ class RequestCapture(ModelCapture):
         self.finished = True
         complete_result = complete or self.response_complete
         if self.output:
-            try:
-                self.output.submit(
-                    {
-                        "version": 1,
-                        "boundary": "model.request_attempt",
-                        "completeness": (
-                            "complete" if complete_result else "partial"
-                        ),
-                        "result": self.result,
-                    },
-                )
-                self.state = "saved" if complete_result else "partial"
-            except Exception:
-                self.output.discard()
-                self.state = "dropped"
+            self._commit(
+                "output",
+                self.output,
+                {
+                    "version": 1,
+                    "boundary": "model.request_attempt",
+                    "completeness": (
+                        "complete" if complete_result else "partial"
+                    ),
+                    "result": self.result,
+                },
+                "saved" if complete_result else "partial",
+            )
             self.output = None
-        elif self.state is None:
-            self.state = "unknown"
+        if self.states["output"] is None:
+            self.states["output"] = "unknown"
+        self.state = self.states["output"] or self.states["input"] or "unknown"
         return self.state

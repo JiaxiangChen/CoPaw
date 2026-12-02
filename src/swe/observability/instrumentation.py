@@ -662,6 +662,8 @@ class _ModelRequest:
             )
             if state is not None:
                 attributes["model_io_state"] = state
+            # 请求级方向状态优先于逻辑调用级状态。
+            attributes.update(self.capture.direction_states())
         self.span.end(
             metrics=self.metrics,
             **{"model_key_source": "request_fallback", **self.response},
@@ -713,6 +715,8 @@ class _ModelCall:
         )
         if state is not None:
             attributes.setdefault("model_io_state", state)
+        for key, value in self.capture.direction_states().items():
+            attributes.setdefault(key, value)
         if self.request is not None:
             successful = (
                 attributes.get("status") == "succeeded"

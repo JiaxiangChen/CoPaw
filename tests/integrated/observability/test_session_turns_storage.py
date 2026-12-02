@@ -87,7 +87,7 @@ def _request(store) -> SimpleNamespace:
 def _store(runs) -> ObservabilityStore:
     store = ObservabilityStore(SimpleNamespace())
     store.session_runs = AsyncMock(return_value=runs)
-    store.session_span_diagnostics = AsyncMock(return_value=[])
+    store.session_span_diagnostics = AsyncMock(return_value=([], False))
     return store
 
 

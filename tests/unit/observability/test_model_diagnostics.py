@@ -31,6 +31,7 @@ class Reservation:
 
     def submit(self, payload):
         self.payload = payload
+        return True
 
     def discard(self):
         self.discarded = True
@@ -40,13 +41,16 @@ class Reservation:
 
 
 class Store:
-    def __init__(self, reservation=None, error=None):
+    def __init__(self, reservation=None, error=None, reserve_none=False):
         self.reservation = reservation or Reservation()
         self.error = error
+        self.reserve_none = reserve_none
 
     def reserve(self, _document):
         if self.error is not None:
             raise self.error
+        if self.reserve_none:
+            return None
         return self.reservation
 
 
@@ -116,6 +120,52 @@ def test_model_capture_reports_saved_and_partial(monkeypatch):
     assert reservation.payload["completeness"] == "partial"
 
 
+def test_model_capture_marks_dropped_when_reserve_returns_none(monkeypatch):
+    monkeypatch.setattr(
+        model_io,
+        "get_content_store",
+        lambda: Store(reserve_none=True),
+    )
+    capture = ModelCapture(_span())
+    capture.input([], (), {})
+
+    assert capture.states == {"input": "dropped", "output": "dropped"}
+    assert capture.finish(True) == "dropped"
+
+
+def test_model_capture_records_input_and_output_states_separately(monkeypatch):
+    class RejectingReservation(Reservation):
+        def submit(self, payload):
+            self.discarded = True
+            return False
+
+    class DirectionStore:
+        def __init__(self):
+            self.items = {
+                "input": RejectingReservation(),
+                "output": Reservation(),
+            }
+
+        def reserve(self, document):
+            return self.items[document.direction]
+
+    monkeypatch.setattr(
+        model_io,
+        "get_content_store",
+        lambda: DirectionStore(),
+    )
+    capture = ModelCapture(_span())
+    capture.input([], (), {})
+    capture.observe({"content": "answer"})
+
+    # 输入方向提交失败不应被输出方向的成功状态覆盖。
+    assert capture.finish(True) == "saved"
+    assert capture.direction_states() == {
+        "model_io_input_state": "dropped",
+        "model_io_output_state": "saved",
+    }
+
+
 def test_request_capture_marks_stream_concat_partial(monkeypatch):
     reservation = Reservation()
     monkeypatch.setattr(
@@ -172,9 +222,17 @@ def test_request_end_attaches_capture_state():
 
     handle.end = end
     request = _ModelRequest(handle)
-    request.capture = SimpleNamespace(finish=lambda _complete: "partial")
+    request.capture = SimpleNamespace(
+        finish=lambda _complete: "partial",
+        direction_states=lambda: {
+            "model_io_input_state": "saved",
+            "model_io_output_state": "partial",
+        },
+    )
     request.end(status="failed")
     assert ended["model_io_state"] == "partial"
+    assert ended["model_io_input_state"] == "saved"
+    assert ended["model_io_output_state"] == "partial"
 
 
 def test_model_io_missing_reason_distinguishes_known_states():
@@ -239,6 +297,28 @@ def test_emitter_keeps_bounded_hook_decision_metadata():
     assert hook["failed"] is True
     assert hook["handlers"][0]["handler_id"] == "handler-1"
     assert "ignored" not in hook
+
+
+def test_span_api_projects_model_io_direction_states():
+    import json
+
+    row = {
+        "span_id": "span",
+        "span_type": "LLM",
+        "operation": "request_attempt",
+        "metadata_text": json.dumps(
+            {
+                "model_io_capture": "enabled",
+                "model_io_state": "saved",
+                "model_io_input_state": "dropped",
+                "model_io_output_state": "saved",
+            },
+        ),
+    }
+    result = _span_for_api(row)
+
+    assert result["model_io_input_state"] == "dropped"
+    assert result["model_io_output_state"] == "saved"
 
 
 def test_span_api_projects_hook_decision_for_guard_spans():
@@ -365,7 +445,15 @@ def test_request_end_prefers_its_own_capture_state():
 
     handle.end = end
     request = _ModelRequest(handle)
-    request.capture = SimpleNamespace(finish=lambda _complete: "dropped")
+    request.capture = SimpleNamespace(
+        finish=lambda _complete: "dropped",
+        direction_states=lambda: {
+            "model_io_input_state": "dropped",
+            "model_io_output_state": "dropped",
+        },
+    )
     request.end(status="failed", model_io_state="saved")
 
     assert ended["model_io_state"] == "dropped"
+    assert ended["model_io_input_state"] == "dropped"
+    assert ended["model_io_output_state"] == "dropped"

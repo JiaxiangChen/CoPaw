@@ -105,10 +105,12 @@ def _workspace(chat, state):
     )
 
 
-def _store(runs, spans=None):
+def _store(runs, spans=None, *, truncated=False):
     store = ObservabilityStore(SimpleNamespace())
     store.session_runs = AsyncMock(return_value=runs)
-    store.session_span_diagnostics = AsyncMock(return_value=spans or [])
+    store.session_span_diagnostics = AsyncMock(
+        return_value=(spans or [], truncated),
+    )
     return store
 
 
@@ -266,6 +268,49 @@ async def test_session_turns_paginates_and_links_runs(monkeypatch):
     )
     assert [item.question_id for item in second.items] == ["q3"]
     assert second.next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_session_turns_marks_unavailable_diagnostics(monkeypatch):
+    chat = _chat()
+    state = {"turn_states": {"q1": _turn(1)}}
+    store = _store([_run("q1")])
+    store.session_span_diagnostics = AsyncMock(
+        side_effect=RuntimeError("diagnostics down"),
+    )
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+
+    page = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+    )
+
+    assert page.observation_status == "available"
+    assert page.diagnostics_status == "unavailable"
+    assert page.items[0].observation_status == "linked"
+
+
+@pytest.mark.asyncio
+async def test_session_turns_marks_truncated_diagnostics(monkeypatch):
+    chat = _chat()
+    state = {"turn_states": {"q1": _turn(1)}}
+    store = _store([_run("q1")], truncated=True)
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+
+    page = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+    )
+
+    assert page.diagnostics_status == "truncated"
 
 
 @pytest.mark.asyncio
@@ -553,12 +598,13 @@ async def test_session_span_diagnostics_chunks_run_ids_and_projects_fields():
         yield Session()
 
     store = ObservabilityStore(SimpleNamespace(acquire=acquire))
-    rows = await store.session_span_diagnostics(
+    rows, truncated = await store.session_span_diagnostics(
         run_ids=[f"run-{index}" for index in range(700)],
         limit=10,
     )
 
     assert rows == [{"run_id": "run-1"}, {"run_id": "run-1"}]
+    assert truncated is False
     # 700 个 Run 按 500 一批拆分，第二批带上剩余行数上限。
     assert len(calls) == 2
     query, params = calls[0]
@@ -566,6 +612,26 @@ async def test_session_span_diagnostics_chunks_run_ids_and_projects_fields():
     assert "JSON_EXTRACT(metadata_text,'$.hook')" in query
     assert len(params) == 501
     assert len(calls[1][1]) == 201
+
+
+@pytest.mark.asyncio
+async def test_session_span_diagnostics_reports_truncation():
+    class Session:
+        async def fetch_all(self, query, params):
+            return [{"run_id": "run-1"}] * params[-1]
+
+    @asynccontextmanager
+    async def acquire():
+        yield Session()
+
+    store = ObservabilityStore(SimpleNamespace(acquire=acquire))
+    rows, truncated = await store.session_span_diagnostics(
+        run_ids=["run-1"],
+        limit=3,
+    )
+
+    assert len(rows) == 3
+    assert truncated is True
 
 
 def test_session_routes_serialize_timeline_responses(monkeypatch):
@@ -591,6 +657,7 @@ def test_session_routes_serialize_timeline_responses(monkeypatch):
     assert turns.status_code == 200
     body = turns.json()
     assert body["chat"]["chat_id"] == chat.id
+    assert body["diagnostics_status"] == "available"
     assert body["items"][0]["observation_status"] == "linked"
     assert body["items"][0]["runs"][0]["obs_run_id"] == "run-q1"
     unlinked = client.get(

@@ -2470,7 +2470,10 @@ async def span_model_io(  # pylint: disable=too-many-statements
     except HTTPException as exc:
         raise HTTPException(status_code=404, detail="Not found") from exc
     capture = span.get("model_io_capture")
-    state = span.get("model_io_state")
+    # 输入与输出分别记录状态；旧数据退回总体状态。
+    state = span.get(f"model_io_{direction}_state") or span.get(
+        "model_io_state",
+    )
     if payload is not None:
         return {
             "status": "available",
