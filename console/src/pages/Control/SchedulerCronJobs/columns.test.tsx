@@ -1,5 +1,13 @@
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { Modal } from "antd";
 import type { TFunction } from "i18next";
 import type { ColumnType } from "antd/es/table";
 import type {
@@ -16,7 +24,11 @@ vi.mock("@agentscope-ai/design", async (original) => ({
   Dropdown: (await import("antd")).Dropdown,
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  Modal.destroyAll();
+  vi.restoreAllMocks();
+});
 const job = (mode: ManagedDispatchMode, child: boolean): ManagedJob =>
   ({
     id: "new-job",
@@ -126,6 +138,34 @@ it("父任务批入口暂停时，菜单显示不可用的运行整批", async (
     await screen.findByRole("menuitem", { name: "运行整批" }),
   ).toHaveAttribute("aria-disabled", "true");
 });
+it("操作菜单可以确认后把当前任务推入临时队列", async () => {
+  const confirm = Modal.confirm;
+  vi.spyOn(Modal, "confirm").mockImplementation((options) =>
+    confirm({ ...options, transitionName: "", maskTransitionName: "" }),
+  );
+  const perform = vi.fn().mockResolvedValue(undefined);
+  const action = createManagedColumns({
+    t: ((key: string) => key) as TFunction,
+    models: { options: [], tenantDefaultLabel: "默认模型" },
+    message: { success: vi.fn(), error: vi.fn() },
+    perform,
+    setPanel: vi.fn(),
+    busy: false,
+  }).find((item) => item.key === "action")! as ColumnType<ManagedJob>;
+  const record = {
+    ...job("batch_enabled", false),
+    enabled: true,
+  } as ManagedJob;
+  render(<>{action.render?.(null, record, 0)}</>);
+  fireEvent.click(screen.getByRole("button", { name: "更多操作 任务" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "推入临时队列" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: /推入临时队列/ });
+  fireEvent.click(within(dialog).getByRole("button", { name: /^推\s*入$/ }));
+  await waitFor(() => expect(perform).toHaveBeenCalledWith("pushTemp", record));
+});
+
 it("失败悬浮同时包含北京时间和完整错误", async () => {
   const record = {
     ...job("ordinary", false),

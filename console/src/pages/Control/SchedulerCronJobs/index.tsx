@@ -91,6 +91,24 @@ function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
         );
       return;
     }
+    if (kind === "pushTemp") {
+      const key = `pushTemp:${job.tenant_id}:${job.source_id}:${job.agent_id}:${job.id}`;
+      const identity = requests.current.get(key) ?? new RequestIdentity();
+      requests.current.set(key, identity);
+      const result = await data.pushTemp(job, identity.for({ job_id: job.id }));
+      if (!result) return;
+      identity.reset();
+      if (result.outcome === "enqueued") {
+        message.success(
+          result.batch_id
+            ? `已推入临时队列，批次 ${result.batch_id}`
+            : "已推入临时队列",
+        );
+      } else if (result.outcome === "dropped") {
+        message.warning("该任务已有在途执行，本次未重复入队");
+      }
+      return;
+    }
     const key = `${kind}:${job.tenant_id}:${job.source_id}:${job.agent_id}:${job.id}`;
     const identity = requests.current.get(key) ?? new RequestIdentity();
     requests.current.set(key, identity);

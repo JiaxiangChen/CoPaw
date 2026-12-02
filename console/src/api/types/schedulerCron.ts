@@ -122,6 +122,16 @@ export interface ManagedExecution {
   settled_error_code?: string | null;
 }
 
+/** 临时队列同步推送结果；dropped 表示已有在途执行，不算失败。 */
+export interface ManagedTempPushResult {
+  outcome: "enqueued" | "dropped" | "rejected";
+  reason: string | null;
+  batch_id: string | null;
+  execution_id: string | null;
+  execution_status: string | null;
+  attempt: number | null;
+}
+
 export interface ManagedPage<T> {
   items: T[];
   next_cursor?: string | null;

@@ -28,9 +28,19 @@ vi.mock("@/api", () => ({
   },
 }));
 vi.mock("@/hooks/useAppMessage", () => ({
-  useAppMessage: () => ({ message: { success: showSuccess, error: vi.fn() } }),
+  useAppMessage: () => ({
+    message: {
+      success: showSuccess,
+      error: vi.fn(),
+      warning: showWarning,
+      info: vi.fn(),
+    },
+  }),
 }));
-const { showSuccess } = vi.hoisted(() => ({ showSuccess: vi.fn() }));
+const { showSuccess, showWarning } = vi.hoisted(() => ({
+  showSuccess: vi.fn(),
+  showWarning: vi.fn(),
+}));
 vi.mock("@/hooks/useExecutionModelOptions", async (original) => ({
   ...(await original<object>()),
   useExecutionModelOptions: () => ({
@@ -373,4 +383,99 @@ it("立即执行需确认，取消不发请求，确认仍按新版版本提交"
   expect(JSON.parse(String(options?.body))).toMatchObject({
     expected_definition_version: 3,
   });
+}, 20000);
+
+async function pushTemp() {
+  fireEvent.click(screen.getByRole("button", { name: "更多操作 新版任务" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "推入临时队列" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: /推入临时队列/ });
+  fireEvent.click(within(dialog).getByRole("button", { name: /^推\s*入$/ }));
+}
+
+it("操作菜单按任务身份推入临时队列并提示入队批次", async () => {
+  const confirm = Modal.confirm;
+  vi.spyOn(Modal, "confirm").mockImplementation((options) =>
+    confirm({ ...options, transitionName: "", maskTransitionName: "" }),
+  );
+  vi.mocked(request).mockImplementation(async (url) => {
+    if (url === "/scheduler/cron/temp-queue/items")
+      return {
+        outcome: "enqueued",
+        reason: null,
+        batch_id: "temp-batch",
+        execution_id: "temp-run",
+        execution_status: "queued",
+        attempt: 1,
+      };
+    return { items: [{ ...job, enabled: true }], next_cursor: null };
+  });
+  render(<SchedulerCronJobsPage />);
+  await screen.findByText("新版任务");
+  await pushTemp();
+  await waitFor(() =>
+    expect(showSuccess).toHaveBeenCalledWith("已推入临时队列，批次 temp-batch"),
+  );
+  const [path, options] = vi
+    .mocked(request)
+    .mock.calls.find(([url]) => url === "/scheduler/cron/temp-queue/items")!;
+  expect(path).toBe("/scheduler/cron/temp-queue/items");
+  expect(options?.method).toBe("POST");
+  expect(JSON.parse(String(options?.body))).toMatchObject({
+    tenant_id: "alice",
+    source_id: "bank",
+    agent_id: "default",
+    job_id: "new-job",
+  });
+  expect(JSON.parse(String(options?.body)).request_id).toEqual(
+    expect.any(String),
+  );
+}, 20000);
+
+it("临时队列丢弃时提示已有在途执行而不是成功", async () => {
+  const confirm = Modal.confirm;
+  vi.spyOn(Modal, "confirm").mockImplementation((options) =>
+    confirm({ ...options, transitionName: "", maskTransitionName: "" }),
+  );
+  vi.mocked(request).mockImplementation(async (url) => {
+    if (url === "/scheduler/cron/temp-queue/items")
+      return {
+        outcome: "dropped",
+        reason: "in_flight",
+        batch_id: "temp-batch",
+        execution_id: "temp-run",
+        execution_status: "queued",
+        attempt: 1,
+      };
+    return { items: [{ ...job, enabled: true }], next_cursor: null };
+  });
+  render(<SchedulerCronJobsPage />);
+  await screen.findByText("新版任务");
+  await pushTemp();
+  await waitFor(() =>
+    expect(showWarning).toHaveBeenCalledWith(
+      "该任务已有在途执行，本次未重复入队",
+    ),
+  );
+  expect(showSuccess).not.toHaveBeenCalled();
+}, 20000);
+
+it("推入临时队列的已知拒绝显示中文原因", async () => {
+  const confirm = Modal.confirm;
+  vi.spyOn(Modal, "confirm").mockImplementation((options) =>
+    confirm({ ...options, transitionName: "", maskTransitionName: "" }),
+  );
+  vi.mocked(request).mockImplementation(async (url) => {
+    if (url === "/scheduler/cron/temp-queue/items")
+      throw new Error("cron_job_disabled");
+    return { items: [{ ...job, enabled: true }], next_cursor: null };
+  });
+  render(<SchedulerCronJobsPage />);
+  await screen.findByText("新版任务");
+  await pushTemp();
+  expect(
+    await screen.findByText("任务已停用或暂停，请先启用后重试"),
+  ).toBeVisible();
+  expect(showSuccess).not.toHaveBeenCalled();
 }, 20000);

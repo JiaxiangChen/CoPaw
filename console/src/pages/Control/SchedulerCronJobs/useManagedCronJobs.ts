@@ -9,6 +9,7 @@ import type {
   ManagedExecution,
   ManagedJob,
   ManagedOperation,
+  ManagedTempPushResult,
 } from "@/api/types/schedulerCron";
 import { isDatePause } from "./dateRange";
 
@@ -49,6 +50,24 @@ function batchRunMessage(error: unknown): string {
   }
   const message = messageOf(error);
   return BATCH_RUN_ERRORS[message] ?? message;
+}
+
+const TEMP_PUSH_ERRORS: Record<string, string> = {
+  cron_job_not_found: "任务不存在、已删除或无权操作",
+  cron_temp_task_not_found: "该任务不在新版调度管理中",
+  cron_job_deleted: "任务已删除，不能推入临时队列",
+  cron_job_disabled: "任务已停用或暂停，请先启用后重试",
+  cron_job_not_ready: "任务尚未就绪，请稍后重试",
+  cron_definition_version_conflict: "任务定义已更新，请刷新后重试",
+  cron_temp_definition_changed: "任务定义已更新，请刷新后重试",
+  cron_batch_manager_required: "需要任务管理权限",
+  cron_temp_queue_unavailable: "临时队列暂不可用，请稍后重试",
+  cron_managed_runtime_not_ready: "Scheduler 后台未就绪",
+};
+
+function tempPushMessage(error: unknown): string {
+  const message = messageOf(error);
+  return TEMP_PUSH_ERRORS[message] ?? message;
 }
 
 function operationFromError(error: unknown): ManagedOperation | null {
@@ -344,6 +363,16 @@ export function useManagedCronJobs(
         (ctx) =>
           schedulerCronApi.runBatch(targetManagedContext(ctx, job), job.id),
         { errorMessage: batchRunMessage },
+      ),
+    pushTemp: (job: ManagedJob, requestId: string) =>
+      runExecution<ManagedTempPushResult>(
+        (ctx) =>
+          schedulerCronApi.pushTemp(
+            targetManagedContext(ctx, job),
+            job.id,
+            requestId,
+          ),
+        { errorMessage: tempPushMessage },
       ),
   };
 }

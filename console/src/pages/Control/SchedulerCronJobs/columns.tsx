@@ -28,7 +28,8 @@ export type ManagedJobAction =
   | "remove"
   | "run"
   | "pause"
-  | "runBatch";
+  | "runBatch"
+  | "pushTemp";
 interface ColumnOptions {
   t: TFunction;
   models: { options: ExecutionModelOption[]; tenantDefaultLabel: string };
@@ -102,6 +103,24 @@ export function createManagedColumns({
               { type: "divider" as const },
             ]
           : []),
+        {
+          key: "pushTemp",
+          label: "推入临时队列",
+          disabled:
+            busy ||
+            job.deleted ||
+            !job.enabled ||
+            Boolean(job.task?.is_running || job.task?.is_paused),
+          onClick: () =>
+            Modal.confirm({
+              title: `把任务「${job.name}」推入临时队列？`,
+              content:
+                "后台会按批调度规则为它生成一次临时执行；同一任务在途期间重复推送会被去重。",
+              okText: "推入",
+              cancelText: t("cronJobs.cancelText"),
+              onOk: () => perform("pushTemp", job),
+            }),
+        },
         {
           key: "progress",
           label: "操作进度",
