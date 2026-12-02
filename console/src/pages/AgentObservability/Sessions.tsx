@@ -98,15 +98,26 @@ function SessionListView({
   const cursor = params.get("cursor") || "";
   const onlyObserved = params.get("only_observed") === "true";
   const filterSearch = location.search;
+  const appliedTenant = params.get("tenant_id") || "";
+  const appliedAgent = params.get("agent_id") || "";
+  const appliedTitle = params.get("title") || "";
+  const appliedStart = params.get("updated_from") || "";
+  const appliedEnd = params.get("updated_to") || "";
   useEffect(() => {
     setDraft(sessionId);
-    const current = new URLSearchParams(filterSearch);
-    setTenant(current.get("tenant_id") || "");
-    setAgent(current.get("agent_id") || "");
-    setTitle(current.get("title") || "");
-    setStart(toLocal(current.get("updated_from") || ""));
-    setEnd(toLocal(current.get("updated_to") || ""));
-  }, [filterSearch, sessionId]);
+    setTenant(appliedTenant);
+    setAgent(appliedAgent);
+    setTitle(appliedTitle);
+    setStart(toLocal(appliedStart));
+    setEnd(toLocal(appliedEnd));
+  }, [
+    sessionId,
+    appliedTenant,
+    appliedAgent,
+    appliedTitle,
+    appliedStart,
+    appliedEnd,
+  ]);
   useEffect(() => {
     if (!allowed) return;
     let active = true;

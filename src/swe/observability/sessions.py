@@ -12,7 +12,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import hashlib
 from bisect import bisect_right
 from datetime import datetime, timezone
 from typing import Any
@@ -23,6 +22,7 @@ from pydantic import BaseModel
 
 from ..app.conversation_storage.runtime import resolved_scope
 from ..app.runner.chat_summary import validate_summary_page
+from ..app.runner.repo.base import BaseChatRepository
 from ..app.runner.turn_ledger import turn_summaries as _turn_records
 from .diagnostics import POLICY_FLAG, _classify_spans, decode_diagnostics
 from .identity import service_unit_id
@@ -290,31 +290,56 @@ async def list_sessions(
         value is not None and value.utcoffset() is None
         for value in (updated_from, updated_to)
     ) or (updated_from and updated_to and updated_from > updated_to):
-        raise HTTPException(status_code=400, detail="Invalid update time range")
+        raise HTTPException(
+            status_code=400, detail="Invalid update time range"
+        )
     only_observed = only_observed is True
     _require_observability_reader(request)
     store = _run_store(request)
     sources = _authorized_sources(request, None)
-    filter_binding = hashlib.sha256(json.dumps(
-        [service_unit_id(), sources[0], getattr(request.state, "effective_tenant_id", None),
-         session_id, tenant_id, agent_id, title,
-         updated_from.astimezone(timezone.utc).isoformat() if updated_from else None,
-         updated_to.astimezone(timezone.utc).isoformat() if updated_to else None],
-        separators=(",", ":"), ensure_ascii=False,
-    ).encode()).hexdigest()
+    filter_binding = hashlib.sha256(
+        json.dumps(
+            [
+                service_unit_id(),
+                sources[0],
+                getattr(request.state, "effective_tenant_id", None),
+                session_id,
+                tenant_id,
+                agent_id,
+                title,
+                (
+                    updated_from.astimezone(timezone.utc).isoformat()
+                    if updated_from
+                    else None
+                ),
+                (
+                    updated_to.astimezone(timezone.utc).isoformat()
+                    if updated_to
+                    else None
+                ),
+            ],
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode()
+    ).hexdigest()
     try:
-        directory_cursor = decode_presence_cursor(cursor, only_observed, filter_binding)
+        directory_cursor = decode_presence_cursor(
+            cursor, only_observed, filter_binding
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if only_observed and store is None:
-        raise HTTPException(status_code=503, detail="Observation filter unavailable")
+        raise HTTPException(
+            status_code=503, detail="Observation filter unavailable"
+        )
 
     if runtime.storage_authority() == runtime.METADATA_AUTHORITY:
-        _require_observability_reader(request)
-        source = _authorized_sources(request, None)[0]
+        source = sources[0]
         unit = service_unit_id()
         if runtime._metadata_database is None:
-            raise HTTPException(status_code=503, detail="Conversation storage unavailable")
+            raise HTTPException(
+                status_code=503, detail="Conversation storage unavailable"
+            )
 
         def item_for(row):
             return SessionItem(
@@ -330,26 +355,57 @@ async def list_sessions(
 
         async def fetch(at):
             return await list_source_chats(
-                runtime._metadata_database, unit, source,
+                runtime._metadata_database,
+                unit,
+                source,
                 limit=200 if only_observed else limit,
-                cursor=at, session_id=session_id, tenant_id=tenant_id,
-                agent_id=agent_id, title=title, updated_from=updated_from,
+                cursor=at,
+                session_id=session_id,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                title=title,
+                updated_from=updated_from,
                 updated_to=updated_to,
             )
 
         async def present(rows):
-            return await batch_run_presence(store, unit, source, [item_for(row) for row in rows])
+            return await batch_run_presence(
+                store, unit, source, [item_for(row) for row in rows]
+            )
 
         def anchor(row):
-            return encode_source_cursor(_cursor_scope(unit, source, session_id, tenant_id, agent_id, title, updated_from, updated_to), row)
+            return encode_source_cursor(
+                _cursor_scope(
+                    unit,
+                    source,
+                    session_id,
+                    tenant_id,
+                    agent_id,
+                    title,
+                    updated_from,
+                    updated_to,
+                ),
+                row,
+            )
 
-        key = lambda row: session_identity(item_for(row))
+        def key(row):
+            return session_identity(item_for(row))
         try:
             if only_observed:
                 rows, next_cursor = await collect_observed_page(
-                    fetch, present, anchor, directory_cursor, limit, key,
+                    fetch,
+                    present,
+                    anchor,
+                    directory_cursor,
+                    limit,
+                    key,
                 )
-                items = [item_for(row).model_copy(update={"observation_status": "available"}) for row in rows]
+                items = [
+                    item_for(row).model_copy(
+                        update={"observation_status": "available"}
+                    )
+                    for row in rows
+                ]
             else:
                 rows, next_cursor = await fetch(directory_cursor)
                 items = [item_for(row) for row in rows]
@@ -357,11 +413,21 @@ async def list_sessions(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
-            detail = "Observation filter unavailable" if only_observed else "Conversation storage unavailable"
+            detail = (
+                "Observation filter unavailable"
+                if only_observed
+                else "Conversation storage unavailable"
+            )
             raise HTTPException(status_code=503, detail=detail) from exc
         return SessionListResponse(
             items=items,
-            next_cursor=encode_presence_cursor(next_cursor, only_observed, filter_binding) if next_cursor else None,
+            next_cursor=(
+                encode_presence_cursor(
+                    next_cursor, only_observed, filter_binding
+                )
+                if next_cursor
+                else None
+            ),
             history_total=None,
             generated_at=datetime.now(timezone.utc),
         )
@@ -373,56 +439,91 @@ async def list_sessions(
         has_filters = any((tenant_id, agent_id, title, updated_from, updated_to))
 
         async def fetch_legacy(at):
-            if has_filters:
-                page = await _filtered_local_sessions(
-                    manager, scope, session_id, tenant_id, agent_id, title,
-                    updated_from, updated_to, at, 1 if only_observed else limit,
-                )
-                return [(item, page.next_cursor) for item in page.items], page.next_cursor
-            page = await manager.list_summaries(
-                page_size=1 if only_observed else limit,
-                cursor=at, session_id=session_id, include_history_total=not only_observed,
-                history_only=True, source_id=scope.source_id, agent_id=scope.agent_id,
+            return await _legacy_observed_candidates(
+                manager,
+                scope,
+                session_id,
+                tenant_id,
+                agent_id,
+                title,
+                updated_from,
+                updated_to,
+                at,
             )
-            return [(_session_item(item, scope), page.next_cursor) for item in page.items], page.next_cursor
 
         async def present_legacy(rows):
-            return await batch_run_presence(store, scope.service_unit_id, scope.source_id, [item for item, _ in rows])
+            return await batch_run_presence(
+                store,
+                scope.service_unit_id,
+                scope.source_id,
+                [item for item, _ in rows],
+            )
 
         if only_observed:
             rows, next_cursor = await collect_observed_page(
-                fetch_legacy, present_legacy, lambda row: row[1], directory_cursor,
-                limit, lambda row: session_identity(row[0]),
+                fetch_legacy,
+                present_legacy,
+                lambda row: row[1],
+                directory_cursor,
+                limit,
+                lambda row: session_identity(row[0]),
             )
-            items = [item.model_copy(update={"observation_status": "available"}) for item, _ in rows]
+            items = [
+                item.model_copy(update={"observation_status": "available"})
+                for item, _ in rows
+            ]
             history_total = None
         elif has_filters:
             page = await _filtered_local_sessions(
-                manager, scope, session_id, tenant_id, agent_id, title,
-                updated_from, updated_to, directory_cursor, limit,
+                manager,
+                scope,
+                session_id,
+                tenant_id,
+                agent_id,
+                title,
+                updated_from,
+                updated_to,
+                directory_cursor,
+                limit,
             )
             items = page.items
-            await _apply_presence(items, store, scope.service_unit_id, scope.source_id)
+            await _apply_presence(
+                items, store, scope.service_unit_id, scope.source_id
+            )
             next_cursor, history_total = page.next_cursor, page.history_total
         else:
             page = await manager.list_summaries(
-                page_size=limit, cursor=directory_cursor, session_id=session_id,
-                include_history_total=True, history_only=True,
-                source_id=scope.source_id, agent_id=scope.agent_id,
+                page_size=limit,
+                cursor=directory_cursor,
+                session_id=session_id,
+                include_history_total=True,
+                history_only=True,
+                source_id=scope.source_id,
+                agent_id=scope.agent_id,
             )
             items = [_session_item(item, scope) for item in page.items]
-            await _apply_presence(items, store, scope.service_unit_id, scope.source_id)
+            await _apply_presence(
+                items, store, scope.service_unit_id, scope.source_id
+            )
             next_cursor, history_total = page.next_cursor, page.history_total
     except HTTPException:
         raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        detail = "Observation filter unavailable" if only_observed else "Conversation storage unavailable"
+        detail = (
+            "Observation filter unavailable"
+            if only_observed
+            else "Conversation storage unavailable"
+        )
         raise HTTPException(status_code=503, detail=detail) from exc
     return SessionListResponse(
         items=items,
-        next_cursor=encode_presence_cursor(next_cursor, only_observed, filter_binding) if next_cursor else None,
+        next_cursor=(
+            encode_presence_cursor(next_cursor, only_observed, filter_binding)
+            if next_cursor
+            else None
+        ),
         history_total=history_total,
         generated_at=datetime.now(timezone.utc),
     )
@@ -436,7 +537,50 @@ async def _apply_presence(items, store, unit, source):
     except Exception:
         return
     for item in items:
-        item.observation_status = "available" if session_identity(item) in found else "absent"
+        item.observation_status = (
+            "available" if session_identity(item) in found else "absent"
+        )
+
+
+async def _legacy_observed_candidates(
+    manager,
+    scope,
+    session_id,
+    tenant_id,
+    agent_id,
+    title,
+    updated_from,
+    updated_to,
+    cursor,
+):
+    page = await manager.list_summaries(
+        page_size=200,
+        cursor=cursor,
+        session_id=session_id,
+        history_only=True,
+        source_id=scope.source_id,
+        agent_id=scope.agent_id,
+    )
+    rows = []
+    for chat in page.items:
+        stamp, chat_id = BaseChatRepository._recency_sort_key(chat)
+        if (tenant_id and tenant_id != scope.tenant_id) or (
+            agent_id and agent_id != scope.agent_id
+        ):
+            continue
+        if title and title.lower() not in (chat.name or "").lower():
+            continue
+        if (updated_from and stamp < updated_from) or (
+            updated_to and stamp > updated_to
+        ):
+            continue
+        rows.append(
+            (
+                _session_item(chat, scope),
+                BaseChatRepository._encode_cursor((stamp, chat_id)),
+            )
+        )
+    return rows, page.next_cursor
 
 
 async def _filtered_local_sessions(

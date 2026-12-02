@@ -303,3 +303,36 @@ it("shows observation states and retries the observed-only filter", async () => 
   fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
   expect(await screen.findByText("没有可查看的会话")).toBeInTheDocument();
 });
+
+it("keeps unsubmitted filter drafts when observation filter changes", async () => {
+  request.mockImplementation((path: string) =>
+    Promise.resolve(
+      path.endsWith("/tenants")
+        ? { items: ["tenant-a"] }
+        : { items: [], next_cursor: null, history_total: null },
+    ),
+  );
+  mount();
+  await screen.findByText("没有可查看的会话");
+  fireEvent.change(screen.getByLabelText("标题"), {
+    target: { value: "invoice" },
+  });
+  fireEvent.change(screen.getByLabelText("Agent"), {
+    target: { value: "agent-x" },
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: "仅看有观测记录" }));
+  expect(screen.getByLabelText("标题")).toHaveValue("invoice");
+  expect(screen.getByLabelText("Agent")).toHaveValue("agent-x");
+  fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      expect.stringContaining("only_observed=true"),
+    ),
+  );
+  expect(request).toHaveBeenLastCalledWith(
+    expect.stringContaining("title=invoice"),
+  );
+  expect(request).toHaveBeenLastCalledWith(
+    expect.stringContaining("agent_id=agent-x"),
+  );
+});

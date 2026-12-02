@@ -142,7 +142,45 @@ async def test_source_session_presence_and_filtered_pages(monkeypatch):
                 headers=headers,
             )
             assert bad_cursor.status_code == 400
-            app.state.agent_observability_store = None
+            filters = {
+                "limit": 2,
+                "only_observed": "true",
+                "tenant_id": "tenant-a",
+                "agent_id": "agent-a",
+                "title": "title",
+                "updated_from": "2020-01-01T00:00:00Z",
+                "updated_to": "2030-01-01T00:00:00Z",
+            }
+            filtered = await client.get(
+                "/agent-observability/sessions",
+                params=filters,
+                headers=headers,
+            )
+            assert [item["chat_id"] for item in filtered.json()["items"]] == [
+                "chat-7",
+                "chat-5",
+            ]
+            filtered_cursor = filtered.json()["next_cursor"]
+            continuation = await client.get(
+                "/agent-observability/sessions",
+                params={**filters, "cursor": filtered_cursor},
+                headers=headers,
+            )
+            assert [item["chat_id"] for item in continuation.json()["items"]] == [
+                "chat-3",
+                "chat-1",
+            ]
+            changed_filter = await client.get(
+                "/agent-observability/sessions",
+                params={**filters, "title": "other", "cursor": filtered_cursor},
+                headers=headers,
+            )
+            assert changed_filter.status_code == 400
+            class UnavailableConnection:
+                def acquire(self):
+                    raise OSError("observability unavailable")
+
+            app.state.agent_observability_store = ObservabilityStore(UnavailableConnection())
             unknown = await client.get(
                 "/agent-observability/sessions", params={"limit": 3}, headers=headers
             )

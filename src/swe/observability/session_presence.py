@@ -36,7 +36,8 @@ async def batch_run_presence(store, service_unit: str, source: str, items):
         keys.update((t, agent, chat, session) for t in tenants if t)
     placeholders = ",".join(["(%s,%s,%s,%s)"] * len(keys))
     query = (
-        "SELECT DISTINCT tenant_key,agent_key,chat_key,session_key "
+        "SELECT /*+ MAX_EXECUTION_TIME(5000) */ DISTINCT "
+        "tenant_key,agent_key,chat_key,session_key "
         "FROM swe_agentobs_runs WHERE service_unit_key=%s AND source_key=%s "
         "AND (tenant_key,agent_key,chat_key,session_key) IN (" + placeholders + ")"
     )
@@ -78,13 +79,20 @@ async def collect_observed_page(
 
 
 def encode_presence_cursor(cursor: str, only_observed: bool, binding: str) -> str:
-    payload = {"v": 1, "only_observed": only_observed, "binding": binding, "cursor": cursor}
+    payload = {
+        "v": 1,
+        "only_observed": only_observed,
+        "binding": binding,
+        "cursor": cursor,
+    }
     return base64.urlsafe_b64encode(
         json.dumps(payload, separators=(",", ":")).encode()
     ).decode()
 
 
-def decode_presence_cursor(cursor: str | None, only_observed: bool, binding: str) -> str | None:
+def decode_presence_cursor(
+    cursor: str | None, only_observed: bool, binding: str
+) -> str | None:
     if cursor is None:
         return None
     try:
@@ -94,8 +102,11 @@ def decode_presence_cursor(cursor: str | None, only_observed: bool, binding: str
             or (isinstance(payload, dict) and "scope" in payload)
         ):
             return cursor
-        if (payload.get("v") != 1 or payload.get("only_observed") is not only_observed
-            or payload.get("binding") != binding):
+        if (
+            payload.get("v") != 1
+            or payload.get("only_observed") is not only_observed
+            or payload.get("binding") != binding
+        ):
             raise ValueError
         value = payload["cursor"]
         if not isinstance(value, str) or len(value) > 2048:
