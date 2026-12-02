@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from bisect import bisect_right
 from datetime import datetime, timezone
@@ -44,6 +45,7 @@ router = APIRouter(
 _MAX_PAGE_SIZE = 200
 _RUN_BATCH_SIZE = 500
 _MAX_ANOMALY_DIAGNOSTICS = 20_000
+_MAX_TURN_ANOMALY_NODES = 10
 _USER_STOP_TURN_STATUSES = frozenset(
     {"cancelled", "interrupted", "stopped"},
 )
@@ -89,6 +91,15 @@ class TurnRun(BaseModel):
     anomalies: list[str]
 
 
+class AnomalyNode(BaseModel):
+    kind: str
+    name: str
+    duration_us: int | None
+    obs_run_id: str
+    attempt_id: str
+    span_id: str
+
+
 class TurnItem(BaseModel):
     question_id: str
     order: int
@@ -99,6 +110,7 @@ class TurnItem(BaseModel):
     created_at: str | None
     runs: list[TurnRun]
     anomalies: list[str]
+    anomaly_nodes: list[AnomalyNode]
     policy_blocked: bool
     user_stopped: bool
     has_anomaly: bool
@@ -112,8 +124,8 @@ class TurnPageResponse(BaseModel):
     diagnostics_status: str
     items: list[TurnItem]
     next_cursor: str | None
-    total_turn_count: int
-    filtered_turn_count: int
+    total_turn_count: int | None
+    filtered_turn_count: int | None
     has_anomaly_filter: bool
     unlinked_run_count: int | None
     coverage_status: str | None = None
@@ -165,15 +177,20 @@ async def _session_scope(
     from ..app.runner.api import get_workspace
 
     if tenant_id is not None:
-        from ..config.context import encode_scope_id, is_valid_identity_value
+        from ..config.context import (
+            encode_scope_id,
+            is_valid_identity_value,
+            tenant_context,
+        )
 
         if not is_valid_identity_value(tenant_id) or not agent_id:
             raise HTTPException(status_code=400, detail="Invalid target scope")
         try:
-            workspace = await request.app.state.multi_agent_manager.get_agent(
-                agent_id,
-                tenant_id=encode_scope_id(tenant_id, sources[0]),
-            )
+            with tenant_context(tenant_id=tenant_id, source_id=sources[0]):
+                workspace = await request.app.state.multi_agent_manager.get_agent(
+                    agent_id,
+                    tenant_id=encode_scope_id(tenant_id, sources[0]),
+                )
         except Exception as exc:
             raise HTTPException(
                 status_code=404,
@@ -191,8 +208,10 @@ async def _session_scope(
             status_code=503,
             detail="Conversation storage scope unavailable",
         ) from exc
-    if scope.source_id not in sources or (
-        tenant_id is not None and scope.tenant_id != tenant_id
+    if (
+        scope.source_id not in sources
+        or (tenant_id is not None and scope.tenant_id != tenant_id)
+        or (agent_id is not None and scope.agent_id != agent_id)
     ):
         raise HTTPException(status_code=403, detail="Source scope denied")
     return workspace, scope
@@ -221,18 +240,10 @@ async def _authorized_chat(workspace: Any, scope: Any, chat_id: str) -> Any:
         raise HTTPException(status_code=404, detail="Chat not found")
     meta = chat.meta if isinstance(chat.meta, dict) else {}
     chat_source = meta.get("source_id")
-    if (
-        isinstance(chat_source, str)
-        and chat_source
-        and chat_source != scope.source_id
-    ):
+    if isinstance(chat_source, str) and chat_source and chat_source != scope.source_id:
         raise HTTPException(status_code=404, detail="Chat not found")
     chat_agent = meta.get("agent_id")
-    if (
-        isinstance(chat_agent, str)
-        and chat_agent
-        and chat_agent != scope.agent_id
-    ):
+    if isinstance(chat_agent, str) and chat_agent and chat_agent != scope.agent_id:
         raise HTTPException(status_code=404, detail="Chat not found")
     return chat
 
@@ -241,6 +252,11 @@ async def _authorized_chat(workspace: Any, scope: Any, chat_id: str) -> Any:
 async def list_sessions(
     request: Request,
     session_id: str | None = Query(None, max_length=1024),
+    tenant_id: str | None = Query(None, min_length=1, max_length=256),
+    agent_id: str | None = Query(None, min_length=1, max_length=256),
+    title: str | None = Query(None, max_length=1024),
+    updated_from: datetime | None = Query(None),
+    updated_to: datetime | None = Query(None),
     cursor: str | None = Query(None, max_length=4096),
     limit: int = Query(50, ge=1, le=_MAX_PAGE_SIZE),
     only_observed: bool = Query(False),
@@ -254,10 +270,29 @@ async def list_sessions(
         list_source_chats,
     )
 
+    tenant_id = tenant_id if isinstance(tenant_id, str) else None
+    agent_id = agent_id if isinstance(agent_id, str) else None
+    title = title if isinstance(title, str) and title else None
+    updated_from = updated_from if isinstance(updated_from, datetime) else None
+    updated_to = updated_to if isinstance(updated_to, datetime) else None
+    if any(
+        value is not None and value.utcoffset() is None
+        for value in (updated_from, updated_to)
+    ) or (updated_from and updated_to and updated_from > updated_to):
+        raise HTTPException(status_code=400, detail="Invalid update time range")
     only_observed = only_observed is True
+    _require_observability_reader(request)
     store = _run_store(request)
+    sources = _authorized_sources(request, None)
+    filter_binding = hashlib.sha256(json.dumps(
+        [service_unit_id(), sources[0], getattr(request.state, "effective_tenant_id", None),
+         session_id, tenant_id, agent_id, title,
+         updated_from.astimezone(timezone.utc).isoformat() if updated_from else None,
+         updated_to.astimezone(timezone.utc).isoformat() if updated_to else None],
+        separators=(",", ":"), ensure_ascii=False,
+    ).encode()).hexdigest()
     try:
-        directory_cursor = decode_presence_cursor(cursor, only_observed)
+        directory_cursor = decode_presence_cursor(cursor, only_observed, filter_binding)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if only_observed and store is None:
@@ -286,14 +321,16 @@ async def list_sessions(
             return await list_source_chats(
                 runtime._metadata_database, unit, source,
                 limit=200 if only_observed else limit,
-                cursor=at, session_id=session_id,
+                cursor=at, session_id=session_id, tenant_id=tenant_id,
+                agent_id=agent_id, title=title, updated_from=updated_from,
+                updated_to=updated_to,
             )
 
         async def present(rows):
             return await batch_run_presence(store, unit, source, [item_for(row) for row in rows])
 
         def anchor(row):
-            return encode_source_cursor(_cursor_scope(unit, source, session_id), row)
+            return encode_source_cursor(_cursor_scope(unit, source, session_id, tenant_id, agent_id, title, updated_from, updated_to), row)
 
         key = lambda row: session_identity(item_for(row))
         try:
@@ -313,7 +350,7 @@ async def list_sessions(
             raise HTTPException(status_code=503, detail=detail) from exc
         return SessionListResponse(
             items=items,
-            next_cursor=encode_presence_cursor(next_cursor, only_observed) if next_cursor else None,
+            next_cursor=encode_presence_cursor(next_cursor, only_observed, filter_binding) if next_cursor else None,
             history_total=None,
             generated_at=datetime.now(timezone.utc),
         )
@@ -322,15 +359,19 @@ async def list_sessions(
     try:
         validate_summary_page(limit, directory_cursor)
 
+        has_filters = any((tenant_id, agent_id, title, updated_from, updated_to))
+
         async def fetch_legacy(at):
+            if has_filters:
+                page = await _filtered_local_sessions(
+                    manager, scope, session_id, tenant_id, agent_id, title,
+                    updated_from, updated_to, at, 1 if only_observed else limit,
+                )
+                return [(item, page.next_cursor) for item in page.items], page.next_cursor
             page = await manager.list_summaries(
                 page_size=1 if only_observed else limit,
-                cursor=at,
-                session_id=session_id,
-                include_history_total=not only_observed,
-                history_only=True,
-                source_id=scope.source_id,
-                agent_id=scope.agent_id,
+                cursor=at, session_id=session_id, include_history_total=not only_observed,
+                history_only=True, source_id=scope.source_id, agent_id=scope.agent_id,
             )
             return [(_session_item(item, scope), page.next_cursor) for item in page.items], page.next_cursor
 
@@ -344,6 +385,14 @@ async def list_sessions(
             )
             items = [item.model_copy(update={"observation_status": "available"}) for item, _ in rows]
             history_total = None
+        elif has_filters:
+            page = await _filtered_local_sessions(
+                manager, scope, session_id, tenant_id, agent_id, title,
+                updated_from, updated_to, directory_cursor, limit,
+            )
+            items = page.items
+            await _apply_presence(items, store, scope.service_unit_id, scope.source_id)
+            next_cursor, history_total = page.next_cursor, page.history_total
         else:
             page = await manager.list_summaries(
                 page_size=limit, cursor=directory_cursor, session_id=session_id,
@@ -353,6 +402,8 @@ async def list_sessions(
             items = [_session_item(item, scope) for item in page.items]
             await _apply_presence(items, store, scope.service_unit_id, scope.source_id)
             next_cursor, history_total = page.next_cursor, page.history_total
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -360,7 +411,7 @@ async def list_sessions(
         raise HTTPException(status_code=503, detail=detail) from exc
     return SessionListResponse(
         items=items,
-        next_cursor=encode_presence_cursor(next_cursor, only_observed) if next_cursor else None,
+        next_cursor=encode_presence_cursor(next_cursor, only_observed, filter_binding) if next_cursor else None,
         history_total=history_total,
         generated_at=datetime.now(timezone.utc),
     )
@@ -375,6 +426,132 @@ async def _apply_presence(items, store, unit, source):
         return
     for item in items:
         item.observation_status = "available" if session_identity(item) in found else "absent"
+
+
+async def _filtered_local_sessions(
+    manager,
+    scope,
+    session_id,
+    tenant_id,
+    agent_id,
+    title,
+    updated_from,
+    updated_to,
+    cursor,
+    limit,
+):
+    filters = [
+        scope.service_unit_id,
+        scope.source_id,
+        scope.tenant_id,
+        scope.agent_id,
+        session_id,
+        tenant_id,
+        agent_id,
+        title,
+        updated_from.isoformat() if updated_from else None,
+        updated_to.isoformat() if updated_to else None,
+    ]
+    boundary = None
+    if cursor:
+        try:
+            payload = json.loads(
+                base64.urlsafe_b64decode(cursor.encode()).decode()
+            )
+            if payload["scope"] != filters:
+                raise ValueError
+            boundary = (datetime.fromisoformat(payload["time"]), payload["id"])
+            if boundary[0].utcoffset() is None or not isinstance(
+                boundary[1], str
+            ):
+                raise ValueError
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400, detail="Invalid session cursor"
+            ) from exc
+    items = []
+    next_page = None
+    try:
+        while True:
+            page = await manager.list_summaries(
+                page_size=200,
+                cursor=next_page,
+                session_id=session_id,
+                history_only=True,
+                source_id=scope.source_id,
+                agent_id=scope.agent_id,
+            )
+            for chat in page.items:
+                stamp = chat.updated_at
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                if (tenant_id and tenant_id != scope.tenant_id) or (
+                    agent_id and agent_id != scope.agent_id
+                ):
+                    continue
+                if title and title.lower() not in (chat.name or "").lower():
+                    continue
+                if (updated_from and stamp < updated_from) or (
+                    updated_to and stamp > updated_to
+                ):
+                    continue
+                if boundary and (stamp, str(chat.id)) >= boundary:
+                    continue
+                items.append(_session_item(chat, scope))
+                if len(items) > limit:
+                    break
+            if len(items) > limit or not page.next_cursor:
+                break
+            next_page = page.next_cursor
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Conversation storage unavailable"
+        ) from exc
+    next_cursor = None
+    if len(items) > limit:
+        last = items[limit - 1]
+        next_cursor = base64.urlsafe_b64encode(
+            json.dumps(
+                {
+                    "scope": filters,
+                    "time": last.updated_at.isoformat(),
+                    "id": last.chat_id,
+                },
+                separators=(",", ":"),
+            ).encode()
+        ).decode()
+    return SessionListResponse(
+        items=items[:limit],
+        next_cursor=next_cursor,
+        history_total=None,
+        generated_at=datetime.now(timezone.utc),
+    )
+
+
+@router.get("/tenants")
+async def session_tenants(request: Request) -> dict[str, list[str]]:
+    from ..app.conversation_storage import runtime
+    from ..app.conversation_storage.observability_catalog import (
+        list_source_tenants,
+    )
+
+    _require_observability_reader(request)
+    source = _authorized_sources(request, None)[0]
+    if runtime.storage_authority() != runtime.METADATA_AUTHORITY:
+        _, scope = await _session_scope(request)
+        return {"items": [scope.tenant_id]}
+    try:
+        if runtime._metadata_database is None:
+            raise RuntimeError("Conversation metadata unavailable")
+        return {
+            "items": await list_source_tenants(
+                runtime._metadata_database, service_unit_id(), source
+            )
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Conversation storage unavailable"
+        ) from exc
 
 
 async def _load_turns(workspace: Any, chat: Any) -> list[dict[str, Any]]:
@@ -492,15 +669,12 @@ async def _anomalous_questions(store, run_scope, chat, turns):
         diagnostics_only=True,
     ):
         linked = {
-            row["run_id"]: _run_key(row)
-            for row in batch
-            if _run_key(row) in questions
+            row["run_id"]: _run_key(row) for row in batch if _run_key(row) in questions
         }
         matched.update(
             linked[row["run_id"]]
             for row in batch
-            if row["run_id"] in linked
-            and row.get("status") in {"failed", "timed_out"}
+            if row["run_id"] in linked and row.get("status") in {"failed", "timed_out"}
         )
         matched.update(
             linked[row["run_id"]]
@@ -612,7 +786,24 @@ def _turn_projection(
     if business_status in {"failed", "timed_out"}:
         anomalies.append("business_failed")
     run_items = []
+    anomaly_nodes = []
     for run in linked:
+        for span in spans_by_run.get(str(run.get("run_id")), []):
+            kinds, _ = _classify_spans([span])
+            if kinds and span.get("attempt_id") and span.get("span_id"):
+                anomaly_nodes.append(
+                    {
+                        "kind": kinds[0],
+                        "name": span.get("name")
+                        or span.get("operation")
+                        or span.get("span_type")
+                        or "Span",
+                        "duration_us": span.get("duration_us"),
+                        "obs_run_id": run["run_id"],
+                        "attempt_id": span["attempt_id"],
+                        "span_id": span["span_id"],
+                    }
+                )
         flags = run.get("diagnostic_flags")
         run_anomalies, run_policy = (
             _classify_spans(spans_by_run.get(str(run.get("run_id")), []))
@@ -652,6 +843,7 @@ def _turn_projection(
         "created_at": turn["created_at"],
         "runs": run_items,
         "anomalies": anomalies,
+        "anomaly_nodes": anomaly_nodes[:_MAX_TURN_ANOMALY_NODES],
         "policy_blocked": policy_blocked,
         "user_stopped": user_stopped,
         "has_anomaly": bool(
@@ -746,8 +938,15 @@ async def session_turns(
         agent_id if isinstance(agent_id, str) else None,
         tenant_id if isinstance(tenant_id, str) else None,
     )
-    chat = await _authorized_chat(workspace, scope, chat_id)
-    turns = await _load_turns(workspace, chat)
+    from ..config.context import tenant_context
+
+    with tenant_context(
+        tenant_id=scope.tenant_id,
+        source_id=scope.source_id,
+        workspace_dir=getattr(workspace, "workspace_dir", None),
+    ):
+        chat = await _authorized_chat(workspace, scope, chat_id)
+        turns = await _load_turns(workspace, chat)
     run_scope = _run_scope(scope, chat)
     position = (
         _decode_session_cursor(cursor, "turns", run_scope, anomaly=anomaly)
@@ -788,9 +987,7 @@ async def session_turns(
         or turn["status"] in {"failed", "timed_out"}
         or turn["question_id"] in matched
     ]
-    offset = (
-        bisect_right(filtered, position, key=_turn_position) if position else 0
-    )
+    offset = bisect_right(filtered, position, key=_turn_position) if position else 0
     if focus and position is None:
         offset = next(
             (
@@ -810,12 +1007,7 @@ async def session_turns(
         except Exception:
             observation_available = False
             diagnostics_status = "unavailable"
-        run_ids = [
-            run["run_id"]
-            for runs in linked.values()
-            for run in runs
-            if run.get("diagnostic_flags") is None
-        ]
+        run_ids = [run["run_id"] for runs in linked.values() for run in runs]
         if run_ids:
             try:
                 rows, truncated = await store.session_span_diagnostics(
@@ -834,9 +1026,7 @@ async def session_turns(
                 linked[turn["question_id"]],
                 spans_by_run,
                 observation_available,
-                previous_id=(
-                    filtered[index - 1]["question_id"] if index else None
-                ),
+                previous_id=(filtered[index - 1]["question_id"] if index else None),
                 next_id=(
                     filtered[index + 1]["question_id"]
                     if index + 1 < len(filtered)
@@ -858,14 +1048,12 @@ async def session_turns(
     )
     return TurnPageResponse(
         chat=_session_item(chat, scope),
-        observation_status=(
-            "available" if observation_available else "unavailable"
-        ),
+        observation_status=("available" if observation_available else "unavailable"),
         diagnostics_status=diagnostics_status,
         items=items,
         next_cursor=next_cursor,
-        total_turn_count=len(turns),
-        filtered_turn_count=len(filtered),
+        total_turn_count=len(turns) if include_summary is not False else None,
+        filtered_turn_count=len(filtered) if include_summary is not False or anomaly else None,
         has_anomaly_filter=anomaly,
         unlinked_run_count=unlinked_count,
         coverage_status=coverage_status,
@@ -888,8 +1076,15 @@ async def session_unlinked_runs(
         agent_id if isinstance(agent_id, str) else None,
         tenant_id if isinstance(tenant_id, str) else None,
     )
-    chat = await _authorized_chat(workspace, scope, chat_id)
-    turns = await _load_turns(workspace, chat)
+    from ..config.context import tenant_context
+
+    with tenant_context(
+        tenant_id=scope.tenant_id,
+        source_id=scope.source_id,
+        workspace_dir=getattr(workspace, "workspace_dir", None),
+    ):
+        chat = await _authorized_chat(workspace, scope, chat_id)
+        turns = await _load_turns(workspace, chat)
     run_scope = _run_scope(scope, chat)
     after = (
         _decode_session_cursor(cursor, "unlinked", run_scope)
@@ -935,9 +1130,7 @@ async def session_unlinked_runs(
     ]
     return UnlinkedRunsResponse(
         chat=_session_item(chat, scope),
-        observation_status=(
-            "available" if observation_available else "unavailable"
-        ),
+        observation_status=("available" if observation_available else "unavailable"),
         items=items,
         has_more=next_cursor is not None,
         next_cursor=next_cursor,

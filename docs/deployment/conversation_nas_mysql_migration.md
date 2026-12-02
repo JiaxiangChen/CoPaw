@@ -36,6 +36,7 @@ mysql --defaults-extra-file="$DBA_CNF" --database="$SWE_DB_NAME" \
 | 四张目标表均不存在，即使应用库里已有其他业务表 | 一次执行完整安装脚本，创建 Chat、Session、来源和 workspace 四张表，并建立查询索引。 [完整建表](../../scripts/sql/conversation_mysql_metadata_install.sql) |
 | 只有当前版本的基础 Session 和 Chat 两张表，尚未加元数据扩展 | 先执行元数据模式扩展，给已有表加列和 NAS 文件名唯一索引，并创建两张迁移状态表。再执行性能索引脚本。 [已有表升级](../../scripts/sql/conversation_mysql_metadata.sql) · [性能索引](../../scripts/sql/conversation_metadata_performance.sql) |
 | 元数据扩展已完成，两个性能索引均缺失 | 只执行性能索引脚本。 [性能索引](../../scripts/sql/conversation_metadata_performance.sql) |
+| 会话目录已有，两个智能体观测会话查询索引均缺失 | 执行 [观测会话查询索引](../../scripts/sql/conversation_metadata_observability_indexes.sql)。 |
 | 四张表及索引均已齐全 | 直接进入扫描。 |
 | 存在部分升级、仅缺一个索引，或已有表与当前基础定义不同 | 根据检查结果与当前定义比对，由 DBA 仅应用缺失且兼容的 DDL。已有 Chat 行需要先核对归属及迁移状态，因为导入器会拒绝覆盖同一 scope 下已存在的 Chat。 [结构检查](../../scripts/sql/conversation_mysql_metadata_inspect.sql) · [当前基础定义](../../scripts/sql/conversation_metadata_tables.sql) |
 
@@ -53,6 +54,13 @@ mysql --defaults-extra-file="$DBA_CNF" --database="$SWE_DB_NAME" \
   < scripts/sql/conversation_mysql_metadata.sql &&
 mysql --defaults-extra-file="$DBA_CNF" --database="$SWE_DB_NAME" \
   < scripts/sql/conversation_metadata_performance.sql
+```
+
+已有元数据目录完成上述升级后，若 `ix_conv_chat_obs_source` 和 `ix_conv_chat_obs_session` 均缺失，再执行观测会话查询索引脚本。完整安装已经包含这两个索引。若只缺一个，由 DBA 按实际结构补齐。
+
+```bash
+mysql --defaults-extra-file="$DBA_CNF" --database="$SWE_DB_NAME" \
+  < scripts/sql/conversation_metadata_observability_indexes.sql
 ```
 
 执行完毕后再运行一次结构检查。DDL 逐条提交，失败后按实际结构补齐。分享索引 `swe_chat_shares` 由分享模块管理，独立于这四张会话迁移表。

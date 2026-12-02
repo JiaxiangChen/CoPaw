@@ -134,7 +134,10 @@ _ENUM_FIELDS = {
         },
     ),
     "relation_type": frozenset(
-        {"retry_of", "retry_next", "cause", "recovered_by"},
+        {
+            "retry_of", "retry_next", "cause", "recovered_by",
+            "starts_subagent", "started_by_tool",
+        },
     ),
 }
 _REGISTERED_LABELS = {

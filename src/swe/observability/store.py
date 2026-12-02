@@ -11,7 +11,7 @@ from ..database import DatabaseConnection
 from .diagnostics import POLICY_FLAG
 
 SPAN_DIAGNOSTICS_SELECT = (
-    "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,span_id,span_type,"
+    "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,attempt_id,span_id,span_type,name,duration_us,"
     "operation,status,technical_status,has_error,error_type,"
     "JSON_UNQUOTE(JSON_EXTRACT(metadata_text,'$.reason_code')) "
     "AS reason_code,CAST(JSON_EXTRACT(metadata_text,'$.hook') AS CHAR) "

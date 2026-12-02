@@ -134,10 +134,7 @@ def _store(runs, spans=None, *, truncated=False):
                 key=lambda run: (run["started_at"], run["run_id"]),
             )
             if (question_ids is None or sessions._run_key(run) in question_ids)
-            and (
-                session_key is None
-                or sessions._run_session(run) in ("", session_key)
-            )
+            and (session_key is None or sessions._run_session(run) in ("", session_key))
             and (after is None or (run["started_at"], run["run_id"]) > after)
         ][: limit + 1]
 
@@ -484,7 +481,7 @@ async def test_session_turns_anomaly_filter_and_focus(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_anomaly_page_uses_projected_summary_without_span_queries(
+async def test_anomaly_page_uses_projected_summary_and_page_span_queries(
     monkeypatch,
 ):
     chat = _chat()
@@ -523,10 +520,10 @@ async def test_anomaly_page_uses_projected_summary_without_span_queries(
     )
     assert second.items[0].anomalies == ["run_failed"]
     assert second.unlinked_run_count is None
-    store.session_span_diagnostics.assert_not_awaited()
+    assert second.total_turn_count is None
+    assert store.session_span_diagnostics.await_count == 2
     assert all(
-        not call.kwargs.get("summarize")
-        for call in store.session_runs.await_args_list
+        not call.kwargs.get("summarize") for call in store.session_runs.await_args_list
     )
 
 
@@ -879,6 +876,96 @@ def test_session_routes_serialize_timeline_responses(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_turn_node_summaries_keep_run_attempt_and_span_identity(
+    monkeypatch,
+):
+    chat = _chat()
+    _patch_workspace(monkeypatch, _workspace(chat, {"turn_states": {"q1": _turn(1)}}))
+    runs = [_run("q1", diagnostic_flags=80)]
+    spans = [
+        {
+            "run_id": "run-q1",
+            "attempt_id": "a1",
+            "span_id": "s1",
+            "span_type": "LLM",
+            "name": "model",
+            "status": "timed_out",
+            "error_type": "model_timeout",
+            "duration_us": 500,
+        },
+        {
+            "run_id": "run-q1",
+            "attempt_id": "a2",
+            "span_id": "s2",
+            "span_type": "Tool",
+            "name": "tool",
+            "status": "failed",
+            "duration_us": 800,
+        },
+    ]
+    store = _store(runs, spans)
+    page = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+        include_summary=False,
+    )
+    assert [
+        (node.kind, node.obs_run_id, node.attempt_id, node.span_id)
+        for node in page.items[0].anomaly_nodes
+    ] == [
+        ("model_timeout", "run-q1", "a1", "s1"),
+        ("tool_failure", "run-q1", "a2", "s2"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_turn_node_summaries_are_bounded_and_exclude_policy_blocks(
+    monkeypatch,
+):
+    chat = _chat()
+    _patch_workspace(monkeypatch, _workspace(chat, {"turn_states": {"q1": _turn(1)}}))
+    spans = [
+        {
+            "run_id": "run-q1",
+            "attempt_id": "a1",
+            "span_id": "policy",
+            "span_type": "Tool",
+            "status": "failed",
+            "error_type": "policy_denied",
+        },
+        *[
+            {
+                "run_id": "run-q1",
+                "attempt_id": "a2",
+                "span_id": f"s{i}",
+                "span_type": "Tool",
+                "name": f"tool {i}",
+                "status": "failed",
+            }
+            for i in range(15)
+        ],
+    ]
+    page = await sessions.session_turns(
+        _request(_store([_run("q1", diagnostic_flags=17)], spans)),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
+        include_summary=False,
+    )
+    assert page.items[0].policy_blocked
+    assert len(page.items[0].anomaly_nodes) == 10
+    assert [node.span_id for node in page.items[0].anomaly_nodes] == [
+        f"s{i}" for i in range(10)
+    ]
+
+
+@pytest.mark.asyncio
 async def test_list_sessions_reads_all_tenants_from_mysql_catalog(monkeypatch):
     from swe.app.conversation_storage import runtime
 
@@ -963,3 +1050,78 @@ async def test_session_turns_resolves_authorized_target_tenant(monkeypatch):
         "agent-a",
         tenant_id=encode_scope_id("tenant-b", "source-a"),
     )
+
+
+@pytest.mark.asyncio
+async def test_session_filter_rejects_naive_and_reversed_times(monkeypatch):
+    workspace = _workspace(_chat(), {})
+    _patch_workspace(monkeypatch, workspace)
+    for start, end in [
+        (datetime(2026, 1, 1), None),
+        (NOW, NOW - timedelta(seconds=1)),
+    ]:
+        with pytest.raises(HTTPException) as error:
+            await sessions.list_sessions(
+                _request(),
+                session_id=None,
+                tenant_id=None,
+                agent_id=None,
+                title=None,
+                updated_from=start,
+                updated_to=end,
+                cursor=None,
+                limit=50,
+            )
+        assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_local_filtered_sessions_pages_without_skipping_matches(
+    monkeypatch,
+):
+    chat = _chat()
+    manager = SimpleNamespace(
+        list_summaries=AsyncMock(
+            side_effect=[
+                ChatSummaryPage(
+                    items=[ChatSummary.from_chat(chat)],
+                    page_size=200,
+                    has_more=False,
+                    next_cursor=None,
+                ),
+            ]
+        )
+    )
+    _patch_workspace(monkeypatch, SimpleNamespace(chat_manager=manager))
+    page = await sessions.list_sessions(
+        _request(),
+        session_id=None,
+        tenant_id="tenant-a",
+        agent_id="agent-a",
+        title="会话",
+        updated_from=None,
+        updated_to=None,
+        cursor=None,
+        limit=1,
+    )
+    assert [item.chat_id for item in page.items] == [chat.id]
+
+
+@pytest.mark.asyncio
+async def test_tenant_candidates_use_authorized_source(monkeypatch):
+    from swe.app.conversation_storage import runtime
+    from swe.app.conversation_storage import observability_catalog
+
+    monkeypatch.setattr(
+        runtime, "storage_authority", lambda: runtime.METADATA_AUTHORITY
+    )
+    monkeypatch.setattr(runtime, "_metadata_database", object())
+    query = AsyncMock(return_value=["tenant-a", "tenant-b"])
+    monkeypatch.setattr(observability_catalog, "list_source_tenants", query)
+    assert await sessions.session_tenants(_request(source="source-a")) == {
+        "items": ["tenant-a", "tenant-b"]
+    }
+    assert query.await_args.args[2] == "source-a"
+    with pytest.raises(HTTPException) as error:
+        await sessions.session_tenants(_request(role="user"))
+    assert error.value.status_code == 403

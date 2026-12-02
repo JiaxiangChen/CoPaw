@@ -77,14 +77,14 @@ async def collect_observed_page(
         cursor = next_cursor
 
 
-def encode_presence_cursor(cursor: str, only_observed: bool) -> str:
-    payload = {"v": 1, "only_observed": only_observed, "cursor": cursor}
+def encode_presence_cursor(cursor: str, only_observed: bool, binding: str) -> str:
+    payload = {"v": 1, "only_observed": only_observed, "binding": binding, "cursor": cursor}
     return base64.urlsafe_b64encode(
         json.dumps(payload, separators=(",", ":")).encode()
     ).decode()
 
 
-def decode_presence_cursor(cursor: str | None, only_observed: bool) -> str | None:
+def decode_presence_cursor(cursor: str | None, only_observed: bool, binding: str) -> str | None:
     if cursor is None:
         return None
     try:
@@ -94,7 +94,8 @@ def decode_presence_cursor(cursor: str | None, only_observed: bool) -> str | Non
             or (isinstance(payload, dict) and "scope" in payload)
         ):
             return cursor
-        if payload.get("v") != 1 or payload.get("only_observed") is not only_observed:
+        if (payload.get("v") != 1 or payload.get("only_observed") is not only_observed
+            or payload.get("binding") != binding):
             raise ValueError
         value = payload["cursor"]
         if not isinstance(value, str) or len(value) > 2048:
