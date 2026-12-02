@@ -60,6 +60,9 @@ export type ManagedCronSpec = Omit<CronJobSpecInput, "id" | "schedule"> & {
   plan_id?: string;
   run_date_range?: ManagedRunDateRange | null;
   recheck?: ManagedRecheckRule | null;
+  dependencies?: { dependency_id: string; version?: number }[];
+  dependency_poll_interval_seconds?: number;
+  dependency_max_wait_seconds?: number;
 };
 
 export interface ManagedJob extends CronJobSpecOutput {
@@ -69,6 +72,9 @@ export interface ManagedJob extends CronJobSpecOutput {
   has_undeleted_children?: boolean;
   run_date_range?: ManagedRunDateRange | null;
   recheck?: ManagedRecheckRule | null;
+  dependencies?: { dependency_id: string; version?: number }[];
+  dependency_poll_interval_seconds?: number;
+  dependency_max_wait_seconds?: number;
   schedule: ManagedCronSchedule;
 
   tenant_id: string;

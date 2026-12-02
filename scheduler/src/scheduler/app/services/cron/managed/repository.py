@@ -162,6 +162,10 @@ class ManagedCronRepository:
                 return row
         raise ManagedCronNotFound("cron_job_not_found")
 
+    async def dependency_owner(self, row: dict) -> dict:
+        parent_key = _parent_key(row)
+        return await self._get_row(parent_key, False) if parent_key else row
+
     async def detail(
         self,
         caller: CallerIdentity,

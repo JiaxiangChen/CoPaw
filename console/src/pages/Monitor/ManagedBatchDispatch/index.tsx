@@ -84,6 +84,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
   const [status, setStatus] = useState("");
   const [memberPresence, setMemberPresence] = useState("");
   const [followFilter, setFollowFilter] = useState("");
+  const [dependencyFilter, setDependencyFilter] = useState("");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState("");
@@ -118,8 +119,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
       has_members: memberPresence ? memberPresence === "true" : undefined,
       query,
       ...followRange(followFilter),
+      dependency_status: dependencyFilter || undefined,
     }),
-    [start, end, status, memberPresence, query, followFilter],
+    [start, end, status, memberPresence, query, followFilter, dependencyFilter],
   );
   const loadBatches = useCallback(
     (signal: AbortSignal) => {
@@ -332,6 +334,22 @@ function Board({ source, actor }: { source: string; actor: string }) {
             setPage(1);
           }}
         />
+        <Select
+          aria-label="依赖状态筛选"
+          value={dependencyFilter}
+          className={styles.statusSelect}
+          options={[
+            { value: "", label: "全部依赖状态" },
+            { value: "waiting", label: "等待依赖" },
+            { value: "ready", label: "依赖已就绪" },
+            { value: "exhausted", label: "等待超时" },
+            { value: "none", label: "无依赖" },
+          ]}
+          onChange={(value) => {
+            setDependencyFilter(value);
+            setPage(1);
+          }}
+        />
       </section>
       <section className={styles.summaryStrip} aria-label="新版批调度概览">
         {metrics.map(([title, value]) => (
@@ -509,6 +527,25 @@ function Board({ source, actor }: { source: string; actor: string }) {
                     </span>
                     <span className={styles.batchProgress}>
                       {statusTag(item.status)}
+                      {item.dependency_status === "waiting" && (
+                        <Tag color="processing">
+                          等待依赖
+                          {item.dependency_next_check_at
+                            ? ` · 下次 ${timeText(
+                                item.dependency_next_check_at,
+                              )}`
+                            : ""}
+                        </Tag>
+                      )}
+                      {item.dependency_status === "exhausted" && (
+                        <Tag color="error">依赖等待超时</Tag>
+                      )}
+                      {item.dependency_status === "ready" &&
+                        item.dependency_ready_at && (
+                          <em>
+                            依赖就绪 {timeText(item.dependency_ready_at)}
+                          </em>
+                        )}
                       {item.batch_paused && (
                         <Tag color="warning">本批已暂停</Tag>
                       )}

@@ -1,0 +1,313 @@
+# -*- coding: utf-8 -*-
+"""Scheduler 依赖配置校验与等待批次重查的单元测试。"""
+
+import json
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+
+from scheduler.app.services.cron.managed.definition import normalize_spec
+from scheduler.app.services.cron.managed.dependency_worker import (
+    DependencyWorker,
+)
+from scheduler.app.services.cron.managed.identity import CallerIdentity
+from tests.unit.scheduler.test_managed_cron_callbacks import (
+    body,
+    callback_setup,
+    create_source,
+)
+
+
+def _utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _caller():
+    return CallerIdentity("t1", "s1", "default", "u1")
+
+
+def _raw(**overrides):
+    payload = {
+        "name": "依赖任务",
+        "schedule": {"cron": "0 9 * * *", "timezone": "Asia/Shanghai"},
+        "task_type": "agent",
+        "request": {"input": "hi"},
+        "dispatch": {
+            "type": "channel",
+            "target": {"user_id": "u1", "session_id": "s"},
+        },
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_dependencies_default_wait_parameters():
+    spec = normalize_spec(
+        _raw(dependencies=[{"dependency_id": "dep_1"}]),
+        _caller(),
+        "job-1",
+        dispatch_state="batch_enabled",
+    )
+    assert spec["dependencies"] == [
+        {"dependency_id": "dep_1", "version": 1},
+    ]
+    assert spec["dependency_poll_interval_seconds"] == 300
+    assert spec["dependency_max_wait_seconds"] == 28800
+
+
+def test_dependencies_cleared_removes_wait_parameters():
+    spec = normalize_spec(
+        _raw(
+            dependencies=[],
+            dependency_poll_interval_seconds=600,
+        ),
+        _caller(),
+        "job-1",
+    )
+    assert spec["dependencies"] == []
+    assert "dependency_poll_interval_seconds" not in spec
+
+
+def test_dependencies_reject_duplicate_ids():
+    with pytest.raises(ValueError):
+        normalize_spec(
+            _raw(
+                dependencies=[
+                    {"dependency_id": "dep_1"},
+                    {"dependency_id": "dep_1"},
+                ],
+            ),
+            _caller(),
+            "job-1",
+        )
+
+
+def test_dependencies_reject_invalid_wait():
+    with pytest.raises(ValueError):
+        normalize_spec(
+            _raw(
+                dependencies=[{"dependency_id": "dep_1"}],
+                dependency_poll_interval_seconds=900,
+                dependency_max_wait_seconds=600,
+            ),
+            _caller(),
+            "job-1",
+        )
+
+
+class _FakeDB:
+    def __init__(self, rows, job=None):
+        self.rows = rows
+        self.job = job or {
+            "agent_id": "default",
+            "enabled": 1,
+            "deleted_at": None,
+            "definition_version": 1,
+            "pause_reason": None,
+            "queue_invalidation_version": 0,
+        }
+        self.calls = []
+
+    async def fetch_all(self, sql, params=None):
+        self.calls.append(("fetch_all", sql, params))
+        return list(self.rows)
+
+    async def fetch_one(self, sql, params=None):
+        self.calls.append(("fetch_one", sql, params))
+        return dict(self.job)
+
+    async def execute(self, sql, params=None):
+        self.calls.append(("execute", sql, params))
+        return 1
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
+
+def _waiting_row(**overrides):
+    now = _utcnow()
+    row = {
+        "batch_id": "batch-1",
+        "tenant_id": "t1",
+        "source_id": "s1",
+        "parent_job_id": "job-1",
+        "status": "waiting",
+        "snapshot_json": json.dumps(
+            {
+                "poll_seconds": 300,
+                "business_date": "2026-10-16",
+                "agent_id": "default",
+                "actor_id": "u1",
+                "parent_definition_version": 1,
+                "parent_invalidation_version": 0,
+                "dependencies": [{"dependency_id": "dep_1", "version": 2}],
+            },
+        ),
+        "ready_at": None,
+        "next_check_at": now - timedelta(minutes=1),
+        "deadline_at": now + timedelta(hours=1),
+        "last_reason": None,
+        "version": 1,
+        "created_at": now,
+        "updated_at": now,
+    }
+    row.update(overrides)
+    return row
+
+
+async def test_worker_exhausts_after_deadline():
+    row = _waiting_row(deadline_at=_utcnow() - timedelta(minutes=1))
+    db = _FakeDB([row])
+    worker = DependencyWorker(db)
+    assert await worker.tick() == 1
+    sqls = [call[1] for call in db.calls if call[0] == "execute"]
+    assert any("status='skipped'" in sql for sql in sqls)
+    assert any("UPDATE swe_cron_batch_dependencies" in sql for sql in sqls)
+    assert any(
+        "UPDATE swe_cron_execution_runs" in sql and "status='skipped'" in sql
+        for sql in sqls
+    )
+
+
+async def test_worker_cancels_disabled_job():
+    row = _waiting_row()
+    db = _FakeDB([row], job={"agent_id": "default", "enabled": 0})
+    worker = DependencyWorker(db)
+    assert await worker.tick() == 1
+    reasons = [
+        value
+        for call in db.calls
+        if call[0] == "execute" and call[2]
+        for value in call[2]
+    ]
+    assert "job_disabled" in reasons
+
+
+async def test_worker_cas_skips_when_not_due():
+    row = _waiting_row()
+    db = _FakeDB([row])
+    db.execute = _zero_execute  # type: ignore[assignment]
+    worker = DependencyWorker(db)
+    assert await worker.tick() == 0
+
+
+async def _zero_execute(sql, params=None):
+    return 0
+
+
+async def test_waiting_batch_stays_blocked_until_frozen_probe_succeeds(
+    callback_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed import (
+        dependency_gate,
+        dependency_worker,
+    )
+    from scheduler.app.services.cron.managed.dispatcher import (
+        ExecutionDispatcher,
+    )
+    from scheduler.app.services.cron.managed.scheduling import (
+        ManagedSchedulingService,
+    )
+    from scheduler.app.services.cron.managed.work_query import ManagedWorkQuery
+
+    db, caller, _ = callback_setup
+    parent = await create_source(callback_setup, "batch_enabled")
+    db.conn.execute(
+        "UPDATE swe_cron_jobs_v2 SET spec_json=JSON_SET(spec_json,'$.dependencies',JSON(?))",
+        ('[{"dependency_id":"dep_1"}]',),
+    )
+    db.conn.execute(
+        "INSERT INTO swe_cron_dependencies "
+        "(dependency_id,tenant_id,source_id,name,url,enabled,version) VALUES (?,?,?,?,?,?,?)",
+        (
+            "dep_1",
+            caller.tenant_id,
+            caller.source_id,
+            "input",
+            "https://status.example",
+            1,
+            2,
+        ),
+    )
+    probe = AsyncMock(
+        return_value=[{"dependency_id": "dep_1", "ready": False}],
+    )
+    monkeypatch.setattr(dependency_gate, "probe_frozen_dependencies", probe)
+    when = datetime(2026, 10, 16, 1, tzinfo=timezone.utc)
+    result = await ManagedSchedulingService(db, clock=lambda: when).accept(
+        caller,
+        body(db, parent, kind="batch"),
+        "batch",
+    )
+    batch_id = result["batch_id"]
+    assert result["accepted"]
+
+    db.conn.execute("UPDATE swe_cron_dependencies SET version=3,enabled=0")
+    later = when.replace(tzinfo=None) + timedelta(days=1)
+    db.conn.execute(
+        "UPDATE swe_cron_batch_dependencies SET deadline_at=? WHERE batch_id=?",
+        (later + timedelta(hours=1), batch_id),
+    )
+    work = ManagedWorkQuery(db, 10)
+    assert await work.rows(running=False, direct=True) == []
+    client = AsyncMock()
+    execution = await db.fetch_one("SELECT * FROM swe_cron_execution_runs")
+    dispatcher = ExecutionDispatcher(db, client, clock=lambda: later)
+    await dispatcher.dispatch_registered(execution["execution_id"])
+    client.execute.assert_not_awaited()
+
+    recheck = AsyncMock(
+        side_effect=[
+            [{"dependency_id": "dep_1", "ready": False}],
+            [{"dependency_id": "dep_1", "ready": True}],
+        ],
+    )
+    monkeypatch.setattr(
+        dependency_worker,
+        "probe_frozen_dependencies",
+        recheck,
+    )
+    worker = DependencyWorker(db, clock=lambda: later)
+    assert await worker.tick() == 1
+    assert recheck.call_args.args[0][0]["version"] == 2
+    assert recheck.call_args.kwargs["business_date"] == "2026-10-16"
+    assert await work.rows(running=False, direct=True) == []
+
+    later += timedelta(minutes=5)
+    assert await worker.tick() == 1
+    row = await db.fetch_one(
+        "SELECT status FROM swe_cron_batch_dependencies WHERE batch_id=%s",
+        (batch_id,),
+    )
+    assert row["status"] == "ready"
+    assert await work.rows(running=False, direct=True)
+
+
+@pytest.mark.parametrize("tenant,enabled", [("ALICE", 1), ("alice", 0)])
+async def test_save_rejects_dependency_outside_scope_or_disabled(
+    callback_setup,
+    tenant,
+    enabled,
+):
+    db, caller, service = callback_setup
+    db.conn.execute(
+        "INSERT INTO swe_cron_dependencies "
+        "(dependency_id,tenant_id,source_id,enabled) VALUES (?,?,?,?)",
+        ("dep_1", tenant, caller.source_id, enabled),
+    )
+    with pytest.raises(
+        ValueError,
+        match="cron_dependency_reference_unavailable",
+    ):
+        await service.create(
+            caller,
+            {
+                "request_id": "bad-dependency",
+                "spec": _raw(dependencies=[{"dependency_id": "dep_1"}]),
+            },
+        )
+    assert await db.fetch_one("SELECT * FROM swe_cron_jobs_v2") is None

@@ -49,12 +49,19 @@ ELSE COALESCE(NULLIF(settled_error_code,''),NULLIF(error_code,''),'未记录失�
 END,1,2048)"""
 
 
-def summary_query(where, filtered, has_members=None):
+def summary_query(
+    where,
+    filtered,
+    has_members=None,
+    *,
+    dependency_status=None,
+):
     # 与原列表复用同一份关系校验及状态聚合，清单仍只物化一次。
     selected = sql.batch_list_filter(
         filtered,
         has_members,
         include_unavailable=True,
+        dependency_status=dependency_status,
     )
     return (
         sql._aggregate_ctes(where)  # pylint: disable=protected-access
@@ -97,6 +104,7 @@ async def failure_summary(
     *,
     child_status=None,
     has_members=None,
+    dependency_status=None,
     follow_min=None,
     follow_max=None,
 ):
@@ -110,7 +118,12 @@ async def failure_summary(
         follow_max=follow_max,
     )
     rows = await db.fetch_all(
-        summary_query(where, bool(status), has_members),
+        summary_query(
+            where,
+            bool(status),
+            has_members,
+            dependency_status=dependency_status,
+        ),
         (*params, status) if status else params,
     )
     if rows[0]["unavailable_batches"]:

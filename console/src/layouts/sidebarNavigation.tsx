@@ -27,7 +27,6 @@ import {
   Wrench,
   Puzzle,
   SlidersHorizontal,
-  Activity,
 } from "lucide-react";
 import { KEY_TO_PATH } from "./constants";
 
@@ -164,6 +163,11 @@ export function createSidebarNavigation(
           key: "scheduler-cron-jobs",
           label: t("nav.cronJobsNew", "定时任务（新）"),
           icon: <SparkDateLine size={size} />,
+        },
+        {
+          key: "task-dependencies",
+          label: t("nav.taskDependencies", "任务依赖管理"),
+          icon: <SparkRefreshLine size={size} />,
         },
         {
           key: "channels",

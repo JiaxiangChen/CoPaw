@@ -58,6 +58,18 @@ def add_board_tables(connection):
             PRIMARY KEY (batch_id, member_id),
             UNIQUE (batch_id, tenant_id, source_id, agent_id, job_id)
         );
+        CREATE TABLE swe_cron_batch_dependencies (
+            batch_id TEXT PRIMARY KEY, tenant_id TEXT, source_id TEXT,
+            parent_job_id TEXT, status TEXT, snapshot_json TEXT,
+            ready_at TEXT, next_check_at TEXT, deadline_at TEXT,
+            last_reason TEXT, version INTEGER, created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE swe_cron_dependencies (
+            dependency_id TEXT PRIMARY KEY, tenant_id TEXT, source_id TEXT,
+            name TEXT, method TEXT, url TEXT, headers_json TEXT, query_json TEXT,
+            body_json TEXT, success_json TEXT, timeout_ms INTEGER, enabled INTEGER,
+            version INTEGER
+        );
         CREATE TABLE swe_cron_managed_dispatch_events (
             event_order INTEGER PRIMARY KEY AUTOINCREMENT,
             event_id TEXT NOT NULL UNIQUE, event_key TEXT NOT NULL UNIQUE,

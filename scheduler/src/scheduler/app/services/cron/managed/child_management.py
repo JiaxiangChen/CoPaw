@@ -73,6 +73,12 @@ class ChildGrant:
             result["enabled"] = bool(current["enabled"])
         else:
             result = copy.deepcopy(spec)
+        for key in (
+            "dependencies",
+            "dependency_poll_interval_seconds",
+            "dependency_max_wait_seconds",
+        ):
+            result.pop(key, None)
         owner = self.item["tenant_id"]
         result["meta"]["creator_user_id"] = owner
         result["meta"]["job_origin"] = "broadcast"
@@ -194,6 +200,12 @@ def child_payload(task, item, current_spec=None):
         source_id=item["source_id"],
         scope_id=encode_scope(item["tenant_id"], item["source_id"]),
     )
+    for key in (
+        "dependencies",
+        "dependency_poll_interval_seconds",
+        "dependency_max_wait_seconds",
+    ):
+        spec.pop(key, None)
     if not changes:
         spec["meta"] = {
             key: value

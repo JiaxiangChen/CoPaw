@@ -43,6 +43,9 @@ const SPEC_FIELDS = new Set([
   "plan_id",
   "run_date_range",
   "recheck",
+  "dependencies",
+  "dependency_poll_interval_seconds",
+  "dependency_max_wait_seconds",
 ]);
 
 function definitionOnly(spec: ManagedCronSpec): ManagedCronSpec {
@@ -213,19 +216,28 @@ export const schedulerCronApi = {
     id: string,
     version: number,
     requestId: string,
+    ignoreDependencies = false,
   ) =>
     write<{ execution: ManagedExecution; reused: boolean }>(
       context,
       `${jobPath(id)}/run`,
       "POST",
-      { request_id: requestId, expected_definition_version: version },
+      {
+        request_id: requestId,
+        expected_definition_version: version,
+        ...(ignoreDependencies ? { ignore_dependencies: true } : {}),
+      },
     ),
-  runBatch: (context: ManagedCronContext, id: string) =>
-    write<{ batch_id: string; enqueued_intents: number }>(
+  runBatch: (context: ManagedCronContext, id: string, ignoreDependencies = false) =>
+    write<{
+      batch_id: string;
+      enqueued_intents: number;
+      dependency_forced_by?: string;
+    }>(
       context,
       "/scheduler/external/cron/batch/run",
       "POST",
-      { jobId: id },
+      { jobId: id, ...(ignoreDependencies ? { ignore_dependencies: true } : {}) },
     ),
   pushTemp: (context: ManagedCronContext, id: string, requestId: string) =>
     write<ManagedTempPushResult>(

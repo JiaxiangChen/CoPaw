@@ -14,6 +14,8 @@ _ROUTER_MODULES = (
     (".config", "router"),
     (".console", "router"),
     ("..crons.api", "router"),
+    ("..crons.dependency_api", "router"),
+    ("..crons.dependency_api", "internal_router"),
     ("..crons.auth_migration_api", "router"),
     (".external_jobs", "router"),
     ("..crons.managed_api", "router"),

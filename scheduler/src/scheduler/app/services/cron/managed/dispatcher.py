@@ -47,6 +47,7 @@ from .temp_queue_control import (
 )
 from .batch_pause import batch_for_execution, lock_batch
 from .definition import canonical
+from .dependency_gate import DEPENDENCY_BLOCKED_SQL
 
 logger = logging.getLogger(__name__)
 DISPATCH_RETRY_DELAYS_SECONDS = (5, 10, 20, 30, 60)
@@ -351,7 +352,11 @@ class ExecutionDispatcher:
             )
             if not self._claimable(current, retry, recovery, control=control):
                 return None
-            if not recovery and not self._due(current, definition):
+            if not recovery and not await self._ready_to_dispatch(
+                tx,
+                current,
+                definition,
+            ):
                 return None
             if await self._accepted_retries_exhausted(tx, current):
                 return await self._fail_accepted(tx, current)
@@ -373,6 +378,17 @@ class ExecutionDispatcher:
             ):
                 return None
             return await self._record_claim(tx, current, recovery)
+
+    async def _ready_to_dispatch(self, tx, current, definition):
+        if not self._due(current, definition):
+            return False
+        if current["status"] not in {"queued", "dispatch_failed"}:
+            return True
+        return not await tx.fetch_one(
+            f"SELECT 1 FROM {RUN_TABLE} r WHERE r.execution_id=%s "
+            f"AND {DEPENDENCY_BLOCKED_SQL}",
+            (current["execution_id"],),
+        )
 
     @staticmethod
     async def _batch_link_is_current(

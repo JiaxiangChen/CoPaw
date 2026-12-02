@@ -6,6 +6,8 @@ import logging
 from datetime import timedelta
 from uuid import uuid4
 
+from .dependency_gate import check_job_dependencies
+
 from .batch_retry_policy import BatchRetryPolicyUnavailable, max_batch_attempts
 from .daily_retry_audit import decision_items, read_filters, record_decision
 from .daily_retry_enqueue import (
@@ -154,6 +156,16 @@ class DailyFailureRetry:
                 await self._decision(call_id, owner, row, "skipped", early)
                 return
             prepared = await prepare_retry(self.db, row)
+            admission = await check_job_dependencies(self.db, prepared.current)
+            if not admission.ready:
+                await self._decision(
+                    call_id,
+                    owner,
+                    row,
+                    "skipped",
+                    "cron_dependency_not_ready",
+                )
+                return
             overrides = (
                 await self.retry_overrides()
                 if prepared.member and self.retry_overrides

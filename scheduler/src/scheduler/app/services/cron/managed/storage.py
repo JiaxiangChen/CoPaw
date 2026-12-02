@@ -63,6 +63,7 @@ TABLES = {
     "swe_cron_managed_mode_items",
     "swe_cron_managed_trigger_receipts",
     "swe_cron_managed_batch_members",
+    "swe_cron_batch_dependencies",
     "swe_cron_managed_dispatch_events",
 }
 

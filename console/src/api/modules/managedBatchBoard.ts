@@ -23,6 +23,9 @@ export interface ManagedBatch {
   batch_follow_level?: number | null;
   batch_worker_ratio?: number | null;
   batch_worker_ratio_editable?: boolean;
+  dependency_status?: "waiting" | "ready" | "exhausted" | null;
+  dependency_ready_at?: string | null;
+  dependency_next_check_at?: string | null;
   lock_owner?: string | null;
   active_count: number;
   waiting_count: number;
@@ -82,6 +85,24 @@ export interface ManagedSkippedMember {
   member_role: "parent" | "child";
   reason: string;
 }
+export interface ManagedDependencyCheck {
+  check_id: number;
+  dependency_id: string;
+  checked_at: string | null;
+  ready: boolean;
+  http_status: number | null;
+  latency_ms: number | null;
+  reason: string | null;
+  response_digest: string;
+}
+
+export interface ManagedDependencyChecks {
+  items: ManagedDependencyCheck[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
 export interface ManagedBatchList {
   items: ManagedBatch[];
   total: number;
@@ -247,6 +268,19 @@ function call<T>(
 }
 /** 所有权限 Header 仍由统一认证层实时产生；不从批次记录推导角色。 */
 export const managedBatchBoard = {
+  dependencies: (
+    source: string,
+    batch: string,
+    page: number,
+    pageSize: number,
+    signal?: AbortSignal,
+  ) =>
+    call<ManagedDependencyChecks>(
+      source,
+      `${MONITOR}/batches/${idPath(batch)}/dependencies`,
+      { page, page_size: pageSize },
+      signal,
+    ),
   memberAttempts: (
     source: string,
     batch: string,

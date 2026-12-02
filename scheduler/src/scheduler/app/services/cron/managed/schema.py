@@ -101,6 +101,22 @@ REQUIRED_COLUMNS = {
         "source_id provider_id model_id lock_owner locked_at "
         "lease_expires_at heartbeat_at"
     ),
+    "swe_cron_dependencies": (
+        "dependency_id tenant_id source_id name method url "
+        "headers_json query_json body_json success_json timeout_ms "
+        "enabled version last_trial_at last_trial_ok last_trial_text "
+        "created_by created_at updated_by updated_at"
+    ),
+    "swe_cron_dependency_checks": (
+        "check_id source_id tenant_id agent_id job_id batch_id execution_id "
+        "receipt_id dependency_id dependency_version source checked_at "
+        "ready http_status latency_ms reason response_digest"
+    ),
+    "swe_cron_batch_dependencies": (
+        "batch_id tenant_id source_id parent_job_id status snapshot_json "
+        "ready_at next_check_at deadline_at last_reason version "
+        "created_at updated_at"
+    ),
     "swe_cron_subtasks": "trace_id status error_type",
     "swe_cron_dispatch_worker_capacity": (
         "id worker_id source_id provider_id model_id strategy_id "

@@ -24,6 +24,8 @@ from .daily_retry_service import DailyFailureRetry
 from .auto_retry import AutoBatchRetry
 from .pause_group import PauseGroupService
 from .recheck_worker import RecheckWorker, TABLE as RECHECK_TABLE
+from .dependency_cleanup import DependencyCheckCleanup
+from .dependency_worker import DependencyWorker
 
 logger = logging.getLogger(__name__)
 MANAGED_RECOVERY_LIMIT_MAX = 200
@@ -79,6 +81,8 @@ class ManagedRecoveryWorker:
             if rechecks_enabled
             else None
         )
+        self.dependency_cleanup = DependencyCheckCleanup(db)
+        self.dependencies = DependencyWorker(db, limit=limit)
 
     async def tick(self):
         """执行一次恢复巡检，分开报告各类已有工作的处理数量。"""
@@ -97,6 +101,11 @@ class ManagedRecoveryWorker:
                 self._isolated("pauses", self._pauses),
                 self._isolated("modes", self._modes),
                 self._isolated("cleanup", self._cleanup),
+                self._isolated(
+                    "dependency_cleanup",
+                    self.dependency_cleanup.tick,
+                ),
+                self._isolated("dependencies", self.dependencies.tick),
                 self._isolated("dispatched", self._dispatch),
                 self._isolated("direct_dispatched", self._dispatch_direct),
                 self._isolated("recovered", self._recover),
@@ -305,6 +314,8 @@ class ManagedRecoveryWorker:
             self._pauses,
             self._modes,
             self._cleanup,
+            self.dependency_cleanup.tick,
+            self.dependencies.tick,
             self._dispatch,
             self._dispatch_direct,
             self._recover,

@@ -517,6 +517,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         if request.method == "OPTIONS":
             return True
+        if path == "/api/internal/cron/dependencies/check":
+            # The route requires a service token, independent of Console login.
+            return True
 
         if path in _PUBLIC_PATHS or any(
             path.startswith(p) for p in _PUBLIC_PREFIXES

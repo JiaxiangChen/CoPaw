@@ -27,6 +27,7 @@ import styles from "../CronBatchDispatch/index.module.less";
 import { labels, statusTag, settledStatusTag, timeText } from "./format";
 import hoverStyles from "./hoverDetails.module.less";
 import { useBoardResource } from "./useBoardResource";
+import { DependencyPanel } from "./DependencyPanel";
 import FailurePanel from "./FailurePanel";
 import PriorityOrder from "./PriorityOrder";
 import MemberAttempts from "./MemberAttempts";
@@ -380,6 +381,13 @@ export default function BatchDetail({
                 batchId={batch.batch_id}
                 onQueued={onQueued}
               />
+            ),
+          },
+          {
+            key: "dependencies",
+            label: "依赖",
+            children: (
+              <DependencyPanel source={source} batchId={batch.batch_id} />
             ),
           },
           {

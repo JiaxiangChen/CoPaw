@@ -752,6 +752,106 @@ FROM (
   SELECT 'swe_cron_execution_runs' AS table_name, 'temp_queue_generation' AS column_name
   UNION ALL
   SELECT 'swe_cron_managed_trigger_receipts' AS table_name, 'origin' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'dependency_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'tenant_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'source_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'name' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'method' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'url' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'headers_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'query_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'body_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'success_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'timeout_ms' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'enabled' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'version' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'last_trial_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'last_trial_ok' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'last_trial_text' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'created_by' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'created_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'updated_by' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'updated_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'check_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'source_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'tenant_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'agent_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'job_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'batch_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'execution_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'receipt_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'dependency_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'dependency_version' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'source' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'checked_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'ready' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'http_status' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'latency_ms' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'reason' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'response_digest' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'batch_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'tenant_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'source_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'parent_job_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'status' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'snapshot_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'ready_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'next_check_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'deadline_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'last_reason' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'version' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'created_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'updated_at' AS column_name
 ) required
 LEFT JOIN information_schema.columns actual
   ON actual.table_schema=DATABASE()
@@ -783,7 +883,10 @@ WHERE table_schema=DATABASE()
   'swe_cron_dispatch_model_worker_policy',
   'swe_cron_dispatch_worker_strategy',
   'swe_workflow_bindings',
-  'swe_workflow_binding_versions'
+  'swe_workflow_binding_versions',
+  'swe_cron_dependencies',
+  'swe_cron_dependency_checks',
+  'swe_cron_batch_dependencies'
   )
 ORDER BY table_name,ordinal_position;
 

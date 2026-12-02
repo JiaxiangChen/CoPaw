@@ -10,6 +10,7 @@ from .run_accounting import (
     standalone_direct_sql,
 )
 from .date_policy import BEIJING
+from .dependency_gate import DEPENDENCY_BLOCKED_SQL
 from .temp_queue_control import CLAIMABLE_SQL, GENERATION, WATERMARK
 from datetime import timezone
 
@@ -88,6 +89,10 @@ def _base(running, now=None, *, direct=False, with_parent=False):
     params = [timestamp]
     if not running:
         sql += f" AND {CLAIMABLE_SQL}"
+        sql += (
+            " AND (r.status NOT IN ('queued','dispatch_failed') "
+            f"OR NOT {DEPENDENCY_BLOCKED_SQL})"
+        )
         direction = "" if direct else "NOT "
         sql += f" AND {direction}{direct_dispatch_sql('r')}"
         # 两条派发路径均须在分页前排除已暂停的批次。
