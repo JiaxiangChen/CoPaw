@@ -37,6 +37,7 @@ def snapshots(monkeypatch):
 
         def submit(self, payload):
             documents.append((self.document, payload))
+            return True
 
         def discard(self, reason="capture"):
             pass

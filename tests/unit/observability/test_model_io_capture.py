@@ -105,6 +105,7 @@ async def test_failed_stream_retains_only_delivered_output(monkeypatch):
 
         def submit(self, payload):
             documents.append(payload)
+            return True
 
         def discard(self, reason="capture"):
             pass
