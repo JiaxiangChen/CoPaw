@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { request } from "../../../api/request";
@@ -70,10 +71,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function openEditPlan() {
+async function openEditPlan(
+  targets: ((typeof planView.targets)[number] & {
+    bbkOrgId?: string;
+  })[] = planView.targets,
+) {
   mockRequest.mockResolvedValueOnce({
     code: "200",
-    data: { items: [planView] },
+    data: { items: [{ ...planView, targets }] },
   });
   const { plans } = await fetchBootstrap("middle");
   useWealthStore.setState({ plans });
@@ -81,6 +86,40 @@ async function openEditPlan() {
 }
 
 describe("修改规划分发人员回显", () => {
+  it("按保存的机构编码回显，未查询名单时只移除该卡片人员", async () => {
+    await openEditPlan([
+      { ...planView.targets[0], bbkOrgId: "a" },
+      { ...planView.targets[1], bbkOrgId: "retired" },
+    ]);
+    mockRequest.mockResolvedValueOnce({
+      code: "200",
+      data: {
+        mOrgCode: "110",
+        mOrgName: "北京分行",
+        mOrgLvl: 30,
+        children: [{ mOrgCode: "a", mOrgName: "罗湖支行", mOrgLvl: 70 }],
+      },
+    });
+    render(<TargetPicker />);
+
+    const heading = await screen.findByRole("heading", {
+      name: /罗湖支行.*已选 1 人/,
+    });
+    expect(screen.getByRole("heading", { name: /未匹配机构/ })).toBeVisible();
+    expect(
+      screen.getByRole("checkbox", {
+        name: "选择罗湖支行全部人员",
+      }),
+    ).not.toBeChecked();
+    expect(mockRequest).toHaveBeenCalledTimes(2);
+
+    const card = heading.parentElement!;
+    expect(within(card).getByText("张三")).toBeVisible();
+    fireEvent.click(within(card).getByRole("button", { name: "移除该机构" }));
+    expect(useWealthStore.getState().targetSapIds).toEqual(["0002"]);
+    expect(screen.getByRole("heading", { name: /未匹配机构/ })).toBeVisible();
+  });
+
   it("机构查询保留历史人员，从未匹配汇总移除时不受当前支行影响", async () => {
     await openEditPlan();
     mockRequest.mockResolvedValueOnce({
