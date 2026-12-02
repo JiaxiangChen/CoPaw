@@ -40,7 +40,7 @@ beforeEach(() => {
   });
 });
 
-it("保存任意整数比例，失败保留输入并允许重试", async () => {
+it("修改比例后自动生效，失败保留输入并允许重试", async () => {
   useIframeStore.setState({ manager: true });
   const current = {
     job_id: "j",
@@ -70,12 +70,12 @@ it("保存任意整数比例，失败保留输入并允许重试", async () => {
   const input = await screen.findByRole("textbox", {
     name: "最大占用 Worker 比例",
   });
-  const save = screen.getByRole("button", { name: "保存比例" });
+  expect(screen.queryByRole("button", { name: "保存比例" })).toBeNull();
   fireEvent.change(input, { target: { value: "37.5" } });
-  expect(save).toBeDisabled();
+  expect(schedulerCronApi.setBatchWorkerRatio).not.toHaveBeenCalled();
   fireEvent.change(input, { target: { value: "37" } });
   expect(schedulerCronApi.setBatchWorkerRatio).not.toHaveBeenCalled();
-  fireEvent.click(save);
+  fireEvent.blur(input);
   await screen.findByText("比例保存失败，请重试。");
   expect(input).toHaveValue("37");
   fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13 });
@@ -86,6 +86,48 @@ it("保存任意整数比例，失败保留输入并允许重试", async () => {
     context,
     "j",
     37,
+  );
+});
+
+it("停止输入后自动生效，无需再次确认", async () => {
+  useIframeStore.setState({ manager: true });
+  const current = {
+    job_id: "j",
+    state: "batch_enabled",
+    sync_status: "completed",
+    version: 1,
+    effective_state: "batch_enabled",
+    batch_worker_ratio: 100,
+    pending_count: 0,
+    completed_count: 1,
+    failed_count: 0,
+  } as const;
+  vi.mocked(schedulerCronApi.dispatchState)
+    .mockResolvedValueOnce(current)
+    .mockResolvedValue({ ...current, batch_worker_ratio: 37 });
+  vi.mocked(schedulerCronApi.setBatchWorkerRatio).mockResolvedValue({
+    batch_worker_ratio: 37,
+  });
+  render(
+    <ManagedModeModal
+      context={context}
+      job={job}
+      onClose={() => {}}
+      onChanged={() => {}}
+    />,
+  );
+  const input = await screen.findByRole("textbox", {
+    name: "最大占用 Worker 比例",
+  });
+  fireEvent.change(input, { target: { value: "37" } });
+  await waitFor(
+    () =>
+      expect(schedulerCronApi.setBatchWorkerRatio).toHaveBeenCalledWith(
+        context,
+        "j",
+        37,
+      ),
+    { timeout: 3000 },
   );
 });
 

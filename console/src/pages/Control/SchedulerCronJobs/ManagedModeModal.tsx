@@ -214,6 +214,7 @@ export function ManagedModeSettings({
             (canEditFollowLevel ? (
               <BatchWorkerRatioEditor
                 key={job.id}
+                autoSave
                 value={state.batch_worker_ratio}
                 disabled={
                   sending || followSaving || prioritySaving || panel.loading
