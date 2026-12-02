@@ -2382,7 +2382,7 @@ async def test_project_one_isolates_row_error_and_marks_rejected():
     projector = InboxProjector(SimpleNamespace(connection=SimpleNamespace()))
     session = _RecordingSession()
 
-    async def boom(_session, _event, _ingest_id):
+    async def boom(_session, _event, _ingest_id, *, dirty=None):
         raise ValueError("bad projection")
 
     projector._store_event = boom
@@ -2410,7 +2410,7 @@ async def test_project_one_reraises_infrastructure_error():
     projector = InboxProjector(SimpleNamespace(connection=SimpleNamespace()))
     session = _RecordingSession()
 
-    async def down(_session, _event, _ingest_id):
+    async def down(_session, _event, _ingest_id, *, dirty=None):
         raise errors.OperationalError("connection lost")
 
     projector._store_event = down
@@ -2501,6 +2501,75 @@ async def test_span_end_updates_run_aggregate_columns():
     ]
     assert len(aggregate_sql) == 1
     assert "error_span_count=" in aggregate_sql[0]
+
+
+@pytest.mark.asyncio
+async def test_projector_backfills_while_inbox_remains_busy():
+    projector = InboxProjector(SimpleNamespace(connection=SimpleNamespace()))
+    projected = 0
+
+    async def busy_inbox():
+        nonlocal projected
+        projected += 1
+        if projected == 9:
+            projector._stopping.set()
+        return 32
+
+    projector.project_batch = busy_inbox
+    projector._backfill_diagnostics = AsyncMock(return_value=1)
+    await projector._run()
+
+    assert projected == 9
+    projector._backfill_diagnostics.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_project_batch_aggregates_each_dirty_run_once():
+    session = _RecordingSession()
+
+    @asynccontextmanager
+    async def acquire():
+        yield session
+
+    projector = InboxProjector(
+        SimpleNamespace(
+            connection=SimpleNamespace(
+                acquire=acquire,
+                transaction=acquire,
+            ),
+        ),
+    )
+    context = ObservabilityContext.new_run(
+        capture_enabled=True,
+        scope=Scope("svc", "source", "tenant", "agent"),
+    ).new_attempt()
+    span = _span_event(context)
+    events = [
+        {**span, "span_type": "LLM", "operation": "request_attempt"},
+        {**_span_event(context), "event_name": "span.started"},
+        {**_span_event(context)},
+    ]
+
+    async def fetch_all(sql, _params):
+        if "FROM swe_agentobs_inbox" in sql:
+            return events
+        return []
+
+    async def project_one(tx, event, dirty):
+        await projector._project_entity(tx, event, "{}", dirty)
+
+    session.fetch_all = fetch_all
+    projector._project_one = project_one
+
+    assert await projector._project_pending_batch() == 3
+    totals = [sql for sql, _ in session.calls if "span_count=" in sql]
+    assert len(totals) == 1
+    assert "agent_loops=" in totals[0]
+    assert "input_tokens=" in totals[0]
+    diagnostics = [
+        args for sql, args in session.calls if "diagnostic_flags=%s" in sql
+    ]
+    assert diagnostics == [(0, context.obs_run_id)]
 
 
 @pytest.mark.asyncio

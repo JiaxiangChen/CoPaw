@@ -189,13 +189,25 @@ it("shows unlinked runs separately", async () => {
             },
           ],
         })
-      : Promise.resolve({ ...page, unlinked_run_count: 1 }),
+      : Promise.resolve({
+          ...page,
+          unlinked_run_count: 1,
+          next_cursor: "page-2",
+        }),
   );
   mount();
-  expect(
-    await screen.findByRole("region", { name: "未关联到轮次的执行" }),
-  ).toBeInTheDocument();
-  expect(screen.getByText("问题标识不匹配")).toBeInTheDocument();
+  const open = await screen.findByRole("button", { name: /查看未关联执行/ });
+  const unlinkedRequests = () =>
+    request.mock.calls.filter(([path]) => path.includes("/unlinked-runs"));
+  expect(unlinkedRequests()).toHaveLength(0);
+  fireEvent.click(open);
+  expect(await screen.findByText("问题标识不匹配")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  expect(await screen.findByText("问题标识不匹配")).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith(
+    expect.stringMatching(/include_summary=false.*cursor=page-2/),
+  );
+  expect(unlinkedRequests()).toHaveLength(1);
 });
 
 it("shows an explicit unknown state when observation storage is unavailable", async () => {
@@ -270,19 +282,19 @@ it("reports a missing chat", async () => {
   expect(await screen.findByText("未找到此会话")).toBeInTheDocument();
 });
 
-it("keeps the target Agent on focused and filtered requests", async () => {
+it("uses the default workspace for legacy links and preserves coverage across filters", async () => {
   mockApi({ diagnostics_status: "partial" });
   mount(
-    "/agent-observability/sessions/chat-1?agent_id=agent-b&focus=q1&hideMenu=true",
+    "/agent-observability/sessions/chat-1?agent_id=default&focus=q1&hideMenu=true",
   );
   expect(await screen.findByText(/部分轮次的观测记录缺失/)).toBeInTheDocument();
   expect(request).toHaveBeenCalledWith(
-    expect.stringContaining("agent_id=agent-b"),
+    expect.not.stringContaining("agent_id="),
   );
   fireEvent.click(screen.getByRole("checkbox", { name: "只看有异常" }));
   await waitFor(() =>
     expect(request).toHaveBeenCalledWith(
-      expect.stringMatching(/agent_id=agent-b.*anomaly=true/),
+      expect.stringMatching(/include_summary=false.*anomaly=true/),
     ),
   );
 });

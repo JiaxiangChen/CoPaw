@@ -8,6 +8,17 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..database import DatabaseConnection
+from .diagnostics import POLICY_FLAG
+
+SPAN_DIAGNOSTICS_SELECT = (
+    "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,span_id,span_type,"
+    "operation,status,technical_status,has_error,error_type,"
+    "JSON_UNQUOTE(JSON_EXTRACT(metadata_text,'$.reason_code')) "
+    "AS reason_code,CAST(JSON_EXTRACT(metadata_text,'$.hook') AS CHAR) "
+    "AS hook_text FROM swe_agentobs_spans WHERE run_id IN ({}) "
+    "AND (has_error=1 OR status IN ('failed','timed_out') "
+    "OR span_type='Guard') ORDER BY run_id,started_at,span_id"
+)
 
 REQUIRED_TABLES = frozenset(
     {
@@ -70,6 +81,7 @@ REQUIRED_COLUMNS = {
             "output_tokens",
             "span_count",
             "error_span_count",
+            "diagnostic_flags",
             "projected_at",
         },
     ),
@@ -137,6 +149,10 @@ REQUIRED_INDEXES = {
         ),
     },
     "swe_agentobs_runs": {
+        "ix_agentobs_runs_diagnostic_flags": (
+            False,
+            ("diagnostic_flags", "run_id"),
+        ),
         "ix_agentobs_runs_source_time": (
             False,
             ("service_unit_key", "source_key", "started_at", "run_id"),
@@ -965,6 +981,7 @@ class ObservabilityStore:
         after: tuple[datetime, str] | None = None,
         question_ids: list[str] | None = None,
         summarize: bool = False,
+        diagnostics_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Fetch scoped Run details or per-question coverage counts."""
         fields = (
@@ -973,7 +990,7 @@ class ObservabilityStore:
             "SUM(COALESCE(capture_enabled,0)=1) AS captured_count"
             if summarize
             else "run_id,chat_key,session_key,root_question_key,status,quality,"
-            "capture_enabled,started_at,ended_at,terminal_fact_source,error_span_count"
+            "capture_enabled,started_at,ended_at,terminal_fact_source,error_span_count,diagnostic_flags"
         )
         query = (
             f"SELECT /*+ MAX_EXECUTION_TIME(5000) */ {fields} "
@@ -995,6 +1012,12 @@ class ObservabilityStore:
             placeholders = ",".join(["%s"] * len(question_ids))
             query += f" AND root_question_key IN ({placeholders})"
             params.extend(question_id.encode() for question_id in question_ids)
+        if diagnostics_only:
+            query += (
+                " AND (diagnostic_flags IS NULL OR diagnostic_flags>%s "
+                "OR status IN ('failed','timed_out'))"
+            )
+            params.append(POLICY_FLAG)
         if summarize:
             query += " GROUP BY session_key,root_question_key"
         else:
@@ -1023,15 +1046,7 @@ class ObservabilityStore:
         """
         if not run_ids:
             return [], False
-        query = (
-            "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,span_id,span_type,"
-            "operation,status,technical_status,has_error,error_type,"
-            "JSON_UNQUOTE(JSON_EXTRACT(metadata_text,'$.reason_code')) "
-            "AS reason_code,CAST(JSON_EXTRACT(metadata_text,'$.hook') AS CHAR) "
-            "AS hook_text FROM swe_agentobs_spans WHERE run_id IN ({}) "
-            "AND (has_error=1 OR status IN ('failed','timed_out') "
-            "OR span_type='Guard') ORDER BY run_id,started_at,span_id LIMIT %s"
-        )
+        query = SPAN_DIAGNOSTICS_SELECT + " LIMIT %s"
         rows: list[dict[str, Any]] = []
         truncated = False
         async with self.connection.acquire() as session:

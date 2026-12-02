@@ -21,6 +21,8 @@ from pydantic import BaseModel
 
 from ..app.conversation_storage.runtime import resolved_scope
 from ..app.runner.chat_summary import validate_summary_page
+from ..app.runner.turn_ledger import turn_summaries as _turn_records
+from .diagnostics import POLICY_FLAG, _classify_spans, decode_diagnostics
 from .identity import service_unit_id
 from .query import (
     _authorized_sources,
@@ -35,36 +37,6 @@ router = APIRouter(
 _MAX_PAGE_SIZE = 200
 _RUN_BATCH_SIZE = 500
 _MAX_ANOMALY_DIAGNOSTICS = 20_000
-_POLICY_ERROR_TYPES = frozenset(
-    {
-        "approval_required",
-        "hook_denied",
-        "hook_stopped",
-        "policy_denied",
-        "shell_policy_denied",
-        "tool_guard_denied",
-    },
-)
-_POLICY_REASON_CODES = frozenset(
-    {
-        "approval_required",
-        "hook_denied",
-        "hook_stop",
-        "hook_waiting_approval",
-        "policy_denied",
-        "shell_policy_denied",
-        "tool_guard_denied",
-    },
-)
-_TIMEOUT_ERROR_TYPES = frozenset(
-    {
-        "APITimeoutError",
-        "ReadTimeout",
-        "TimeoutError",
-        "ConnectTimeout",
-        "model_timeout",
-    },
-)
 _USER_STOP_TURN_STATUSES = frozenset(
     {"cancelled", "interrupted", "stopped"},
 )
@@ -134,7 +106,8 @@ class TurnPageResponse(BaseModel):
     total_turn_count: int
     filtered_turn_count: int
     has_anomaly_filter: bool
-    unlinked_run_count: int
+    unlinked_run_count: int | None
+    coverage_status: str | None = None
     generated_at: datetime
 
 
@@ -180,11 +153,7 @@ async def _session_scope(
     sources = _authorized_sources(request, None)
     from ..app.runner.api import get_workspace
 
-    workspace = (
-        await get_workspace(request, agent_id=agent_id)
-        if agent_id is not None
-        else await get_workspace(request)
-    )
+    workspace = await get_workspace(request, agent_id=agent_id or "default")
     try:
         scope = resolved_scope(workspace, service_unit_id=service_unit_id())
     except ValueError as exc:
@@ -272,77 +241,6 @@ async def list_sessions(
     )
 
 
-def _message_text_preview(message: Any, limit: int = 160) -> str | None:
-    """从用户消息中提取短文本预览，忽略非文本内容块。"""
-    if not isinstance(message, dict):
-        return None
-    content = message.get("content")
-    text = ""
-    if isinstance(content, str):
-        text = content
-    elif isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, str):
-                parts.append(block)
-            elif isinstance(block, dict):
-                value = block.get("text")
-                if isinstance(value, str):
-                    parts.append(value)
-        text = " ".join(parts)
-    text = " ".join(text.split())
-    if not text:
-        return None
-    return text[:limit]
-
-
-def _capture_disabled(turn: dict[str, Any]) -> bool:
-    carrier = turn.get("agent_observability_context")
-    if not isinstance(carrier, dict):
-        return False
-    return carrier.get("capture_enabled") is False
-
-
-def _turn_status(turn: dict[str, Any]) -> str:
-    status = turn.get("status")
-    return status if isinstance(status, str) and status else "unknown"
-
-
-def _turn_records(state: dict[str, Any], chat_id: str) -> list[dict[str, Any]]:
-    turn_states = state.get("turn_states") if isinstance(state, dict) else None
-    if not isinstance(turn_states, dict):
-        return []
-    records = []
-    for turn_id, turn in turn_states.items():
-        if not isinstance(turn, dict) or not isinstance(turn_id, str):
-            continue
-        if turn.get("chat_id") not in (None, chat_id):
-            continue
-        order = turn.get("admission_order")
-        records.append(
-            {
-                "question_id": turn_id,
-                "order": order if type(order) is int and order >= 0 else 0,
-                "created_at": (
-                    turn.get("created_at")
-                    if isinstance(turn.get("created_at"), str)
-                    else None
-                ),
-                "status": _turn_status(turn),
-                "capture_disabled": _capture_disabled(turn),
-                "question_preview": _message_text_preview(turn.get("message")),
-            },
-        )
-    records.sort(
-        key=lambda item: (
-            item["order"],
-            item["created_at"] or "",
-            item["question_id"],
-        ),
-    )
-    return records
-
-
 async def _load_turns(workspace: Any, chat: Any) -> list[dict[str, Any]]:
     session = getattr(getattr(workspace, "runner", None), "session", None)
     if session is None:
@@ -352,6 +250,9 @@ async def _load_turns(workspace: Any, chat: Any) -> list[dict[str, Any]]:
         )
     reader = getattr(session, "get_persisted_session_state_dict", None)
     try:
+        summaries = getattr(session, "get_turn_summaries", None)
+        if summaries is not None:
+            return await summaries(chat.session_id, chat.user_id, chat.id)
         state = (
             await reader(chat.session_id, chat.user_id)
             if reader is not None
@@ -452,6 +353,7 @@ async def _anomalous_questions(store, run_scope, chat, turns):
         store,
         run_scope,
         session_key=chat.session_id,
+        diagnostics_only=True,
     ):
         linked = {
             row["run_id"]: _run_key(row)
@@ -464,10 +366,23 @@ async def _anomalous_questions(store, run_scope, chat, turns):
             if row["run_id"] in linked
             and row.get("status") in {"failed", "timed_out"}
         )
-        if not linked:
+        matched.update(
+            linked[row["run_id"]]
+            for row in batch
+            if row["run_id"] in linked
+            and (row.get("diagnostic_flags") or 0) > POLICY_FLAG
+        )
+        pending = [
+            row["run_id"]
+            for row in batch
+            if row["run_id"] in linked
+            and row.get("diagnostic_flags") is None
+            and _run_key(row) not in matched
+        ]
+        if not pending:
             continue
         spans, truncated = await store.session_span_diagnostics(
-            run_ids=list(linked),
+            run_ids=pending,
             limit=remaining,
         )
         incomplete |= truncated
@@ -491,87 +406,6 @@ async def _page_runs(store, run_scope, chat, turns):
         ):
             runs.extend(batch)
     return _link_runs(turns, runs, chat.session_id)[0]
-
-
-def _hook_metadata(row: dict[str, Any]) -> dict[str, Any]:
-    raw = row.get("hook_text")
-    if isinstance(raw, bytes):
-        raw = raw.decode("utf-8", errors="replace")
-    if not isinstance(raw, str):
-        return {}
-    try:
-        value = json.loads(raw)
-    except (TypeError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
-def _classify_spans(
-    span_rows: list[dict[str, Any]],
-) -> tuple[list[str], bool]:
-    """把 Span 诊断折叠为异常类别，并标记预期策略拦截。"""
-    anomalies: list[str] = []
-    policy_blocked = False
-    for row in span_rows:
-        span_type = row.get("span_type")
-        status = row.get("status")
-        error_type = row.get("error_type")
-        reason_code = row.get("reason_code")
-        hook = _hook_metadata(row)
-        if span_type == "Guard":
-            if status == "failed":
-                anomalies.append("guard_failure")
-            if (
-                isinstance(reason_code, str)
-                and reason_code in _POLICY_REASON_CODES
-            ):
-                policy_blocked = True
-            if isinstance(hook, dict) and hook.get("failed") is True:
-                anomalies.append("hook_failure")
-            continue
-        if span_type == "Tool":
-            if (
-                status not in {"failed", "timed_out"}
-                and row.get("has_error") != 1
-            ):
-                continue
-            if (
-                isinstance(error_type, str)
-                and error_type in _POLICY_ERROR_TYPES
-            ):
-                policy_blocked = True
-                continue
-            if error_type == "tool_timeout":
-                anomalies.append("tool_timeout")
-            else:
-                anomalies.append("tool_failure")
-            continue
-        if span_type == "SubAgent":
-            if status in {"cancelled", "interrupted", "stopped"}:
-                continue
-            if (
-                error_type in _POLICY_ERROR_TYPES
-                or reason_code in _POLICY_REASON_CODES
-            ):
-                policy_blocked = True
-            elif (
-                status in {"failed", "timed_out"} or row.get("has_error") == 1
-            ):
-                anomalies.append("subagent_failure")
-            continue
-        if span_type == "LLM":
-            if (
-                isinstance(error_type, str)
-                and error_type in _TIMEOUT_ERROR_TYPES
-            ):
-                anomalies.append("model_timeout")
-            elif error_type == "model_retry":
-                anomalies.append("model_retry")
-            elif (
-                status in {"failed", "timed_out"} or row.get("has_error") == 1
-            ):
-                anomalies.append("model_error")
-    return list(dict.fromkeys(anomalies)), policy_blocked
 
 
 def _unlinked_reason(run, questions, session_id):
@@ -643,8 +477,11 @@ def _turn_projection(
         anomalies.append("business_failed")
     run_items = []
     for run in linked:
-        run_anomalies, run_policy = _classify_spans(
-            spans_by_run.get(str(run.get("run_id")), []),
+        flags = run.get("diagnostic_flags")
+        run_anomalies, run_policy = (
+            _classify_spans(spans_by_run.get(str(run.get("run_id")), []))
+            if flags is None
+            else decode_diagnostics(flags)
         )
         policy_blocked = policy_blocked or run_policy
         if run.get("status") in {"failed", "timed_out"}:
@@ -744,6 +581,17 @@ def _decode_session_cursor(cursor, kind, run_scope, *, anomaly=False):
         ) from exc
 
 
+async def _turn_page_coverage(store, scope, chat, turns, include_summary):
+    if include_summary is False:
+        return None, None
+    if store is not None:
+        try:
+            return await _session_coverage(store, scope, chat, turns)
+        except Exception:
+            return 0, "unavailable"
+    return 0, None
+
+
 @router.get("/{chat_id}/turns", response_model=TurnPageResponse)
 async def session_turns(
     request: Request,
@@ -752,6 +600,7 @@ async def session_turns(
     limit: int = Query(50, ge=1, le=_MAX_PAGE_SIZE),
     focus: str | None = Query(None, max_length=1024),
     anomaly: bool = Query(False),
+    include_summary: bool = Query(True),
     agent_id: str | None = Query(None, min_length=1, max_length=256),
 ) -> TurnPageResponse:
     """返回一个 Chat 按业务顺序排列的已留存轮次及其观测 Run。"""
@@ -769,19 +618,18 @@ async def session_turns(
     )
     store = _run_store(request)
     observation_available = store is not None
-    diagnostics_status = "unavailable"
-    unlinked_count = 0
+    unlinked_count, coverage_status = await _turn_page_coverage(
+        store,
+        run_scope,
+        chat,
+        turns,
+        include_summary,
+    )
+    diagnostics_status = coverage_status or (
+        "available" if observation_available else "unavailable"
+    )
     matched: set[str] = set()
     if store is not None:
-        try:
-            unlinked_count, diagnostics_status = await _session_coverage(
-                store,
-                run_scope,
-                chat,
-                turns,
-            )
-        except Exception:
-            observation_available = False
         if anomaly:
             try:
                 matched, truncated = await _anomalous_questions(
@@ -824,7 +672,12 @@ async def session_turns(
         except Exception:
             observation_available = False
             diagnostics_status = "unavailable"
-        run_ids = [run["run_id"] for runs in linked.values() for run in runs]
+        run_ids = [
+            run["run_id"]
+            for runs in linked.values()
+            for run in runs
+            if run.get("diagnostic_flags") is None
+        ]
         if run_ids:
             try:
                 rows, truncated = await store.session_span_diagnostics(
@@ -877,6 +730,7 @@ async def session_turns(
         filtered_turn_count=len(filtered),
         has_anomaly_filter=anomaly,
         unlinked_run_count=unlinked_count,
+        coverage_status=coverage_status,
         generated_at=datetime.now(timezone.utc),
     )
 

@@ -27,16 +27,17 @@ type Run = {
   projected_at?: string | null;
 };
 type RunList = {
+  capture_enabled: boolean;
   items: Run[];
   next_cursor: string | null;
   window_start?: string;
   window_end?: string;
 };
 type Detail = {
+  capture_enabled: boolean;
   run: Run;
   attempts?: React.ComponentProps<typeof AttemptView>["attempts"];
 };
-type Capabilities = { capture_enabled: boolean };
 const value = (v: string | number | null | undefined) => v ?? "—";
 const duration = (v: number | null | undefined) =>
   v == null ? "—" : `${(v / 1000).toLocaleString()} ms`;
@@ -122,7 +123,6 @@ function ObservabilityView({
     id: params.get("id") || "",
     start: params.get("start") || "",
     end: params.get("end") || "",
-    agent_id: params.get("agent_id") || "",
     status: params.get("status") || "",
     min_duration_ms: params.get("min_duration_ms") || "",
     sort_by: params.get("sort_by") || "started_at",
@@ -134,7 +134,6 @@ function ObservabilityView({
       id: p.get("id") || "",
       start: p.get("start") || "",
       end: p.get("end") || "",
-      agent_id: p.get("agent_id") || "",
       status: p.get("status") || "",
       min_duration_ms: p.get("min_duration_ms") || "",
       sort_by: p.get("sort_by") || "started_at",
@@ -146,7 +145,6 @@ function ObservabilityView({
       : "";
   const [list, setList] = useState<RunList | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
-  const [capture, setCapture] = useState<boolean | null>(null);
   const [error, setError] = useState<
     "missing" | "invalid" | "forbidden" | "unavailable" | "range" | null
   >(null);
@@ -158,25 +156,12 @@ function ObservabilityView({
     setList(null);
     setDetail(null);
     setError(null);
-    setCapture(null);
-    request<Capabilities>("/agent-observability/capabilities")
-      .then((v) => {
-        if (active) setCapture(v.capture_enabled);
-      })
-      .catch(() => {});
     const query = new URLSearchParams(fetchSearch);
     const apiQuery = new URLSearchParams({
       limit: "50",
       sort_by: query.get("sort_by") || "started_at",
     });
-    for (const key of [
-      "start",
-      "end",
-      "agent_id",
-      "status",
-      "min_duration_ms",
-      "cursor",
-    ]) {
+    for (const key of ["start", "end", "status", "min_duration_ms", "cursor"]) {
       const v =
         query.get(key) ||
         (key === "start"
@@ -305,7 +290,7 @@ function ObservabilityView({
         </>
       )}
       <p>当前 Source：{source}</p>
-      {capture === false && (
+      {(list ?? detail)?.capture_enabled === false && (
         <Alert
           type="info"
           showIcon
@@ -349,13 +334,6 @@ function ObservabilityView({
               type="datetime-local"
               value={draft.end}
               onChange={(e) => setDraft({ ...draft, end: e.target.value })}
-            />
-          </label>
-          <label>
-            Agent ID
-            <Input
-              value={draft.agent_id}
-              onChange={(e) => setDraft({ ...draft, agent_id: e.target.value })}
             />
           </label>
           <label>
@@ -479,9 +457,6 @@ function ObservabilityView({
                   const query = new URLSearchParams(
                     embedded ? { hideMenu: "true" } : {},
                   );
-                  if (detail.run.agent_key) {
-                    query.set("agent_id", detail.run.agent_key);
-                  }
                   if (detail.run.root_question_key) {
                     query.set("focus", detail.run.root_question_key);
                   }

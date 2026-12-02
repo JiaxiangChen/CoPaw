@@ -73,6 +73,17 @@ async def api(monkeypatch):
     content_store = SimpleNamespace(
         read_model=AsyncMock(return_value={"messages": ["secret"]}),
     )
+    from swe.observability.model_media import contains_media_reference
+
+    async def model_contains_media(_document, reference):
+        return contains_media_reference(
+            content_store.read_model.return_value,
+            reference,
+        )
+
+    content_store.model_contains_media = AsyncMock(
+        side_effect=model_contains_media,
+    )
     monkeypatch.setattr(content, "get_content_store", lambda: content_store)
     app = FastAPI()
     app.state.agent_observability_store = obs
@@ -244,6 +255,7 @@ async def test_media_read_rechecks_chat_and_limits_reference(
     )
     assert response.status_code == 200
     assert response.content == b"image"
+    api.content_store.read_model.assert_not_awaited()
     api.chat_manager.get_chat.side_effect = None
     assert response.headers["cache-control"] == "no-store"
     api.chat_manager.get_chat.return_value.user_id = "other"

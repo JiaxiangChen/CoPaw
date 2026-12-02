@@ -56,9 +56,15 @@ scope 已登记后，workspace 根或 authority 改变会使普通登记和恢�
 
 会话 metadata 迁移的一般步骤见[会话元数据迁移](../../analysis/playbook/conversation-metadata-migration.md)。现场发布前须在目标 MySQL、共享 NAS 和实际采集器上演练数据库断连、实例重启、租约接管、恢复 ACK、轮换及离线回退。
 
+## 会话时间线与 Run 诊断
+
+- 发布前在独立观测库执行 [Run 诊断迁移](../../scripts/sql/agent_observability_run_diagnostics.sql)。投影器优先消费新事件，在 Inbox 空闲时或持续消费期间每处理 8 批后，分批回填历史 Run。回填前，时间线对缺少摘要的旧 Run 继续查询诊断 Span。
+- 已归档会话在首次打开时间线时生成轻量轮次索引，随后由会话写入流程随归档更新。Console 在首次进入和点击「刷新时间线」时计算会话覆盖率，展开「查看未关联执行」后加载独立列表。
+
 ## ES 模型正文与会话搜索
 
 - 在目标 ES 6.6 安装共享模板，确保模板应用于 `swe-content-v1-*`。SWE 按 UTC 日期直接写入文档，日索引由生产 ES 集群在首次写入时自动创建。模型正文按身份精确读取，会话正文搜索覆盖最近 30 个 UTC 日索引。由 ES 平台对两类文档所在的共享索引配置统一的过期策略。[索引模板](../superpowers/specs/elasticsearch-content-index-template.json)
+- 升级时先更新共享模板，再为仍在写入的现有日索引添加模板中的 `model_media_manifest` 字段映射。旧文档保留原样，附件请求在旧快照缺少清单时回读正文。
 - 为 SWE 配置 `SWE_CONTENT_ELASTICSEARCH_URL`，需要基本认证时通过部署 Secret 注入 `SWE_CONTENT_ELASTICSEARCH_USERNAME` 和 `SWE_CONTENT_ELASTICSEARCH_PASSWORD`。模型正文采集依赖 `SWE_AGENTOBS_ENABLED=true` 和 `SWE_AGENTOBS_MODEL_IO_ENABLED=true`。会话搜索由 `SWE_CHAT_SEARCH_ENABLED=true` 独立开启，关闭该开关同时关闭标题与正文搜索。正文索引使用可信的 MySQL 会话工作区身份，仅采集启用后提交的可见消息。ES 刷新后正文才进入搜索结果。
 - 正文通过有界队列异步写入。失败或超预算时丢弃该文档，聊天继续。运行诊断中的 `performance_metrics` 提供 `content_*_written`、`content_*_dropped_<reason>` 和搜索可见延迟抽样。
 - 在目标部署发起真实会话，用授权账户分别读取模型输入和输出、回看新上传的媒体，并按标题和已提交的提问及回复搜索。用其他用户和其他 Source 验证权限拒绝。分别关闭两个开关验证采集独立性，关闭模型采集后也要验证授权账户仍可读取已留存的正文。

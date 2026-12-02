@@ -72,6 +72,70 @@ async def test_conditionally_writes_chat_before_model_and_reads_exact_day():
 
 
 @pytest.mark.asyncio
+async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents():
+    document = model()
+    stored = {}
+    reads = []
+    payload = {
+        "messages": [
+            {"type": "image", "media_reference": "/uploads/example.png"},
+        ],
+    }
+
+    def handler(request):
+        if request.method == "PUT":
+            stored.update(json.loads(request.content))
+            return httpx.Response(201)
+        reads.append(dict(request.url.params))
+        if request.url.params.get("_source") == "false":
+            manifest = stored.get("model_media_manifest")
+            fields = {"model_media_manifest": [manifest]} if manifest else {}
+            return httpx.Response(200, json={"fields": fields})
+        return httpx.Response(200, json={"_source": stored})
+
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        async with ContentStore(client) as store:
+            lease = store.reserve(document)
+            assert lease.grow(512)
+            assert lease.submit(payload)
+            await store.join()
+
+            assert await store.model_contains_media(
+                document,
+                "/uploads/example.png",
+            )
+            assert not await store.model_contains_media(
+                document,
+                "/uploads/other.png",
+            )
+            restricted = {
+                "_source": "false",
+                "stored_fields": "model_media_manifest",
+            }
+            assert reads == [restricted, restricted]
+
+            manifest = json.loads(stored["model_media_manifest"])
+            manifest["identity"] = "different"
+            stored["model_media_manifest"] = json.dumps(manifest)
+            with pytest.raises(ContentIdentityMismatch):
+                await store.model_contains_media(
+                    document,
+                    "/uploads/example.png",
+                )
+            assert reads[-1] == restricted
+
+            stored.pop("model_media_manifest")
+            assert await store.model_contains_media(
+                document,
+                "/uploads/example.png",
+            )
+            assert reads[-2:] == [restricted, {}]
+
+
+@pytest.mark.asyncio
 async def test_releases_budget_after_timeout_and_reserves_capacity_for_chat():
     attempts = []
 

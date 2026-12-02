@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Spin, Tag } from "antd";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { request } from "../../api/request";
 import { useIframeStore } from "../../stores/iframeStore";
-import { useAgentStore } from "../../stores/agentStore";
 import { DEFAULT_SOURCE_ID } from "../../constants/identity";
 import styles from "./index.module.less";
 
@@ -51,7 +50,8 @@ type TurnPage = {
   total_turn_count: number;
   filtered_turn_count: number;
   has_anomaly_filter: boolean;
-  unlinked_run_count: number;
+  unlinked_run_count: number | null;
+  coverage_status?: TurnPage["diagnostics_status"] | null;
   generated_at: string;
 };
 type UnlinkedRun = {
@@ -108,19 +108,8 @@ export default function SessionTimeline() {
   const userId = useIframeStore((s) => s.userId);
   const manager = useIframeStore((s) => s.manager);
   const admin = useIframeStore((s) => s.isSuperManager);
-  const selectedAgent = useAgentStore((s) => s.selectedAgent);
   const { chatId } = useParams();
-  const { search } = useLocation();
-  const agentId = new URLSearchParams(search).get("agent_id");
-  const scopeKey = JSON.stringify([
-    chatId,
-    agentId,
-    source,
-    userId,
-    manager,
-    admin,
-    selectedAgent,
-  ]);
+  const scopeKey = JSON.stringify([chatId, source, userId, manager, admin]);
   return (
     <TimelineView
       key={scopeKey}
@@ -142,11 +131,11 @@ function TimelineView({
   const navigate = useNavigate();
   const params = new URLSearchParams(location.search);
   const embedded = params.get("hideMenu") === "true" ? "?hideMenu=true" : "";
-  const agentId = params.get("agent_id") || "";
   const anomaly = params.get("anomaly") === "true";
   const focus = params.get("focus") || "";
   const cursor = params.get("cursor") || "";
   const [page, setPage] = useState<TurnPage | null>(null);
+  const [unlinkedOpen, setUnlinkedOpen] = useState(false);
   const [unlinked, setUnlinked] = useState<UnlinkedRuns | null>(null);
   const [unlinkedCursor, setUnlinkedCursor] = useState("");
   const [unlinkedLoading, setUnlinkedLoading] = useState(false);
@@ -156,20 +145,34 @@ function TimelineView({
     "missing" | "invalid" | "forbidden" | "unavailable" | null
   >(null);
   const [retry, setRetry] = useState(0);
+  const summary = useRef<{
+    retry: number;
+    count: number | null;
+    status: TurnPage["diagnostics_status"] | null;
+  } | null>(null);
   useEffect(() => {
     if (!allowed || !chatId) return;
     let active = true;
     setPage(null);
     setError(null);
     const query = new URLSearchParams({ limit: "50" });
-    if (agentId) query.set("agent_id", agentId);
+    const includeSummary = summary.current?.retry !== retry;
+    if (!includeSummary) query.set("include_summary", "false");
     if (anomaly) query.set("anomaly", "true");
     if (focus) query.set("focus", focus);
     if (cursor) query.set("cursor", cursor);
     const base = `/agent-observability/sessions/${encodeURIComponent(chatId)}`;
     request<TurnPage>(`${base}/turns?${query}`)
       .then((value) => {
-        if (active) setPage(value);
+        if (!active) return;
+        if (includeSummary) {
+          summary.current = {
+            retry,
+            count: value.unlinked_run_count,
+            status: value.coverage_status ?? value.diagnostics_status,
+          };
+        }
+        setPage(value);
       })
       .catch((e: Error & { status?: number }) => {
         if (!active) return;
@@ -186,15 +189,18 @@ function TimelineView({
     return () => {
       active = false;
     };
-  }, [agentId, allowed, anomaly, chatId, cursor, focus, retry]);
-  const hasUnlinked = (page?.unlinked_run_count ?? 0) > 0;
+  }, [allowed, anomaly, chatId, cursor, focus, retry]);
+  const hasUnlinked = (summary.current?.count ?? 0) > 0;
+  const diagnosticsStatus =
+    page?.diagnostics_status === "available"
+      ? summary.current?.status ?? page.diagnostics_status
+      : page?.diagnostics_status;
   useEffect(() => {
-    if (!allowed || !chatId || !hasUnlinked) return;
+    if (!allowed || !chatId || !unlinkedOpen) return;
     let active = true;
     setUnlinkedLoading(true);
     setUnlinkedError(false);
     const query = new URLSearchParams({ limit: "100" });
-    if (agentId) query.set("agent_id", agentId);
     if (unlinkedCursor) query.set("cursor", unlinkedCursor);
     const base = `/agent-observability/sessions/${encodeURIComponent(chatId)}`;
     request<UnlinkedRuns>(`${base}/unlinked-runs?${query}`)
@@ -215,9 +221,9 @@ function TimelineView({
     return () => {
       active = false;
     };
-  }, [agentId, allowed, chatId, hasUnlinked, unlinkedCursor, unlinkedRetry]);
+  }, [allowed, chatId, unlinkedOpen, unlinkedCursor, unlinkedRetry]);
   const updateQuery = (next: URLSearchParams) => {
-    if (agentId) next.set("agent_id", agentId);
+    next.delete("agent_id");
     navigate({
       pathname: `/agent-observability/sessions/${encodeURIComponent(chatId)}`,
       search: next.toString(),
@@ -235,9 +241,9 @@ function TimelineView({
   );
   // 诊断明细缺失或截断时，空结果不能表述成“没有异常”。
   const diagnosticsIncomplete =
-    page?.diagnostics_status === "unavailable" ||
-    page?.diagnostics_status === "truncated" ||
-    page?.diagnostics_status === "partial";
+    diagnosticsStatus === "unavailable" ||
+    diagnosticsStatus === "truncated" ||
+    diagnosticsStatus === "partial";
   if (!allowed)
     return (
       <main className={styles.page}>
@@ -254,7 +260,7 @@ function TimelineView({
       </p>
       {error === "missing" ? (
         <div className={styles.state}>
-          <p>{agentId ? "无法打开该 Agent 的会话" : "未找到此会话"}</p>
+          <p>未找到此会话</p>
           {back}
         </div>
       ) : error === "invalid" ? (
@@ -306,21 +312,21 @@ function TimelineView({
             />
           )}
           {page.observation_status === "available" &&
-            page.diagnostics_status === "unavailable" && (
+            diagnosticsStatus === "unavailable" && (
               <Alert
                 type="warning"
                 showIcon
                 message="观测明细暂不可用，异常筛选结果可能不完整。"
               />
             )}
-          {page.diagnostics_status === "partial" && (
+          {diagnosticsStatus === "partial" && (
             <Alert
               type="warning"
               showIcon
               message="部分轮次的观测记录缺失或尚未齐全，异常筛选结果可能不完整。"
             />
           )}
-          {page.diagnostics_status === "truncated" && (
+          {diagnosticsStatus === "truncated" && (
             <Alert
               type="warning"
               showIcon
@@ -346,6 +352,9 @@ function TimelineView({
             >
               只看有异常
             </Checkbox>
+            <Button onClick={() => setRetry((value) => value + 1)}>
+              刷新时间线
+            </Button>
           </div>
           {page.items.length === 0 ? (
             <div className={styles.state}>
@@ -489,7 +498,12 @@ function TimelineView({
               下一页
             </Button>
           </div>
-          {hasUnlinked && (
+          {hasUnlinked && !unlinkedOpen && (
+            <Button onClick={() => setUnlinkedOpen(true)}>
+              查看未关联执行（{summary.current?.count}）
+            </Button>
+          )}
+          {unlinkedOpen && (
             <section
               className={styles.unlinked}
               aria-label="未关联到轮次的执行"
@@ -526,6 +540,12 @@ function TimelineView({
                   </Button>
                 </div>
               )}
+              <Button
+                loading={unlinkedLoading}
+                onClick={() => setUnlinkedRetry((value) => value + 1)}
+              >
+                刷新未关联执行
+              </Button>
               <Button
                 loading={unlinkedLoading}
                 disabled={!unlinkedCursor || unlinkedLoading}

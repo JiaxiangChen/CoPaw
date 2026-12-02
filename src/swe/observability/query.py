@@ -54,6 +54,7 @@ _RUN_TERMINAL_STATUSES = frozenset(
 
 
 class RunListResponse(BaseModel):
+    capture_enabled: bool
     items: list[dict[str, Any]]
     next_cursor: str | None
     generated_at: datetime
@@ -80,6 +81,7 @@ class HealthResponse(BaseModel):
 
 
 class RunDetailResponse(BaseModel):
+    capture_enabled: bool
     run: dict[str, Any]
     attempts: list[dict[str, Any]]
     spans: list[dict[str, Any]]
@@ -1035,6 +1037,7 @@ def _run_list_response(
             scope,
         )
     response = RunListResponse(
+        capture_enabled=capture_enabled(),
         items=_serialize_rows(rows),
         next_cursor=next_cursor,
         generated_at=datetime.now(timezone.utc),
@@ -1327,6 +1330,7 @@ async def run_detail(
             authority,
         )
     return RunDetailResponse(
+        capture_enabled=capture_enabled(),
         run=_serialize_rows([row])[0],
         attempts=_serialize_rows(attempts),
         spans=span_rows,
@@ -2408,6 +2412,8 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     run_id,
     span_id,
     direction,
+    *,
+    reference: str | None = None,
 ):
     from ..app.conversation_storage.runtime import resolved_scope
     from ..app.runner.api import get_workspace
@@ -2508,7 +2514,15 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     if content_store is None:
         return unavailable, None
     try:
-        payload = await content_store.read_model(document)
+        if reference is None:
+            payload = await content_store.read_model(document)
+        else:
+            if not await content_store.model_contains_media(
+                document,
+                reference,
+            ):
+                raise HTTPException(status_code=404, detail="Not found")
+            payload = None
     except ContentIdentityMismatch as exc:
         raise HTTPException(status_code=404, detail="Not found") from exc
     except ContentUnavailable:
@@ -2521,6 +2535,8 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     )
     if current_chat.user_id != owner:
         raise HTTPException(status_code=404, detail="Not found")
+    if reference is not None:
+        return {}, (workspace, chat_id, session_id, owner)
     capture = span.get("model_io_capture")
     # 输入与输出分别记录状态；旧数据退回总体状态。
     state = span.get(f"model_io_{direction}_state") or span.get(
@@ -2556,18 +2572,15 @@ async def span_model_io_media(
     import mimetypes
     from ..app.chat_uploads import read_owned_upload
     from ..app.file_manager_execution import run_file_manager_read
-    from .model_media import contains_media_reference
 
-    result, context = await _read_span_model_io(
+    _, context = await _read_span_model_io(
         request,
         run_id,
         span_id,
         direction,
+        reference=reference,
     )
-    if context is None or not contains_media_reference(
-        result.get("payload"),
-        reference,
-    ):
+    if context is None:
         raise HTTPException(status_code=404, detail="Not found")
     workspace, chat_id, session_id, owner = context
     try:

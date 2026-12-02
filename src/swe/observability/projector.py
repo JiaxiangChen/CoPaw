@@ -12,9 +12,11 @@ from typing import Any
 from uuid import UUID
 
 from .emitter import COMPACTION_STRATEGIES, _project
-from .store import ObservabilityStore
+from .diagnostics import diagnostic_flags
+from .store import ObservabilityStore, SPAN_DIAGNOSTICS_SELECT
 
 _MAX_BATCH = 32
+_BACKFILL_INTERVAL_BATCHES = 8
 _EVENT_NAMES = frozenset(
     {
         "run.accepted",
@@ -696,9 +698,16 @@ class InboxProjector:
         self._task = None
 
     async def _run(self) -> None:
+        batches = 0
         while not self._stopping.is_set():
             try:
                 count = await self.project_batch()
+                batches += bool(count)
+                if not count or batches >= _BACKFILL_INTERVAL_BATCHES:
+                    batches = 0
+                    backfilled = await self._backfill_diagnostics()
+                    if backfilled:
+                        continue
                 if count:
                     continue
             except asyncio.CancelledError:
@@ -739,11 +748,41 @@ class InboxProjector:
                     "ORDER BY ingest_id LIMIT %s FOR UPDATE SKIP LOCKED",
                     (_MAX_BATCH,),
                 )
+                dirty: dict[str, set[str]] = {}
                 for row in rows:
-                    await self._project_one(tx, row)
+                    await self._project_one(tx, row, dirty)
+                for run_id, totals in dirty.items():
+                    await self._refresh_span_totals(tx, run_id, totals)
+                    await self._refresh_diagnostics(tx, run_id)
                 return len(rows)
 
-    async def _project_one(self, session, row: dict[str, Any]) -> None:
+    async def _backfill_diagnostics(self) -> int:
+        async with self.connection.transaction() as tx:
+            rows = await tx.fetch_all(
+                "SELECT run_id FROM swe_agentobs_runs WHERE diagnostic_flags IS NULL "
+                "ORDER BY run_id LIMIT %s FOR UPDATE SKIP LOCKED",
+                (_MAX_BATCH,),
+            )
+            for row in rows:
+                await self._refresh_diagnostics(tx, row["run_id"])
+            return len(rows)
+
+    async def _refresh_diagnostics(self, session, run_id: str) -> None:
+        rows = await session.fetch_all(
+            SPAN_DIAGNOSTICS_SELECT.format("%s"),
+            (run_id,),
+        )
+        await session.execute(
+            "UPDATE swe_agentobs_runs SET diagnostic_flags=%s WHERE run_id=%s",
+            (diagnostic_flags(rows), run_id),
+        )
+
+    async def _project_one(
+        self,
+        session,
+        row: dict[str, Any],
+        dirty=None,
+    ) -> None:
         ingest_id = int(row["ingest_id"])
         try:
             event = _validate_payload(row["payload_text"] or "")
@@ -767,7 +806,12 @@ class InboxProjector:
             await session.execute("SAVEPOINT agentobs_row")
             reason = None
             try:
-                state = await self._store_event(session, event, ingest_id)
+                state = await self._store_event(
+                    session,
+                    event,
+                    ingest_id,
+                    dirty=dirty,
+                )
             except _MySQLError as exc:
                 if exc.errno in _ROW_SQL_ERRORS:
                     raise _RowWriteError(ingest_id, exc.errno) from exc
@@ -813,6 +857,7 @@ class InboxProjector:
         session,
         event: dict[str, Any],
         ingest_id: int,
+        dirty: dict[str, set[str]] | None = None,
     ) -> int:
         semantic = _semantic_json(event)
         slot = (
@@ -899,7 +944,7 @@ class InboxProjector:
                 return 2
             prior = json.loads(duplicate["metadata_text"])
             return 1 if _semantic_json(prior) == semantic else 3
-        await self._project_entity(session, event, metadata)
+        await self._project_entity(session, event, metadata, dirty)
         return 1
 
     async def _attempt_identity_matches(self, session, event, run_id) -> bool:
@@ -957,8 +1002,8 @@ class InboxProjector:
         await session.execute(
             "INSERT IGNORE INTO swe_agentobs_runs "
             "(run_id,service_unit_key,source_key,tenant_key,agent_key,chat_key,root_question_key,session_key,capture_enabled,"
-            "started_at,ended_at,status,quality,terminal_fact_source,metadata_text) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "started_at,ended_at,status,quality,terminal_fact_source,metadata_text,diagnostic_flags) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0)",
             (
                 run_id,
                 scope["service_unit_id"].encode(),
@@ -1023,6 +1068,7 @@ class InboxProjector:
         session,
         event: dict[str, Any],
         metadata: str,
+        dirty: dict[str, set[str]] | None = None,
     ) -> None:
         name = event["event_name"]
         scope = event.get("scope") or {}
@@ -1048,6 +1094,18 @@ class InboxProjector:
             await self._project_attempt(session, event, metadata, run_id)
         if name in {"span.started", "span.ended"} and event.get("obs_span_id"):
             await self._project_span(session, event, metadata, run_id)
+            totals = set()
+            if name == "span.ended":
+                totals.add("span")
+            if event.get("span_type") == "LLM" and event.get("operation") in {
+                "chat",
+                "request_attempt",
+            }:
+                totals.add("model")
+            if dirty is None:
+                await self._refresh_span_totals(session, run_id, totals)
+            else:
+                dirty.setdefault(run_id, set()).update(totals)
         if name in {"run.ended", "attempt.started"} or (
             name == "attempt.ended" and event.get("ended_at")
         ):
@@ -1224,50 +1282,41 @@ class InboxProjector:
                 metadata,
             ),
         )
-        await self._refresh_span_totals(session, event, run_id, is_end)
 
-    async def _refresh_span_totals(
-        self,
-        session,
-        event,
-        run_id,
-        is_end,
-    ) -> None:
-        if is_end:
-            await session.execute(
-                "UPDATE swe_agentobs_runs SET "
-                "span_count=(SELECT COUNT(*) FROM swe_agentobs_spans "
-                "WHERE run_id=%s), "
-                "error_span_count=(SELECT COUNT(*) FROM swe_agentobs_spans "
-                "WHERE run_id=%s AND (has_error=1 OR "
-                "technical_status='ERROR')), "
-                "tool_calls=(SELECT COUNT(*) FROM swe_agentobs_spans "
-                "WHERE run_id=%s AND span_type='Tool' "
-                "AND ended_at IS NOT NULL) "
-                "WHERE run_id=%s",
-                (run_id, run_id, run_id, run_id),
+    async def _refresh_span_totals(self, session, run_id, totals) -> None:
+        if not totals:
+            return
+        chat = "span_type='LLM' AND operation='chat'"
+        ended_chat = f"{chat} AND ended_at IS NOT NULL"
+        request = "span_type='LLM' AND operation='request_attempt' AND ended_at IS NOT NULL"
+        fields = {}
+        if "span" in totals:
+            fields.update(
+                span_count="COUNT(*)",
+                error_span_count="COUNT(CASE WHEN has_error=1 OR technical_status='ERROR' THEN 1 END)",
+                tool_calls="COUNT(CASE WHEN span_type='Tool' AND ended_at IS NOT NULL THEN 1 END)",
             )
-        if event.get("span_type") == "LLM" and event.get("operation") in {
-            "chat",
-            "request_attempt",
-        }:
-            await session.execute(
-                "UPDATE swe_agentobs_runs SET "
-                "llm_calls=(SELECT NULLIF(COUNT(*),0) FROM swe_agentobs_spans "
-                "WHERE run_id=%s AND span_type='LLM' AND operation='chat'), "
-                "input_tokens=(SELECT SUM(input_tokens) "
-                "FROM swe_agentobs_spans WHERE run_id=%s AND span_type='LLM' "
-                "AND operation='request_attempt' AND ended_at IS NOT NULL), "
-                "output_tokens=(SELECT SUM(output_tokens) "
-                "FROM swe_agentobs_spans WHERE run_id=%s AND span_type='LLM' "
-                "AND operation='request_attempt' AND ended_at IS NOT NULL), "
-                "agent_loops=(SELECT CASE "
-                "WHEN COUNT(*)>0 AND COUNT(*)=COUNT(step_index) "
-                "THEN COUNT(DISTINCT CONCAT("
-                "COALESCE(parent_span_id,attempt_id), ':', step_index)) "
-                "ELSE NULL END FROM swe_agentobs_spans "
-                "WHERE run_id=%s AND span_type='LLM' AND operation='chat' "
-                "AND ended_at IS NOT NULL) "
-                "WHERE run_id=%s",
-                (run_id, run_id, run_id, run_id, run_id),
+        if "model" in totals:
+            fields.update(
+                llm_calls=f"NULLIF(COUNT(CASE WHEN {chat} THEN 1 END), 0)",
+                input_tokens=f"SUM(CASE WHEN {request} THEN input_tokens END)",
+                output_tokens=f"SUM(CASE WHEN {request} THEN output_tokens END)",
+                agent_loops=(
+                    f"CASE WHEN COUNT(CASE WHEN {ended_chat} THEN 1 END)>0 "
+                    f"AND COUNT(CASE WHEN {ended_chat} THEN 1 END)="
+                    f"COUNT(CASE WHEN {ended_chat} THEN step_index END) THEN "
+                    f"COUNT(DISTINCT CASE WHEN {ended_chat} THEN "
+                    "CONCAT(COALESCE(parent_span_id,attempt_id), ':', step_index) END) "
+                    "END"
+                ),
             )
+        select = ", ".join(
+            f"{expr} AS {name}" for name, expr in fields.items()
+        )
+        updates = ", ".join(f"r.{name}=totals.{name}" for name in fields)
+        await session.execute(
+            f"UPDATE swe_agentobs_runs r JOIN (SELECT {select} "
+            "FROM swe_agentobs_spans WHERE run_id=%s) totals "
+            f"SET {updates} WHERE r.run_id=%s",
+            (run_id, run_id),
+        )

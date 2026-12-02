@@ -484,6 +484,53 @@ async def test_session_turns_anomaly_filter_and_focus(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_anomaly_page_uses_projected_summary_without_span_queries(
+    monkeypatch,
+):
+    chat = _chat()
+    state = {"turn_states": {"q1": _turn(1), "q2": _turn(2), "q3": _turn(3)}}
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+    store = _store(
+        [
+            _run("q1", diagnostic_flags=1),
+            _run("q2", diagnostic_flags=65),
+            _run("q3", diagnostic_flags=0, status="failed"),
+        ],
+    )
+
+    page = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=1,
+        focus=None,
+        anomaly=True,
+        include_summary=False,
+    )
+    assert page.filtered_turn_count == 2
+    assert page.items[0].question_id == "q2"
+    assert page.items[0].anomalies == ["model_timeout"]
+    assert page.items[0].policy_blocked
+    assert page.items[0].next_question_id == "q3"
+    second = await sessions.session_turns(
+        _request(store),
+        chat.id,
+        cursor=page.next_cursor,
+        limit=1,
+        focus=None,
+        anomaly=True,
+        include_summary=False,
+    )
+    assert second.items[0].anomalies == ["run_failed"]
+    assert second.unlinked_run_count is None
+    store.session_span_diagnostics.assert_not_awaited()
+    assert all(
+        not call.kwargs.get("summarize")
+        for call in store.session_runs.await_args_list
+    )
+
+
+@pytest.mark.asyncio
 async def test_session_turns_observation_unavailable_marks_unknown(
     monkeypatch,
 ):

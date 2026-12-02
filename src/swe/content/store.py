@@ -2,6 +2,7 @@
 """Best-effort content writes and exact, scoped Elasticsearch 6.6 reads."""
 
 import asyncio
+import hashlib
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
@@ -242,11 +243,31 @@ class _Write:
 
     def encode(self, deadline: float) -> bytes:
         document = self.reservation.document
-        fields = (
-            {"payload": self.payload}
-            if isinstance(document, ModelDocument)
-            else {"text": self.payload["text"]}
+        if isinstance(document, ChatDocument):
+            return self._encode_fields(
+                {"text": self.payload["text"]},
+                deadline,
+            )
+        from ..observability.model_media import iter_media_references
+
+        fields = {"payload": self.payload}
+        manifest = _JSON.encode(
+            {
+                "identity": _model_identity_digest(document),
+                "references": sorted(set(iter_media_references(self.payload))),
+            },
         )
+        try:
+            return self._encode_fields(
+                {**fields, "model_media_manifest": manifest},
+                deadline,
+            )
+        except _BodyTooLarge:
+            # Preserve snapshots near the existing byte limit.
+            return self._encode_fields(fields, deadline)
+
+    def _encode_fields(self, fields, deadline: float) -> bytes:
+        document = self.reservation.document
         body = bytearray()
         limit = min(
             document.body_limit,
@@ -256,10 +277,10 @@ class _Write:
             {
                 **document.identity,
                 "occurred_at": document.occurred_at.astimezone(
-                    timezone.utc
+                    timezone.utc,
                 ).isoformat(),
                 **fields,
-            }
+            },
         ):
             if monotonic() >= deadline:
                 raise TimeoutError
@@ -315,7 +336,8 @@ class ContentStore:
             if self._visibility_probe is not None:
                 self._visibility_probe.cancel()
                 await asyncio.gather(
-                    self._visibility_probe, return_exceptions=True
+                    self._visibility_probe,
+                    return_exceptions=True,
                 )
             self._idle.set()
 
@@ -465,6 +487,53 @@ class ContentStore:
             size,
         )
 
+    async def model_contains_media(
+        self,
+        document: ModelDocument,
+        reference: str,
+    ) -> bool:
+        try:
+            response = await asyncio.wait_for(
+                self._client.get(
+                    document.path,
+                    params={
+                        "stored_fields": "model_media_manifest",
+                        "_source": "false",
+                    },
+                ),
+                self._timeout,
+            )
+            body = response.json()
+            if response.status_code == 404 and _is_missing(body):
+                return False
+            response.raise_for_status()
+            values = body.get("fields", {}).get("model_media_manifest")
+            if values is not None:
+                manifest = json.loads(values[0])
+                if manifest["identity"] != _model_identity_digest(document):
+                    raise ContentIdentityMismatch
+                references = manifest["references"]
+                if not isinstance(references, list):
+                    raise ContentUnavailable
+                return reference in references
+        except (
+            asyncio.TimeoutError,
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+            AttributeError,
+        ) as exc:
+            raise ContentUnavailable from exc
+
+        from ..observability.model_media import contains_media_reference
+
+        return contains_media_reference(
+            await self.read_model(document),
+            reference,
+        )
+
     async def read_model(self, document: ModelDocument) -> dict | None:
         try:
             response = await asyncio.wait_for(
@@ -493,6 +562,11 @@ class ContentStore:
             KeyError,
         ) as exc:
             raise ContentUnavailable from exc
+
+
+def _model_identity_digest(document: ModelDocument) -> str:
+    encoded = json.dumps(document.identity, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _is_missing(body: Any) -> bool:

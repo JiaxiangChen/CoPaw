@@ -471,17 +471,18 @@ it("loads span evidence only on the detail tab and switches spans", async () => 
   expect(await screen.findByText('"second"')).toBeInTheDocument();
 });
 it("shows history with capture off and opens the embedded detail", async () => {
-  request.mockImplementation((p: string) =>
+  request.mockImplementation((path: string) =>
     Promise.resolve(
-      p.includes("capabilities")
-        ? { capture_enabled: false }
-        : p.includes("/runs/")
-        ? { run }
-        : { items: [run], next_cursor: null },
+      path.includes("/runs/")
+        ? { run, capture_enabled: false }
+        : { items: [run], next_cursor: null, capture_enabled: false },
     ),
   );
   mount();
   expect(await screen.findByText(/采集已关闭/)).toBeInTheDocument();
+  expect(request).not.toHaveBeenCalledWith(
+    expect.stringContaining("/capabilities"),
+  );
   expect(await screen.findByText("0 ms")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("link", { name: "abc" }));
   expect(await screen.findByText("Run 摘要")).toBeInTheDocument();
@@ -601,19 +602,19 @@ it("applies combined filters and offers recovery when the candidate limit is exc
   request.mockImplementation((p: string) =>
     p.includes("capabilities")
       ? Promise.resolve({ capture_enabled: true })
-      : p.includes("agent_id=")
+      : p.includes("status=failed")
       ? Promise.reject(
           Object.assign(new Error("range_too_large"), { status: 422 }),
         )
       : Promise.resolve({ items: [], next_cursor: null }),
   );
   mount(
-    "/agent-observability/runs?agent_id=worker&status=failed&min_duration_ms=20&sort_by=duration_us&start=2026-01-01T00%3A00&end=2026-01-02T00%3A00",
+    "/agent-observability/runs?status=failed&min_duration_ms=20&sort_by=duration_us&start=2026-01-01T00%3A00&end=2026-01-02T00%3A00",
   );
   expect(await screen.findByText(/候选记录过多/)).toBeInTheDocument();
   const query = request.mock.calls
     .map(([p]) => p as string)
-    .find((p) => p.includes("agent_id="))!;
+    .find((p) => p.includes("status=failed"))!;
   expect(query).toContain("status=failed");
   expect(query).toContain("min_duration_ms=20");
   expect(query).toContain("sort_by=duration_us");
