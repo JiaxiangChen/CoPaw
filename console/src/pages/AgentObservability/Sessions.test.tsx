@@ -265,3 +265,74 @@ it("ignores a late response from the old filter", async () => {
     expect(screen.queryByText("会话标题唯一")).not.toBeInTheDocument(),
   );
 });
+
+it("shows observation states and retries the observed-only filter", async () => {
+  let listCalls = 0;
+  request.mockImplementation((path: string) => {
+    if (path.endsWith("/tenants")) return Promise.resolve({ items: [] });
+    listCalls++;
+    if (listCalls === 1)
+      return Promise.resolve({
+        items: [
+          { ...session, chat_id: "one", observation_status: "available" },
+          { ...session, chat_id: "two", observation_status: "absent" },
+          { ...session, chat_id: "three", observation_status: "unknown" },
+        ],
+        next_cursor: "cursor",
+        history_total: null,
+      });
+    if (listCalls === 2)
+      return Promise.reject(
+        Object.assign(new Error("unavailable"), { status: 503 }),
+      );
+    return Promise.resolve({
+      items: [],
+      next_cursor: null,
+      history_total: null,
+    });
+  });
+  mount();
+  expect(await screen.findByText("有观测记录")).toBeInTheDocument();
+  expect(screen.getByText("暂无观测记录")).toBeInTheDocument();
+  expect(screen.getByText("观测状态未知")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("checkbox", { name: "仅看有观测记录" }));
+  expect(await screen.findByText("观测筛选暂不可用")).toBeInTheDocument();
+  expect(request).toHaveBeenLastCalledWith(
+    "/agent-observability/sessions?limit=50&only_observed=true",
+  );
+  fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
+  expect(await screen.findByText("没有可查看的会话")).toBeInTheDocument();
+});
+
+it("keeps unsubmitted filter drafts when observation filter changes", async () => {
+  request.mockImplementation((path: string) =>
+    Promise.resolve(
+      path.endsWith("/tenants")
+        ? { items: ["tenant-a"] }
+        : { items: [], next_cursor: null, history_total: null },
+    ),
+  );
+  mount();
+  await screen.findByText("没有可查看的会话");
+  fireEvent.change(screen.getByLabelText("标题"), {
+    target: { value: "invoice" },
+  });
+  fireEvent.change(screen.getByLabelText("Agent"), {
+    target: { value: "agent-x" },
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: "仅看有观测记录" }));
+  expect(screen.getByLabelText("标题")).toHaveValue("invoice");
+  expect(screen.getByLabelText("Agent")).toHaveValue("agent-x");
+  fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      expect.stringContaining("only_observed=true"),
+    ),
+  );
+  expect(request).toHaveBeenLastCalledWith(
+    expect.stringContaining("title=invoice"),
+  );
+  expect(request).toHaveBeenLastCalledWith(
+    expect.stringContaining("agent_id=agent-x"),
+  );
+});

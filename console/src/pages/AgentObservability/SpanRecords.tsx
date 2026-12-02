@@ -100,6 +100,8 @@ function RecordList({
   view,
 }: Props & { view: "events" | "links" }) {
   const location = useLocation();
+  const timelineReturn = (location.state as { timelineReturn?: string } | null)
+    ?.timelineReturn;
   const identity = JSON.stringify([runId, spanId, sourceKey, tab, view]);
   const [result, setResult] = useState<Result | null>(null);
   const [loading, setLoading] = useState(false);
@@ -211,7 +213,7 @@ function RecordList({
                     · 目标不可用
                   </span>
                 ) : (
-                  <Link to={relationUrl(relation)}>
+                  <Link to={relationUrl(relation)} state={{ timelineReturn }}>
                     {relationLabels[relation.relation_type] ||
                       relation.relation_type}{" "}
                     · 打开关联
