@@ -45,6 +45,7 @@ type TurnItem = {
 type TurnPage = {
   chat: SessionItem;
   observation_status: "available" | "unavailable";
+  diagnostics_status: "available" | "unavailable" | "truncated";
   items: TurnItem[];
   next_cursor: string | null;
   total_turn_count: number;
@@ -247,6 +248,21 @@ function TimelineView({
               type="info"
               showIcon
               message="观测存储暂不可用，仅展示已留存的业务轮次。"
+            />
+          )}
+          {page.observation_status === "available" &&
+            page.diagnostics_status === "unavailable" && (
+              <Alert
+                type="warning"
+                showIcon
+                message="观测明细暂不可用，异常筛选结果可能不完整。"
+              />
+            )}
+          {page.diagnostics_status === "truncated" && (
+            <Alert
+              type="warning"
+              showIcon
+              message="异常明细数量超过上限，部分轮次的异常可能未展示。"
             />
           )}
           <div className={styles.timelineToolbar}>

@@ -120,6 +120,21 @@ it("pages the session list with the repository cursor", async () => {
   );
 });
 
+it("clears a typed session id when resetting", async () => {
+  request.mockResolvedValue({
+    items: [session],
+    next_cursor: null,
+    history_total: 1,
+  });
+  mount();
+  const input = await screen.findByLabelText("会话 ID");
+  fireEvent.change(input, { target: { value: "typed-session" } });
+  expect(input).toHaveValue("typed-session");
+  // antd 会在两个汉字之间插入空格，使用正则匹配。
+  fireEvent.click(screen.getByRole("button", { name: /重\s*置/ }));
+  expect(input).toHaveValue("");
+});
+
 it("denies access without a manager or admin role", async () => {
   state.manager = false;
   state.isSuperManager = false;

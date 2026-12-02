@@ -59,6 +59,7 @@ const turn = {
 const page = {
   chat,
   observation_status: "available",
+  diagnostics_status: "available",
   items: [turn],
   next_cursor: null,
   total_turn_count: 2,
@@ -207,6 +208,21 @@ it("shows an explicit unknown state when observation storage is unavailable", as
     await screen.findByText("观测存储暂不可用，仅展示已留存的业务轮次。"),
   ).toBeInTheDocument();
   expect(screen.getByText("未知")).toBeInTheDocument();
+});
+
+it("warns when diagnostics are truncated or unavailable", async () => {
+  mockApi({ diagnostics_status: "truncated" });
+  const { unmount } = mount();
+  expect(
+    await screen.findByText("异常明细数量超过上限，部分轮次的异常可能未展示。"),
+  ).toBeInTheDocument();
+  unmount();
+
+  mockApi({ diagnostics_status: "unavailable" });
+  mount();
+  expect(
+    await screen.findByText("观测明细暂不可用，异常筛选结果可能不完整。"),
+  ).toBeInTheDocument();
 });
 
 it("reports a missing chat", async () => {

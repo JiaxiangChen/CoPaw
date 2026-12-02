@@ -120,6 +120,11 @@ function SessionListView({
     if (draft.trim()) next.set("session_id", draft.trim());
     updateQuery(next);
   };
+  const clearFilters = () => {
+    // URL 可能本来就没有 session_id，必须同时清空输入框草稿。
+    setDraft("");
+    updateQuery(new URLSearchParams(embedded));
+  };
   if (!allowed)
     return (
       <main className={styles.page}>
@@ -147,16 +152,12 @@ function SessionListView({
         <Button type="primary" htmlType="submit">
           查找
         </Button>
-        <Button onClick={() => updateQuery(new URLSearchParams(embedded))}>
-          重置
-        </Button>
+        <Button onClick={clearFilters}>重置</Button>
       </form>
       {error === "invalid" ? (
         <div className={styles.state}>
           <p>请求参数无效</p>
-          <Button onClick={() => updateQuery(new URLSearchParams(embedded))}>
-            清除筛选
-          </Button>
+          <Button onClick={clearFilters}>清除筛选</Button>
         </div>
       ) : error === "forbidden" ? (
         <div className={styles.state}>
