@@ -919,17 +919,30 @@ def _observation_status(
     linked: list[dict[str, Any]],
     observation_available: bool,
 ) -> str:
-    if not observation_available:
+    if turn["capture_disabled"] and not linked:
+        return "capture_disabled"
+    if not observation_available or not linked:
         return "unknown"
+    states = set()
+    for run in linked:
+        capture = run.get("capture_enabled")
+        if capture in (False, 0):
+            states.add("capture_disabled")
+        elif capture not in (True, 1):
+            states.add("unknown")
+        elif run.get("ended_at") is not None:
+            states.add("linked")
+        elif _BUSINESS_STATUS.get(turn["status"]) == "running":
+            states.add("running")
+        elif _BUSINESS_STATUS.get(turn["status"]) in {
+            "succeeded", "failed", "timed_out", "rejected", "cancelled",
+        }:
+            states.add("terminal_unobserved")
+        else:
+            states.add("unknown")
     if turn["capture_disabled"]:
-        return "capture_disabled"
-    if not linked:
-        return "not_collected"
-    if all(run.get("capture_enabled") in (False, 0) for run in linked):
-        return "capture_disabled"
-    if any(run.get("ended_at") is None for run in linked):
-        return "pending"
-    return "linked"
+        states.add("capture_disabled")
+    return states.pop() if len(states) == 1 else "partial"
 
 
 def _turn_projection(

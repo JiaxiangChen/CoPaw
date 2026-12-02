@@ -477,7 +477,7 @@ async def test_session_turns_anomaly_filter_and_focus(monkeypatch):
     assert [item.question_id for item in page.items] == ["q1"]
     assert page.items[0].previous_question_id is None
     assert page.items[0].next_question_id == "q2"
-    assert page.items[0].observation_status == "not_collected"
+    assert page.items[0].observation_status == "unknown"
 
 
 @pytest.mark.asyncio
@@ -1125,3 +1125,19 @@ async def test_tenant_candidates_use_authorized_source(monkeypatch):
     with pytest.raises(HTTPException) as error:
         await sessions.session_tenants(_request(role="user"))
     assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("turn", "runs", "available", "expected"),
+    [
+        ({"capture_disabled": False, "status": "completed"}, [], True, "unknown"),
+        ({"capture_disabled": True, "status": "completed"}, [], False, "capture_disabled"),
+        ({"capture_disabled": False, "status": "completed"}, [{"capture_enabled": True, "ended_at": None}], True, "terminal_unobserved"),
+        ({"capture_disabled": False, "status": "admitted"}, [{"capture_enabled": True, "ended_at": None}], True, "running"),
+        ({"capture_disabled": False, "status": "completed"}, [{"capture_enabled": True, "ended_at": NOW}, {"capture_enabled": True, "ended_at": None}], True, "partial"),
+        ({"capture_disabled": False, "status": "completed"}, [{"capture_enabled": True, "ended_at": NOW}, {"capture_enabled": False, "ended_at": NOW}], True, "partial"),
+        ({"capture_disabled": False, "status": "completed"}, [{"capture_enabled": None, "ended_at": NOW}], True, "unknown"),
+    ],
+)
+def test_observation_status_uses_only_recorded_facts(turn, runs, available, expected):
+    assert sessions._observation_status(turn, runs, available) == expected

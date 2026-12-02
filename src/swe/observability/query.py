@@ -2568,9 +2568,12 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
             return {}, (workspace, chat_id, session_id, owner)
         capture = span.get("model_io_capture")
         # 输入与输出分别记录状态；旧数据退回总体状态。
-        state = span.get(f"model_io_{direction}_state") or span.get(
-            "model_io_state",
-        )
+        state = span.get(f"model_io_{direction}_state")
+        if all(
+            span.get(f"model_io_{name}_state") is None
+            for name in ("input", "output")
+        ):
+            state = span.get("model_io_state")
         if payload is not None:
             return {
                 "status": "available",
