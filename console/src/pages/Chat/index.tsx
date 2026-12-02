@@ -118,6 +118,9 @@ import styles from "./index.module.less";
 import { Form } from "@agentscope-ai/design";
 // import ChatActionGroup from "./components/ChatActionGroup";
 import ChatHeaderTitle from "./components/ChatHeaderTitle";
+import ChatNotificationPermissionLink from "./components/ChatNotificationPermissionLink";
+import { DEFAULT_SOURCE_ID } from "@/constants/identity";
+import { showChatReplyBrowserNotification } from "@/utils/chatReplyBrowserNotifications";
 import ChatActionGroup from "./components/ChatActionGroup";
 import { ChatShareSelectionProvider } from "./chatShareContext";
 import ChatSessionInitializer from "./components/ChatSessionInitializer";
@@ -890,6 +893,13 @@ function ChatPageContent() {
     (state) => state.loadActiveModelData,
   );
   const taskProgressEnabled = isChatTaskProgressEnabled(sourceSystemConfig);
+  const notificationSource = useIframeStore(
+    (state) => state.source || DEFAULT_SOURCE_ID,
+  );
+  const replyNotificationsEnabled =
+    sourceSystemConfig?.source_id === notificationSource &&
+    sourceSystemConfig.config.feature_switches
+      ?.chat_reply_browser_notifications_enabled === true;
 
   const loadContextReferences = useCallback((query: string) => {
     const requestId = ++contextReferencesRequestIdRef.current;
@@ -1006,6 +1016,19 @@ function ChatPageContent() {
   const chatRef = useRef<IAgentScopeRuntimeWebUIRef>(null);
   chatIdRef.current = chatId;
   navigateRef.current = navigate;
+
+  const onReplyCompleted = useCallback(
+    (completedChatId: string, replyId: string) => {
+      showChatReplyBrowserNotification(replyId, () => {
+        const currentSource =
+          useIframeStore.getState().source || DEFAULT_SOURCE_ID;
+        if (currentSource === notificationSource) {
+          navigateRef.current(`/chat/${encodeURIComponent(completedChatId)}`);
+        }
+      });
+    },
+    [notificationSource],
+  );
 
   // Tell sessionApi which session to put first in getSessionList, so the library's
   // useMount auto-selects the correct session without an extra getSession round-trip.
@@ -3177,6 +3200,7 @@ function ChatPageContent() {
             <RuntimeLoadingBridge bridgeRef={runtimeLoadingBridgeRef} />
             <ChatHeaderTitle />
             <span style={{ flex: 1 }} />
+            {replyNotificationsEnabled && <ChatNotificationPermissionLink />}
             {!isContentOnly && <FileManager enableSessionAnnotations={false} />}
             {!isContentOnly && <ChatActionGroup chatId={chatId} />}
             {!isContentOnly && <ModelSelector />}
@@ -3284,6 +3308,9 @@ function ChatPageContent() {
       api: {
         ...defaultConfig.api,
         fetch: customFetch,
+        onReplyCompleted: replyNotificationsEnabled
+          ? onReplyCompleted
+          : undefined,
         replaceMediaURL: (url: string) => {
           return toDisplayUrl(url);
         },
@@ -3386,6 +3413,8 @@ function ChatPageContent() {
     brandTheme.avatar,
     brandTheme.brandName,
     customFetch,
+    onReplyCompleted,
+    replyNotificationsEnabled,
     copyResponse,
     chatId,
     activeSessionId,
