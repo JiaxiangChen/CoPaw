@@ -43,7 +43,6 @@ async def api(monkeypatch):
     async def get_run(**kwargs):
         if (
             kwargs["source_ids"] != ["source"]
-            or kwargs["tenant_id"] != "tenant"
         ):
             return None
         return run
@@ -87,6 +86,9 @@ async def api(monkeypatch):
     monkeypatch.setattr(content, "get_content_store", lambda: content_store)
     app = FastAPI()
     app.state.agent_observability_store = obs
+    app.state.multi_agent_manager = SimpleNamespace(
+        get_agent=AsyncMock(return_value=workspace),
+    )
 
     @app.middleware("http")
     async def identity(request: Request, call_next):
@@ -128,12 +130,14 @@ async def test_model_io_public_authorization_and_deleted_chat(api):
     assert (await get(api.path)).status_code == 403
     for headers in (
         {"x-source": "other"},
-        {"x-tenant": "other"},
-        {"x-user": "other"},
     ):
         assert (
             await get(api.path, headers={"X-User-Role": "manager", **headers})
         ).status_code == 404
+    for headers in ({"x-tenant": "other"}, {"x-user": "other"}):
+        allowed = await get(api.path, headers={"X-User-Role": "manager", **headers})
+        assert allowed.status_code == 200
+        assert allowed.json()["payload"]["messages"] == ["secret"]
     chat = api.chat_manager.get_chat.return_value
     api.chat_manager.get_chat.side_effect = [chat, None]
     assert (

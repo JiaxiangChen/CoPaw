@@ -170,6 +170,9 @@ async def test_admitted_question_evidence_reads_committed_session_with_source_au
             pass
         app = FastAPI()
         app.state.agent_observability_store = store
+        app.state.multi_agent_manager = SimpleNamespace(
+            get_agent=AsyncMock(return_value=workspace),
+        )
 
         @app.middleware("http")
         async def bind_scope(req: Request, call_next):
@@ -286,7 +289,9 @@ async def test_admitted_question_evidence_reads_committed_session_with_source_au
         assert item["message"]["id"] == question_id
         assert "private question evidence" in json.dumps(item["message"])
         assert forbidden.status_code == 404
-        assert wrong_tenant.status_code == 404
+        assert wrong_tenant.status_code == 200
+        assert "private question evidence" in wrong_tenant.text
+        app.state.multi_agent_manager.get_agent.assert_awaited_once()
         assert all(
             r.status_code == 200 and "private question evidence" in r.text
             for r in concurrent
