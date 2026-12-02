@@ -369,10 +369,12 @@ it("shows terminal observations separately from the business result", async () =
     items: [
       { ...turn, observation_status: "terminal_unobserved" },
       { ...turn, question_id: "q2", order: 1, observation_status: "partial" },
+      { ...turn, question_id: "q3", order: 2, observation_status: "projection_pending" },
     ],
   });
   mount();
   expect(await screen.findByText("Run 终态未观测")).toBeInTheDocument();
   expect(screen.getByText("部分记录")).toBeInTheDocument();
-  expect(screen.getAllByText("成功")).toHaveLength(2);
+  expect(screen.getByText("等待投影")).toBeInTheDocument();
+  expect(screen.getAllByText("成功")).toHaveLength(3);
 });

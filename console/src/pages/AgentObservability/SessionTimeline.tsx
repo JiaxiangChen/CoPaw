@@ -93,6 +93,7 @@ const OBSERVATION_LABEL: Record<string, string> = {
   pending: "等待结束",
   running: "执行中",
   terminal_unobserved: "Run 终态未观测",
+  projection_pending: "等待投影",
   partial: "部分记录",
   unknown: "未知",
 };

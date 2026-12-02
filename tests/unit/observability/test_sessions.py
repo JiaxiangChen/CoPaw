@@ -1141,3 +1141,29 @@ async def test_tenant_candidates_use_authorized_source(monkeypatch):
 )
 def test_observation_status_uses_only_recorded_facts(turn, runs, available, expected):
     assert sessions._observation_status(turn, runs, available) == expected
+
+
+def test_projection_pending_requires_specific_run_fact():
+    turn = {"capture_disabled": False, "status": "completed"}
+    run = {"run_id": "run-a", "capture_enabled": True, "ended_at": None}
+    assert sessions._observation_status(turn, [run], True, {"run-a"}) == "projection_pending"
+    assert sessions._observation_status(turn, [run], True, {"run-b"}) == "terminal_unobserved"
+    assert sessions._observation_status(turn, [run, {**run, "run_id": "run-b"}], True, {"run-a"}) == "partial"
+
+
+@pytest.mark.asyncio
+async def test_session_turns_uses_exact_pending_terminal_fact(monkeypatch):
+    chat = _chat()
+    state = {"turn_states": {"q1": _turn(1), "q2": _turn(2)}}
+    store = _store([_run("q1", ended_at=None), _run("q2", ended_at=None)])
+    store.pending_terminal_runs = AsyncMock(return_value={"run-q1"})
+    _patch_workspace(monkeypatch, _workspace(chat, state))
+
+    page = await sessions.session_turns(
+        _request(store), chat.id, cursor=None, limit=50, focus=None, anomaly=False,
+    )
+
+    assert [item.observation_status for item in page.items] == [
+        "projection_pending", "terminal_unobserved",
+    ]
+    store.pending_terminal_runs.assert_awaited_once()

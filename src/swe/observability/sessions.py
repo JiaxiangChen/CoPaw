@@ -701,6 +701,7 @@ def _observation_status(
     turn: dict[str, Any],
     linked: list[dict[str, Any]],
     observation_available: bool,
+    pending_runs: set[str] | None = None,
 ) -> str:
     if turn["capture_disabled"] and not linked:
         return "capture_disabled"
@@ -720,7 +721,11 @@ def _observation_status(
         elif _BUSINESS_STATUS.get(turn["status"]) in {
             "succeeded", "failed", "timed_out", "rejected", "cancelled",
         }:
-            states.add("terminal_unobserved")
+            states.add(
+                "projection_pending"
+                if pending_runs and run.get("run_id") in pending_runs
+                else "terminal_unobserved"
+            )
         else:
             states.add("unknown")
     if turn["capture_disabled"]:
@@ -734,6 +739,7 @@ def _turn_projection(
     spans_by_run: dict[str, list[dict[str, Any]]],
     observation_available: bool,
     *,
+    pending_runs: set[str] | None = None,
     previous_id: str | None,
     next_id: str | None,
 ) -> dict[str, Any]:
@@ -795,6 +801,7 @@ def _turn_projection(
             turn,
             linked,
             observation_available,
+            pending_runs,
         ),
         "question_preview": turn["question_preview"],
         "created_at": turn["created_at"],
@@ -960,6 +967,7 @@ async def session_turns(
     page = filtered[offset : offset + limit]
     linked = {turn["question_id"]: [] for turn in page}
     spans_by_run: dict[str, list[dict[str, Any]]] = {}
+    pending_runs: set[str] = set()
     if store is not None:
         try:
             linked = await _page_runs(store, run_scope, chat, page)
@@ -968,6 +976,15 @@ async def session_turns(
             diagnostics_status = "unavailable"
         run_ids = [run["run_id"] for runs in linked.values() for run in runs]
         if run_ids:
+            try:
+                pending_runs = await store.pending_terminal_runs(
+                    run_scope=run_scope,
+                    chat=chat,
+                    runs=[run for group in linked.values() for run in group],
+                )
+            except Exception:
+                # Older installations can serve the timeline without this optional index.
+                pass
             try:
                 rows, truncated = await store.session_span_diagnostics(
                     run_ids=run_ids,
@@ -985,6 +1002,7 @@ async def session_turns(
                 linked[turn["question_id"]],
                 spans_by_run,
                 observation_available,
+                pending_runs=pending_runs,
                 previous_id=(
                     filtered[index - 1]["question_id"] if index else None
                 ),

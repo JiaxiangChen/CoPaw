@@ -1031,6 +1031,57 @@ class ObservabilityStore:
         async with self.connection.acquire() as session:
             return await session.fetch_all(query, tuple(params))
 
+    async def pending_terminal_runs(self, *, run_scope, chat, runs):
+        """Find validated terminal events awaiting projection for these Runs."""
+        from .projector import _validate_payload
+
+        candidates = {
+            str(run["run_id"]): run
+            for run in runs
+            if run.get("ended_at") is None and run.get("capture_enabled") == 1
+        }
+        pending = set()
+        run_ids = list(candidates)[:500]
+        if not run_ids:
+            return pending
+        async with self.connection.acquire() as session:
+            for offset in range(0, len(run_ids), 100):
+                batch = run_ids[offset : offset + 100]
+                placeholders = ",".join(["%s"] * len(batch))
+                rows = await session.fetch_all(
+                    "SELECT /*+ MAX_EXECUTION_TIME(5000) */ payload_text "
+                    "FROM swe_agentobs_inbox FORCE INDEX (ix_agentobs_inbox_pending_run) "
+                    f"WHERE processing_state=0 AND pending_run_id IN ({placeholders}) "
+                    "LIMIT 1000",
+                    tuple(batch),
+                )
+                for row in rows:
+                    try:
+                        event = _validate_payload(row["payload_text"] or "")
+                        run_id = event.get("obs_run_id")
+                        run = candidates.get(run_id)
+                        business = event.get("business_ref", {})
+                        if (
+                            run is not None
+                            and event.get("event_name") == "run.ended"
+                            and event.get("entity_id") == run_id
+                            and event.get("scope") == {
+                                key: run_scope[key]
+                                for key in (
+                                    "service_unit_id", "source_id",
+                                    "tenant_id", "agent_id",
+                                )
+                            }
+                            and business.get("chat_id") == str(chat.id)
+                            and business.get("session_id") == str(chat.session_id)
+                            and business.get("root_question_msgid")
+                            == bytes(run["root_question_key"]).decode("utf-8")
+                        ):
+                            pending.add(run_id)
+                    except (ValueError, TypeError, KeyError, UnicodeError):
+                        continue
+        return pending
+
     async def session_span_diagnostics(
         self,
         *,
