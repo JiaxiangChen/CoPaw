@@ -132,11 +132,14 @@ def native_retry_reason(row, current, member, max_attempts):
     attempt = member.get("business_attempt")
     if not isinstance(attempt, int) or attempt < 1:
         return "cron_daily_retry_batch_state_unknown"
+    watermark = (
+        "state_temp_queue_invalidation_version"
+        if row.get("temp_queue_generation") is not None
+        else "state_queue_invalidation_version"
+    )
     invalidated = row["definition_version"] != current[
         "definition_version"
-    ] or row["enqueued_state_version"] < (
-        current.get("state_queue_invalidation_version") or 0
-    )
+    ] or row["enqueued_state_version"] < (current.get(watermark) or 0)
     if attempt < max_attempts and not invalidated:
         return "cron_daily_retry_native_retry_pending"
     return None

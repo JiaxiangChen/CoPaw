@@ -12,7 +12,7 @@ from .batch_delete import (
 from .contracts import ManagedCronNotFound
 from .identity import CallerIdentity
 from .operations import IDENTITY_FIELDS, JOURNAL, WHERE_JOB, utc_now
-from .storage import update
+from .storage import transaction, update
 
 
 class AsyncBatchDelete:
@@ -55,13 +55,23 @@ class AsyncBatchDelete:
 
     async def retry(self, caller, parent_id, operation_id):
         await self.get(caller, parent_id, operation_id)
-        await update(
-            self.db,
-            JOURNAL,
-            {"status": "pending", "error_code": None, "updated_at": utc_now()},
-            "operation_id=%s AND status='failed' AND lease_owner=''",
-            (operation_id,),
-        )
+        async with transaction(self.db) as tx:
+            # 删除重试与初次受理一样，用父任务行锁和整批入队串行判定。
+            await tx.fetch_one(
+                f"SELECT job_id FROM swe_cron_jobs_v2 WHERE {WHERE_JOB} FOR UPDATE",
+                caller.job_key(parent_id),
+            )
+            await update(
+                tx,
+                JOURNAL,
+                {
+                    "status": "pending",
+                    "error_code": None,
+                    "updated_at": utc_now(),
+                },
+                "operation_id=%s AND status='failed' AND lease_owner=''",
+                (operation_id,),
+            )
         return await self.get(caller, parent_id, operation_id)
 
     async def process(self, operation_id):

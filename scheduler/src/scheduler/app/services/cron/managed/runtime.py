@@ -18,7 +18,7 @@ from .batch_retry_policy import BatchRetryPolicy
 from .capacity import ManagedCapacityGate
 from .dispatcher import ManagedSweExecutionClient
 from .platform import ManagedPlatformClient, platform_config
-from .recovery import ManagedRecoveryWorker
+from .recovery import MANAGED_RECOVERY_LIMIT_MAX, ManagedRecoveryWorker
 from .schema import assert_managed_schema_ready
 from .swe_client import ManagedSweClient
 from .feedback import ManagedCapacityFeedback
@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 # 恢复巡检单轮工作量上限：派发候选数、广播/删除/暂停分页、当日补跑页大小共用。
 MANAGED_RECOVERY_LIMIT_ENV = "SCHEDULER_MANAGED_RECOVERY_LIMIT"
 MANAGED_RECOVERY_LIMIT_DEFAULT = 32
-MANAGED_RECOVERY_LIMIT_MAX = 200
 # 恢复巡检轮询间隔：每轮结束后等待的秒数。
 MANAGED_RECOVERY_INTERVAL_ENV = "SCHEDULER_MANAGED_RECOVERY_INTERVAL_SECONDS"
 MANAGED_RECOVERY_INTERVAL_DEFAULT = 2

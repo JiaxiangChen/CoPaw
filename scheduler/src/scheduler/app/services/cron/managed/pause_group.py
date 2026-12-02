@@ -134,6 +134,7 @@ class PauseGroupService:
             "pause_reason": "manual",
             "auto_paused_at": None,
             "queue_invalidation_version": state["state_version"] + 1,
+            "temp_queue_invalidation_version": state["state_version"] + 1,
             "state_version": state["state_version"] + 1,
             "management_version": state["management_version"] + 1,
             "updated_at": utc_now(),

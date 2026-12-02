@@ -25,6 +25,7 @@ class ExecutionDatabase(ManagementDatabase):
             DROP TABLE IF EXISTS swe_cron_execution_runs;
             CREATE TABLE swe_cron_execution_runs (
                 queue_order INTEGER PRIMARY KEY AUTOINCREMENT,
+                temp_queue_generation INTEGER,
                 execution_id TEXT UNIQUE, execution_key TEXT UNIQUE,
                 dispatch_order INTEGER NOT NULL DEFAULT 0,
                 dispatch_lane TEXT NOT NULL DEFAULT 'normal',

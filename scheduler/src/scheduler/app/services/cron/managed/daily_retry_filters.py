@@ -50,7 +50,7 @@ _HAS_FOLLOWED_BATCH = (
     "ON b.batch_id=m.batch_id AND b.source_id COLLATE utf8mb4_bin=m.source_id "
     f"JOIN swe_cron_job_states s ON {_PARENT_STATE_MATCH} "
     f"JOIN swe_cron_jobs_v2 p ON {PARENT_DEFINITION_JOIN} "
-    f"WHERE {_MEMBER_MATCH} AND b.kind='batch' AND b.status='accepted' "
+    f"WHERE {_MEMBER_MATCH} AND b.kind='batch' AND b.status='accepted' AND b.origin='cron' "
     f"AND {FOLLOWED_PARENT})"
 )
 

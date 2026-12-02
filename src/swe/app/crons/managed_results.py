@@ -32,17 +32,24 @@ logger = logging.getLogger(__name__)
 
 def _start_block_reason(definition, state, run):
     """保留原停用错误码，新增日期限制则给出可追踪的明确原因。"""
+    temporary = run.get("temp_queue_generation") is not None
+    if temporary and "temp_queue_invalidation_version" not in state:
+        raise RuntimeError("cron_temp_queue_schema_unavailable")
+    watermark = (
+        "temp_queue_invalidation_version"
+        if temporary
+        else "queue_invalidation_version"
+    )
     if (
         definition["deleted_at"]
         or not definition["enabled"]
         or state.get("pause_reason")
-        or int(run["enqueued_state_version"])
-        < int(state.get("queue_invalidation_version") or 0)
+        or int(run["enqueued_state_version"]) < int(state.get(watermark) or 0)
     ):
         return "cron_job_disabled_before_start"
     return (
         "cron_job_outside_date_range"
-        if outside_date_range(definition)
+        if not temporary and outside_date_range(definition)
         else None
     )
 
@@ -535,6 +542,8 @@ class ExecutionWriter:
                     "pause_reason": "auto_unread_threshold",
                     "auto_paused_at": now,
                     "queue_invalidation_version": state["state_version"] + 1,
+                    "temp_queue_invalidation_version": state["state_version"]
+                    + 1,
                 },
             )
         return values

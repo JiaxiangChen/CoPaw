@@ -22,6 +22,7 @@ const api = vi.hoisted(() => ({
   failureSummary: vi.fn(),
   failures: vi.fn(),
   follow: vi.fn(),
+  setWorkerRatio: vi.fn(),
 }));
 const context = vi.hoisted(() => ({
   source: "bank",
@@ -469,7 +470,7 @@ it("批次进入终态时在列表展示完成时间", async () => {
   expect(await screen.findAllByText(/^完成 /)).toHaveLength(2);
 });
 
-it("右键任务可设置关注等级并刷新列表", async () => {
+it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async () => {
   const batch = {
     batch_id: "batch-ctx",
     job_id: "parent",
@@ -484,6 +485,8 @@ it("右键任务可设置关注等级并刷新列表", async () => {
     completion_rate: 1,
     status: "completed",
     batch_follow_level: 0,
+    batch_worker_ratio: 100,
+    batch_worker_ratio_editable: true,
     logical_fire_at: "2026-11-25T01:00:00Z",
     physical_fire_at: "2026-11-25T00:59:00Z",
     created_at: "2026-11-25T01:00:05Z",
@@ -524,7 +527,28 @@ it("右键任务可设置关注等级并刷新列表", async () => {
     expect(api.follow).toHaveBeenCalledWith("bank", "batch-ctx", 4),
   );
   await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(2));
-});
+  api.setWorkerRatio.mockResolvedValue({
+    batch_id: "batch-ctx",
+    batch_worker_ratio: 37,
+  });
+  const refreshedNames = await screen.findAllByText("右键测试任务");
+  const refreshedRow = refreshedNames
+    .map((node) => node.closest("button"))
+    .find(Boolean);
+  fireEvent.keyDown(refreshedRow as HTMLElement, {
+    key: "F10",
+    shiftKey: true,
+  });
+  fireEvent.click(await screen.findByText("最大占用 Worker 比例…"));
+  const input = await screen.findByLabelText("最大占用 Worker 比例");
+  expect(input).toHaveValue("100");
+  fireEvent.change(input, { target: { value: "37" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存比例" }));
+  await waitFor(() =>
+    expect(api.setWorkerRatio).toHaveBeenCalledWith("bank", "batch-ctx", 37),
+  );
+  await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(3));
+}, 20000);
 
 it("有关注等级时在任务名下方展示星星图标", async () => {
   const batch = {
@@ -541,6 +565,8 @@ it("有关注等级时在任务名下方展示星星图标", async () => {
     completion_rate: 1,
     status: "completed",
     batch_follow_level: 3,
+    batch_worker_ratio: 37,
+    batch_worker_ratio_editable: false,
     logical_fire_at: "2026-11-25T01:00:00Z",
     physical_fire_at: "2026-11-25T00:59:00Z",
     created_at: "2026-11-25T01:00:05Z",
@@ -569,6 +595,9 @@ it("有关注等级时在任务名下方展示星星图标", async () => {
   render(<ManagedBatchDispatchPage />);
   const stars = await screen.findByLabelText("关注等级 3");
   expect(stars.querySelectorAll("svg")).toHaveLength(3);
+  expect(
+    within(stars.closest("button") as HTMLElement).getByText("37%"),
+  ).toBeInTheDocument();
   // 等级不再出现在状态/进度列。
   expect(
     within(stars.closest("button") as HTMLElement).queryByText("关注 L3"),

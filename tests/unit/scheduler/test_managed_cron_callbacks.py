@@ -574,7 +574,7 @@ async def test_partial_mode_failure_accepts_effective_batch_and_keeps_ordinary_f
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("response_lost", [False, True])
-async def test_broadcast_timer_update_accepts_known_binding_before_sync_finishes(
+async def test_broadcast_timer_update_skips_until_sync_finishes(
     callback_setup,
     response_lost,
 ):
@@ -617,15 +617,15 @@ async def test_broadcast_timer_update_accepts_known_binding_before_sync_finishes
         management.platform,
     ).process(task["task_id"])
     result = await store.get(caller, created["job_id"], task["task_id"])
-    assert observed, "已知批入口在持久计划写入后即可验证，不应等待平台响应"
-    assert observed[0]["accepted"]
-    assert observed[0]["enqueued_intents"] == 3
+    assert observed
+    assert observed[0]["status"] == "skipped"
+    assert observed[0]["reason"] == "cron_broadcast_in_progress"
     assert result["sync_status"] == (
         "failed" if response_lost else "completed"
     )
     replay = await scheduling.accept(caller, command, "batch")
     assert not replay["reused"]
-    assert replay["batch_id"] != observed[0]["batch_id"]
+    assert replay["accepted"]
     assert replay["enqueued_intents"] == 3
     if response_lost:
         now += timedelta(days=1)
@@ -641,7 +641,83 @@ async def test_broadcast_timer_update_accepts_known_binding_before_sync_finishes
         assert later["accepted"]
     assert db.conn.execute(
         "SELECT COUNT(*) FROM swe_cron_execution_runs",
-    ).fetchone()[0] == (9 if response_lost else 6)
+    ).fetchone()[0] == (6 if response_lost else 3)
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_blocks_new_runs_until_list_processing_stops(
+    callback_setup,
+):
+    from scheduler.app.services.cron.managed.async_batch_delete import (
+        AsyncBatchDelete,
+    )
+    from scheduler.app.services.cron.managed.distribution import BroadcastStore
+    from scheduler.app.services.cron.managed.distribution_worker import (
+        BroadcastProcessor,
+    )
+    from scheduler.app.services.cron.managed.scheduling import (
+        ManagedSchedulingService,
+    )
+
+    db, caller, management = callback_setup
+    parent = await create_source(
+        callback_setup,
+        "batch_enabled",
+        allow_non_workday=True,
+    )
+    parent_id = parent["job_id"]
+    distribution = await BroadcastStore(db).submit(
+        caller,
+        parent_id,
+        payload(),
+    )
+    await BroadcastProcessor(
+        db,
+        management.resources,
+        management.platform,
+    ).process(
+        distribution["task_id"],
+    )
+    child = await db.fetch_one(
+        "SELECT job_id, tenant_id, agent_id, "
+        "definition_version AS expected_definition_version "
+        "FROM swe_cron_jobs_v2 WHERE parent_job_id=%s LIMIT 1",
+        (parent_id,),
+    )
+    deletes = AsyncBatchDelete(db, management)
+    operation = await deletes.submit(
+        caller,
+        parent_id,
+        {"request_id": "delete-before-run", "items": [child]},
+    )
+    operation_id = operation["operation_id"]
+    now = datetime(2026, 10, 15, 23, tzinfo=timezone.utc)
+    scheduling = ManagedSchedulingService(db, clock=lambda: now)
+    command = body(db, parent, kind="batch")
+    del command["scheduled_fire_at"]
+
+    blocked = await scheduling.run_batch(caller, parent_id)
+    assert blocked["reason"] == "cron_batch_delete_in_progress"
+    blocked = await scheduling.accept(caller, command, "batch")
+    assert blocked["status"] == "skipped"
+    assert blocked["reason"] == "cron_batch_delete_in_progress"
+    assert not await db.fetch_all(
+        "SELECT execution_id FROM swe_cron_execution_runs",
+    )
+
+    await db.execute(
+        "UPDATE swe_cron_registration_journal SET status='failed' "
+        "WHERE operation_id=%s",
+        (operation_id,),
+    )
+    previous = await scheduling.accept(caller, command, "batch")
+    assert previous["enqueued_intents"] == 3
+    await deletes.retry(caller, parent_id, operation_id)
+    blocked = await scheduling.accept(caller, command, "batch")
+    assert blocked["reason"] == "cron_batch_delete_in_progress"
+    await deletes.process(operation_id)
+    resumed = await scheduling.accept(caller, command, "batch")
+    assert resumed["enqueued_intents"] == 2
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,7 @@ from .executions import (
 from .identity import CallerIdentity
 from .repository import IDENTITY_FIELDS, ManagedCronRepository
 from .storage import update
+from .temp_queue_control import GENERATION
 
 
 @dataclass
@@ -76,9 +77,13 @@ async def prepare_retry(db, row):
         not definition_reason(current)
         and json_object(current["spec_json"])["task_type"] == "agent"
     ):
-        model = await executions.resolve_agent_model(
-            current,
-            json_object(current["spec_json"]),
+        model = (
+            {"provider_id": row["provider_id"], "model": row["model_id"]}
+            if row.get(GENERATION) is not None
+            else await executions.resolve_agent_model(
+                current,
+                json_object(current["spec_json"]),
+            )
         )
     return PreparedRetry(current, member, receipt, model)
 
@@ -208,7 +213,7 @@ async def eligible_reason(
     )
 
 
-def retry_command(call, row, current, member):
+def retry_command(call, row, current, member, *, temp_generation=None):
     original = json_object(row["dispatch_meta_json"])
     prior = retry_marker(row)
     due, zone = notification_target(row)
@@ -247,6 +252,11 @@ def retry_command(call, row, current, member):
                 "dispatch_order": member["dispatch_order"],
             },
         )
+    if temp_generation is not None:
+        metadata.update(
+            dispatch_lane="normal",
+            batch_follow_level=original.get("batch_follow_level", 0),
+        )
     return ExecutionRequest(
         "batch" if member else "ordinary",
         "daily_failure_retry:" + row["execution_id"],
@@ -254,6 +264,7 @@ def retry_command(call, row, current, member):
             tzinfo=timezone.utc,
         ),
         expected_definition_version=current["definition_version"],
+        temp_queue_generation=temp_generation,
         dispatch_meta=metadata,
         not_before_at=utc_time(call["cutoff_at"]).replace(tzinfo=timezone.utc),
     )
@@ -270,11 +281,18 @@ async def enqueue_retry(
     *,
     receipt,
     max_attempts,
+    temp_generation=None,
 ):
     key = tuple(row[name] for name in IDENTITY_FIELDS)
     caller = CallerIdentity(*key[:3], row["actor_id"] or row["tenant_id"])
-    command = retry_command(call, row, current, member)
-    if member:
+    command = retry_command(
+        call,
+        row,
+        current,
+        member,
+        temp_generation=temp_generation,
+    )
+    if member and temp_generation is None:
         from .retry_priority import lane_for_batch
 
         command.dispatch_meta["batch_follow_level"] = (

@@ -24,7 +24,10 @@ from ..services.cron.managed.batch_retry import (
     BatchRetryService,
     ManagedBatchRetryRequest,
 )
-from ..services.cron.managed.contracts import BatchFollowRequest
+from ..services.cron.managed.contracts import (
+    BatchFollowRequest,
+    BatchWorkerRatioRequest,
+)
 from ..services.cron.managed.executions import incoming_b3_trace_id
 from ..services.cron.managed.identity import CallerIdentity
 from ..services.cron.managed.worker_cleanup import (
@@ -180,6 +183,32 @@ async def follow_batch_task(
 
     try:
         return await set_batch_follow_level(db, caller, batch_id, body.level)
+    except Exception as exc:
+        raise batch_error(exc) from exc
+
+
+@router.put(
+    "/{batch_id}/worker-ratio",
+    summary="通过批次设置父任务的 Worker 比例",
+    dependencies=[Depends(require_managed_runtime)],
+)
+async def set_batch_worker_ratio(
+    batch_id: str,
+    body: BatchWorkerRatioRequest,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    """根据已受理批次定位父任务，并更新同一父任务下所有批次的配置。"""
+    from ..services.cron.managed.batch_worker_ratio import set_worker_ratio
+
+    try:
+        ratio = await set_worker_ratio(
+            db,
+            caller,
+            body.ratio,
+            batch_id=batch_id,
+        )
+        return {"batch_id": batch_id, "batch_worker_ratio": ratio}
     except Exception as exc:
         raise batch_error(exc) from exc
 

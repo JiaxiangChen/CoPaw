@@ -31,9 +31,11 @@ def is_text_run(row):
     return json.loads(row.get("spec_json") or "{}").get("task_type") == "text"
 
 
+def text_run_sql(alias):
+    task_type = f"JSON_UNQUOTE(JSON_EXTRACT({alias}.spec_json,'$.task_type'))"
+    return f"COALESCE({task_type},'')='text'"
+
+
 def direct_dispatch_sql(alias):
     """纯文本使用冻结执行类型，独立执行沿用原有直接派发条件。"""
-    task_type = f"JSON_UNQUOTE(JSON_EXTRACT({alias}.spec_json,'$.task_type'))"
-    return (
-        f"({standalone_direct_sql(alias)} OR COALESCE({task_type},'')='text')"
-    )
+    return f"({standalone_direct_sql(alias)} OR {text_run_sql(alias)})"

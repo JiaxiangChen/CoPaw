@@ -21,6 +21,7 @@ from .diagnostics import format_management_error
 from .executions import ExecutionConflict
 from .operations import utc_now
 from .storage import transaction
+from .temp_queue_control import control_for_run
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +162,7 @@ class DailyFailureRetry:
             max_attempts = max_batch_attempts(overrides, row["source_id"])
             async with transaction(self.db) as tx:
                 call = await self.calls.locked(tx, call_id, owner)
+                temp_control = await control_for_run(tx, row)
                 call["b3_trace_id"] = filters.b3_trace_id if filters else None
                 current, locked, member, receipt = await lock_retry(
                     tx,
@@ -202,6 +204,11 @@ class DailyFailureRetry:
                         self.clock(),
                         receipt=receipt,
                         max_attempts=max_attempts,
+                        **(
+                            {"temp_generation": temp_control["generation"]}
+                            if temp_control is not None
+                            else {}
+                        ),
                     )
                 await self._commit_decision(
                     tx,

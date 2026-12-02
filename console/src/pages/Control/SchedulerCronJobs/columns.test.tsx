@@ -1,5 +1,13 @@
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { Modal } from "antd";
 import type { TFunction } from "i18next";
 import type { ColumnType } from "antd/es/table";
 import type {
@@ -16,7 +24,11 @@ vi.mock("@agentscope-ai/design", async (original) => ({
   Dropdown: (await import("antd")).Dropdown,
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  Modal.destroyAll();
+  vi.restoreAllMocks();
+});
 const job = (mode: ManagedDispatchMode, child: boolean): ManagedJob =>
   ({
     id: "new-job",
@@ -44,7 +56,7 @@ function column(key: string): ColumnType<ManagedJob> {
   }).find((item) => item.key === key)! as ColumnType<ManagedJob>;
 }
 
-it("仅保留八个管理列，不继承旧页面的技术字段", () => {
+it("管理列包括可排序的创建时间和更新时间", () => {
   const columns = createManagedColumns({
     t: ((key: string) => key) as TFunction,
     models: { options: [], tenantDefaultLabel: "默认模型" },
@@ -61,8 +73,33 @@ it("仅保留八个管理列，不继承旧页面的技术字段", () => {
     "dispatch_state",
     "management_status",
     "last_status",
+    "created_at",
+    "updated_at",
     "action",
   ]);
+  expect(typeof column("created_at").sorter).toBe("function");
+  expect(typeof column("updated_at").sorter).toBe("function");
+});
+
+it("两个时间列分别比较实际 UTC 时刻", () => {
+  const first = {
+    ...job("ordinary", false),
+    created_at: "2026-12-01T08:00:00+08:00",
+    updated_at: "2026-12-01T09:00:00Z",
+  };
+  const later = {
+    ...job("ordinary", false),
+    created_at: "2026-12-01T01:00:00Z",
+    updated_at: "2026-12-01T10:00:00+08:00",
+  };
+  const created = column("created_at").sorter;
+  const updated = column("updated_at").sorter;
+  expect(typeof created === "function" && created(first, later)).toBeLessThan(
+    0,
+  );
+  expect(
+    typeof updated === "function" && updated(first, later),
+  ).toBeGreaterThan(0);
 });
 
 it("名称和ID各自复制完整原文，不复制截断值", async () => {
@@ -101,6 +138,34 @@ it("父任务批入口暂停时，菜单显示不可用的运行整批", async (
     await screen.findByRole("menuitem", { name: "运行整批" }),
   ).toHaveAttribute("aria-disabled", "true");
 });
+it("操作菜单可以确认后把当前任务推入临时队列", async () => {
+  const confirm = Modal.confirm;
+  vi.spyOn(Modal, "confirm").mockImplementation((options) =>
+    confirm({ ...options, transitionName: "", maskTransitionName: "" }),
+  );
+  const perform = vi.fn().mockResolvedValue(undefined);
+  const action = createManagedColumns({
+    t: ((key: string) => key) as TFunction,
+    models: { options: [], tenantDefaultLabel: "默认模型" },
+    message: { success: vi.fn(), error: vi.fn() },
+    perform,
+    setPanel: vi.fn(),
+    busy: false,
+  }).find((item) => item.key === "action")! as ColumnType<ManagedJob>;
+  const record = {
+    ...job("batch_enabled", false),
+    enabled: true,
+  } as ManagedJob;
+  render(<>{action.render?.(null, record, 0)}</>);
+  fireEvent.click(screen.getByRole("button", { name: "更多操作 任务" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "推入临时队列" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: /推入临时队列/ });
+  fireEvent.click(within(dialog).getByRole("button", { name: /^推\s*入$/ }));
+  await waitFor(() => expect(perform).toHaveBeenCalledWith("pushTemp", record));
+});
+
 it("失败悬浮同时包含北京时间和完整错误", async () => {
   const record = {
     ...job("ordinary", false),
