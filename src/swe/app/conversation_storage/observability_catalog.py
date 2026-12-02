@@ -168,5 +168,3 @@ async def list_source_tenants(db, service_unit_id, source_id):
         (identity_bytes(service_unit_id, 256), identity_bytes(source_id, 256)),
     )
     return [bytes(row["tenant_key"]).decode("utf-8") for row in rows]
-
-
