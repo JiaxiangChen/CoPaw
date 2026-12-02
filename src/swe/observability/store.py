@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from ..database import DatabaseConnection
@@ -961,18 +961,22 @@ class ObservabilityStore:
         agent_id: str,
         chat_key: str,
         session_key: str | None = None,
-        limit: int = 20_000,
+        limit: int = 500,
+        after: tuple[datetime, str] | None = None,
+        question_ids: list[str] | None = None,
+        summarize: bool = False,
     ) -> list[dict[str, Any]]:
-        """按 Chat 读取整个会话范围内的 Run，供会话诊断时间线使用。
-
-        与按时间窗口检索的执行列表不同，这里以 Chat 与可选 Session 身份为
-        边界，覆盖全部已投影 Run，并通过行数上限约束单次查询。
-        """
+        """Fetch scoped Run details or per-question coverage counts."""
+        fields = (
+            "session_key,root_question_key,COUNT(*) AS run_count,"
+            "SUM(ended_at IS NULL) AS pending_count,"
+            "SUM(COALESCE(capture_enabled,0)=1) AS captured_count"
+            if summarize
+            else "run_id,chat_key,session_key,root_question_key,status,quality,"
+            "capture_enabled,started_at,ended_at,terminal_fact_source,error_span_count"
+        )
         query = (
-            "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,chat_key,"
-            "session_key,root_question_key,status,quality,capture_enabled,"
-            "started_at,ended_at,terminal_fact_source,error_span_count,"
-            "span_count,llm_calls,tool_calls,duration_us "
+            f"SELECT /*+ MAX_EXECUTION_TIME(5000) */ {fields} "
             "FROM swe_agentobs_runs WHERE service_unit_key=%s "
             "AND tenant_key=%s AND source_key=%s AND agent_key=%s "
             "AND chat_key=%s"
@@ -985,10 +989,22 @@ class ObservabilityStore:
             chat_key.encode(),
         ]
         if session_key is not None:
-            query += " AND session_key=%s"
+            query += " AND (session_key=%s OR session_key IS NULL OR session_key='')"
             params.append(session_key.encode())
-        query += " ORDER BY started_at ASC,run_id ASC LIMIT %s"
-        params.append(limit + 1)
+        if question_ids is not None:
+            placeholders = ",".join(["%s"] * len(question_ids))
+            query += f" AND root_question_key IN ({placeholders})"
+            params.extend(question_id.encode() for question_id in question_ids)
+        if summarize:
+            query += " GROUP BY session_key,root_question_key"
+        else:
+            if after is not None:
+                query += (
+                    " AND (started_at>%s OR (started_at=%s AND run_id>%s))"
+                )
+                params.extend((after[0], after[0], after[1]))
+            query += " ORDER BY started_at ASC,run_id ASC LIMIT %s"
+            params.append(limit + 1)
         async with self.connection.acquire() as session:
             return await session.fetch_all(query, tuple(params))
 

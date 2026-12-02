@@ -10,11 +10,11 @@
 from __future__ import annotations
 
 import base64
-import hashlib
-import hmac
 import json
+from bisect import bisect_right
 from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -24,7 +24,6 @@ from ..app.runner.chat_summary import validate_summary_page
 from .identity import service_unit_id
 from .query import (
     _authorized_sources,
-    _cursor_secret,
     _require_observability_reader,
 )
 from .store import ObservabilityStore
@@ -34,7 +33,8 @@ router = APIRouter(
     tags=["agent-observability"],
 )
 _MAX_PAGE_SIZE = 200
-_MAX_SESSION_RUNS = 20_000
+_RUN_BATCH_SIZE = 500
+_MAX_ANOMALY_DIAGNOSTICS = 20_000
 _POLICY_ERROR_TYPES = frozenset(
     {
         "approval_required",
@@ -151,6 +151,7 @@ class UnlinkedRun(BaseModel):
 
 
 class UnlinkedRunsResponse(BaseModel):
+    next_cursor: str | None = None
     chat: SessionItem
     observation_status: str
     items: list[UnlinkedRun]
@@ -170,13 +171,20 @@ def _session_item(chat: Any, scope: Any) -> SessionItem:
     )
 
 
-async def _session_scope(request: Request) -> tuple[Any, Any]:
+async def _session_scope(
+    request: Request,
+    agent_id: str | None = None,
+) -> tuple[Any, Any]:
     """解析并校验当前工作区，返回工作区与受信会话作用域。"""
-    role = _require_observability_reader(request)
+    _require_observability_reader(request)
     sources = _authorized_sources(request, None)
     from ..app.runner.api import get_workspace
 
-    workspace = await get_workspace(request)
+    workspace = (
+        await get_workspace(request, agent_id=agent_id)
+        if agent_id is not None
+        else await get_workspace(request)
+    )
     try:
         scope = resolved_scope(workspace, service_unit_id=service_unit_id())
     except ValueError as exc:
@@ -348,7 +356,8 @@ async def _load_turns(workspace: Any, chat: Any) -> list[dict[str, Any]]:
             await reader(chat.session_id, chat.user_id)
             if reader is not None
             else await session.get_session_state_dict(
-                chat.session_id, chat.user_id
+                chat.session_id,
+                chat.user_id,
             )
         )
         if isinstance(state, dict) and state.get("schema_version") == 3:
@@ -380,27 +389,108 @@ def _run_session(run: dict[str, Any]) -> str:
     return value if isinstance(value, str) else ""
 
 
-async def _load_runs(request: Request, scope: Any, chat: Any):
+def _run_store(request: Request) -> ObservabilityStore | None:
     store = getattr(request.app.state, "agent_observability_store", None)
-    if not isinstance(store, ObservabilityStore):
-        return None, []
-    try:
+    return store if isinstance(store, ObservabilityStore) else None
+
+
+def _run_scope(scope: Any, chat: Any) -> dict[str, str]:
+    return {
+        "service_unit_id": scope.service_unit_id,
+        "tenant_id": scope.tenant_id,
+        "source_id": scope.source_id,
+        "agent_id": scope.agent_id,
+        "chat_key": str(chat.id),
+    }
+
+
+async def _run_batches(store, run_scope, *, after=None, **filters):
+    while True:
         rows = await store.session_runs(
-            service_unit_id=scope.service_unit_id,
-            tenant_id=scope.tenant_id,
-            source_id=scope.source_id,
-            agent_id=scope.agent_id,
-            chat_key=str(chat.id),
-            limit=_MAX_SESSION_RUNS,
+            **run_scope,
+            **filters,
+            after=after,
+            limit=_RUN_BATCH_SIZE,
         )
-    except Exception:
-        return None, []
-    if len(rows) > _MAX_SESSION_RUNS:
-        raise HTTPException(
-            status_code=422,
-            detail="session_runs_too_large",
+        yield rows[:_RUN_BATCH_SIZE]
+        if len(rows) <= _RUN_BATCH_SIZE:
+            return
+        last = rows[_RUN_BATCH_SIZE - 1]
+        after = last["started_at"], last["run_id"]
+
+
+async def _session_coverage(store, run_scope, chat, turns):
+    totals = {turn["question_id"]: [0, 0] for turn in turns}
+    unlinked = 0
+    for row in await store.session_runs(**run_scope, summarize=True):
+        question_id = _run_key(row)
+        if (
+            not question_id
+            or question_id not in totals
+            or _run_session(row) not in ("", chat.session_id)
+        ):
+            unlinked += int(row["run_count"])
+        else:
+            coverage = totals[question_id]
+            coverage[0] += int(row["captured_count"] or 0)
+            coverage[1] += int(row["pending_count"] or 0)
+    partial = any(
+        turn["capture_disabled"]
+        or not totals[turn["question_id"]][0]
+        or totals[turn["question_id"]][1] > 0
+        for turn in turns
+    )
+    return unlinked, "partial" if partial else "available"
+
+
+async def _anomalous_questions(store, run_scope, chat, turns):
+    questions = {turn["question_id"] for turn in turns}
+    matched = set()
+    remaining = _MAX_ANOMALY_DIAGNOSTICS
+    incomplete = False
+    async for batch in _run_batches(
+        store,
+        run_scope,
+        session_key=chat.session_id,
+    ):
+        linked = {
+            row["run_id"]: _run_key(row)
+            for row in batch
+            if _run_key(row) in questions
+        }
+        matched.update(
+            linked[row["run_id"]]
+            for row in batch
+            if row["run_id"] in linked
+            and row.get("status") in {"failed", "timed_out"}
         )
-    return store, rows
+        if not linked:
+            continue
+        spans, truncated = await store.session_span_diagnostics(
+            run_ids=list(linked),
+            limit=remaining,
+        )
+        incomplete |= truncated
+        remaining -= len(spans)
+        matched.update(
+            linked[row["run_id"]]
+            for row in spans
+            if row["run_id"] in linked and _classify_spans([row])[0]
+        )
+    return matched, incomplete
+
+
+async def _page_runs(store, run_scope, chat, turns):
+    runs = []
+    if turns:
+        async for batch in _run_batches(
+            store,
+            run_scope,
+            session_key=chat.session_id,
+            question_ids=[turn["question_id"] for turn in turns],
+        ):
+            runs.extend(batch)
+    return _link_runs(turns, runs, chat.session_id)[0]
 
 
 def _hook_metadata(row: dict[str, Any]) -> dict[str, Any]:
@@ -456,6 +546,19 @@ def _classify_spans(
             else:
                 anomalies.append("tool_failure")
             continue
+        if span_type == "SubAgent":
+            if status in {"cancelled", "interrupted", "stopped"}:
+                continue
+            if (
+                error_type in _POLICY_ERROR_TYPES
+                or reason_code in _POLICY_REASON_CODES
+            ):
+                policy_blocked = True
+            elif (
+                status in {"failed", "timed_out"} or row.get("has_error") == 1
+            ):
+                anomalies.append("subagent_failure")
+            continue
         if span_type == "LLM":
             if (
                 isinstance(error_type, str)
@@ -471,6 +574,17 @@ def _classify_spans(
     return list(dict.fromkeys(anomalies)), policy_blocked
 
 
+def _unlinked_reason(run, questions, session_id):
+    question_id = _run_key(run)
+    if not question_id:
+        return "missing_question_identity"
+    if question_id not in questions:
+        return "unmatched_question"
+    if _run_session(run) not in ("", session_id):
+        return "session_mismatch"
+    return None
+
+
 def _link_runs(
     turns: list[dict[str, Any]],
     runs: list[dict[str, Any]],
@@ -480,14 +594,7 @@ def _link_runs(
     unlinked = []
     for run in runs:
         question_id = _run_key(run)
-        run_session = _run_session(run)
-        reason = None
-        if not question_id:
-            reason = "missing_question_identity"
-        elif question_id not in by_question:
-            reason = "unmatched_question"
-        elif run_session and run_session != session_id:
-            reason = "session_mismatch"
+        reason = _unlinked_reason(run, by_question, session_id)
         if reason is not None:
             unlinked.append({**run, "_reason": reason})
             continue
@@ -497,7 +604,7 @@ def _link_runs(
             key=lambda item: (
                 item.get("started_at") or datetime.min,
                 item["run_id"],
-            )
+            ),
         )
     return by_question, unlinked
 
@@ -582,66 +689,55 @@ def _turn_projection(
     }
 
 
-def _encode_turn_cursor(
-    *,
-    chat_id: str,
-    source_id: str,
-    agent_id: str,
-    tenant_id: str,
-    offset: int,
-    anomaly: bool,
-) -> str:
+def _turn_position(turn: dict[str, Any]) -> tuple[int, str, str]:
+    return turn["order"], turn["created_at"] or "", turn["question_id"]
+
+
+def _encode_session_cursor(kind, run_scope, position, *, anomaly=False):
     body = json.dumps(
         {
-            "v": 1,
-            "chat_id": chat_id,
-            "source_id": source_id,
-            "agent_id": agent_id,
-            "tenant_id": tenant_id,
-            "offset": offset,
+            "v": 2,
+            "kind": kind,
+            "scope": run_scope,
             "anomaly": anomaly,
+            "position": position,
         },
-        sort_keys=True,
         separators=(",", ":"),
     ).encode()
-    signature = hmac.new(_cursor_secret(), body, hashlib.sha256).digest()
-    return base64.urlsafe_b64encode(body + signature).decode().rstrip("=")
+    return base64.urlsafe_b64encode(body).decode().rstrip("=")
 
 
-def _decode_turn_cursor(
-    cursor: str,
-    *,
-    chat_id: str,
-    source_id: str,
-    agent_id: str,
-    tenant_id: str,
-    anomaly: bool,
-) -> int:
+def _decode_session_cursor(cursor, kind, run_scope, *, anomaly=False):
     try:
-        packed = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
-        body, signature = packed[:-32], packed[-32:]
-        if not hmac.compare_digest(
-            signature,
-            hmac.new(_cursor_secret(), body, hashlib.sha256).digest(),
-        ):
-            raise ValueError("bad signature")
+        body = base64.b64decode(
+            cursor + "=" * (-len(cursor) % 4),
+            altchars=b"-_",
+            validate=True,
+        )
         payload = json.loads(body)
-        if any(
-            (
-                payload.get("v") != 1,
-                payload.get("chat_id") != chat_id,
-                payload.get("source_id") != source_id,
-                payload.get("agent_id") != agent_id,
-                payload.get("tenant_id") != tenant_id,
-                payload.get("anomaly") is not anomaly,
-            ),
+        if (
+            payload.get("v") != 2
+            or payload.get("kind") != kind
+            or payload.get("scope") != run_scope
+            or payload.get("anomaly") is not anomaly
         ):
             raise ValueError("cursor scope changed")
-        offset = payload.get("offset")
-        if type(offset) is not int or offset < 0:
-            raise ValueError("invalid offset")
-        return offset
-    except Exception as exc:
+        position = payload["position"]
+        if kind == "turns":
+            order, created_at, question_id = position
+            if (
+                type(order) is int
+                and order >= 0
+                and isinstance(created_at, str)
+                and isinstance(question_id, str)
+            ):
+                return order, created_at, question_id
+        else:
+            started_at, run_id = position
+            if isinstance(run_id, str) and str(UUID(run_id)) == run_id:
+                return datetime.fromisoformat(started_at), run_id
+        raise ValueError("invalid position")
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=400,
             detail="Invalid session cursor",
@@ -652,100 +748,121 @@ def _decode_turn_cursor(
 async def session_turns(
     request: Request,
     chat_id: str,
-    cursor: str | None = Query(None, max_length=2048),
+    cursor: str | None = Query(None, max_length=8192),
     limit: int = Query(50, ge=1, le=_MAX_PAGE_SIZE),
     focus: str | None = Query(None, max_length=1024),
     anomaly: bool = Query(False),
+    agent_id: str | None = Query(None, min_length=1, max_length=256),
 ) -> TurnPageResponse:
     """返回一个 Chat 按业务顺序排列的已留存轮次及其观测 Run。"""
-    workspace, scope = await _session_scope(request)
+    workspace, scope = await _session_scope(
+        request,
+        agent_id if isinstance(agent_id, str) else None,
+    )
     chat = await _authorized_chat(workspace, scope, chat_id)
     turns = await _load_turns(workspace, chat)
-    store, runs = await _load_runs(request, scope, chat)
+    run_scope = _run_scope(scope, chat)
+    position = (
+        _decode_session_cursor(cursor, "turns", run_scope, anomaly=anomaly)
+        if cursor
+        else None
+    )
+    store = _run_store(request)
     observation_available = store is not None
-    linked, unlinked = _link_runs(turns, runs, chat.session_id)
-    span_rows: list[dict[str, Any]] = []
-    diagnostics_status = "unavailable" if store is None else "available"
-    if store is not None and runs:
+    diagnostics_status = "unavailable"
+    unlinked_count = 0
+    matched: set[str] = set()
+    if store is not None:
         try:
-            span_rows, truncated = await store.session_span_diagnostics(
-                run_ids=[run["run_id"] for run in runs],
+            unlinked_count, diagnostics_status = await _session_coverage(
+                store,
+                run_scope,
+                chat,
+                turns,
             )
-            if truncated:
-                diagnostics_status = "truncated"
         except Exception:
-            # 诊断查询失败时不能把轮次投影成“没有异常”。
-            span_rows = []
-            diagnostics_status = "unavailable"
-    projections = []
-    total = len(turns)
+            observation_available = False
+        if anomaly:
+            try:
+                matched, truncated = await _anomalous_questions(
+                    store,
+                    run_scope,
+                    chat,
+                    turns,
+                )
+                if truncated and diagnostics_status != "unavailable":
+                    diagnostics_status = "truncated"
+            except Exception:
+                diagnostics_status = "unavailable"
+
+    filtered = [
+        turn
+        for turn in turns
+        if not anomaly
+        or turn["status"] in {"failed", "timed_out"}
+        or turn["question_id"] in matched
+    ]
+    offset = (
+        bisect_right(filtered, position, key=_turn_position) if position else 0
+    )
+    if focus and position is None:
+        offset = next(
+            (
+                index
+                for index, turn in enumerate(filtered)
+                if turn["question_id"] == focus
+            ),
+            0,
+        )
+        offset -= offset % limit
+    page = filtered[offset : offset + limit]
+    linked = {turn["question_id"]: [] for turn in page}
     spans_by_run: dict[str, list[dict[str, Any]]] = {}
-    for row in span_rows:
-        spans_by_run.setdefault(str(row.get("run_id")), []).append(row)
-    for index, turn in enumerate(turns):
-        projections.append(
-            _turn_projection(
+    if store is not None:
+        try:
+            linked = await _page_runs(store, run_scope, chat, page)
+        except Exception:
+            observation_available = False
+            diagnostics_status = "unavailable"
+        run_ids = [run["run_id"] for runs in linked.values() for run in runs]
+        if run_ids:
+            try:
+                rows, truncated = await store.session_span_diagnostics(
+                    run_ids=run_ids,
+                )
+                if truncated and diagnostics_status != "unavailable":
+                    diagnostics_status = "truncated"
+                for row in rows:
+                    spans_by_run.setdefault(str(row["run_id"]), []).append(row)
+            except Exception:
+                diagnostics_status = "unavailable"
+    items = [
+        TurnItem(
+            **_turn_projection(
                 turn,
                 linked[turn["question_id"]],
                 spans_by_run,
                 observation_available,
-                previous_id=turns[index - 1]["question_id"] if index else None,
+                previous_id=(
+                    filtered[index - 1]["question_id"] if index else None
+                ),
                 next_id=(
-                    turns[index + 1]["question_id"]
-                    if index + 1 < total
+                    filtered[index + 1]["question_id"]
+                    if index + 1 < len(filtered)
                     else None
                 ),
             ),
         )
-    filtered = (
-        [item for item in projections if item["has_anomaly"]]
-        if anomaly
-        else projections
-    )
-    if anomaly:
-        for index, item in enumerate(filtered):
-            item["previous_question_id"] = (
-                filtered[index - 1]["question_id"] if index else None
-            )
-            item["next_question_id"] = (
-                filtered[index + 1]["question_id"]
-                if index + 1 < len(filtered)
-                else None
-            )
-    offset = (
-        _decode_turn_cursor(
-            cursor,
-            chat_id=str(chat.id),
-            source_id=scope.source_id,
-            agent_id=scope.agent_id,
-            tenant_id=scope.tenant_id,
-            anomaly=anomaly,
-        )
-        if cursor
-        else 0
-    )
-    if focus and not cursor:
-        offset = next(
-            (
-                index
-                for index, item in enumerate(filtered)
-                if item["question_id"] == focus
-            ),
-            0,
-        )
-        offset = offset - (offset % limit)
-    page = filtered[offset : offset + limit]
-    next_offset = offset + len(page)
+        for index, turn in enumerate(page, start=offset)
+    ]
     next_cursor = (
-        _encode_turn_cursor(
-            chat_id=str(chat.id),
-            source_id=scope.source_id,
-            agent_id=scope.agent_id,
-            tenant_id=scope.tenant_id,
-            offset=next_offset,
+        _encode_session_cursor(
+            "turns",
+            run_scope,
+            _turn_position(page[-1]),
             anomaly=anomaly,
         )
-        if next_offset < len(filtered)
+        if page and offset + len(page) < len(filtered)
         else None
     )
     return TurnPageResponse(
@@ -754,12 +871,12 @@ async def session_turns(
             "available" if observation_available else "unavailable"
         ),
         diagnostics_status=diagnostics_status,
-        items=[TurnItem(**item) for item in page],
+        items=items,
         next_cursor=next_cursor,
-        total_turn_count=total,
+        total_turn_count=len(turns),
         filtered_turn_count=len(filtered),
         has_anomaly_filter=anomaly,
-        unlinked_run_count=len(unlinked) if observation_available else 0,
+        unlinked_run_count=unlinked_count,
         generated_at=datetime.now(timezone.utc),
     )
 
@@ -769,14 +886,45 @@ async def session_unlinked_runs(
     request: Request,
     chat_id: str,
     limit: int = Query(100, ge=1, le=_MAX_PAGE_SIZE),
+    agent_id: str | None = Query(None, min_length=1, max_length=256),
+    cursor: str | None = Query(None, max_length=4096),
 ) -> UnlinkedRunsResponse:
     """列出能确认属于当前 Chat、但无法关联到已留存轮次的 Run。"""
-    workspace, scope = await _session_scope(request)
+    workspace, scope = await _session_scope(
+        request,
+        agent_id if isinstance(agent_id, str) else None,
+    )
     chat = await _authorized_chat(workspace, scope, chat_id)
     turns = await _load_turns(workspace, chat)
-    store, runs = await _load_runs(request, scope, chat)
+    run_scope = _run_scope(scope, chat)
+    after = (
+        _decode_session_cursor(cursor, "unlinked", run_scope)
+        if isinstance(cursor, str)
+        else None
+    )
+    store = _run_store(request)
     observation_available = store is not None
-    _linked, unlinked = _link_runs(turns, runs, chat.session_id)
+    questions = {turn["question_id"] for turn in turns}
+    unlinked = []
+    if store is not None:
+        try:
+            async for batch in _run_batches(store, run_scope, after=after):
+                for run in batch:
+                    reason = _unlinked_reason(run, questions, chat.session_id)
+                    if reason is not None:
+                        unlinked.append({**run, "_reason": reason})
+                if len(unlinked) > limit:
+                    break
+        except Exception:
+            observation_available = False
+    next_cursor = None
+    if len(unlinked) > limit:
+        last = unlinked[limit - 1]
+        next_cursor = _encode_session_cursor(
+            "unlinked",
+            run_scope,
+            (last["started_at"].isoformat(), last["run_id"]),
+        )
     items = [
         UnlinkedRun(
             obs_run_id=run["run_id"],
@@ -797,6 +945,7 @@ async def session_unlinked_runs(
             "available" if observation_available else "unavailable"
         ),
         items=items,
-        has_more=len(unlinked) > limit,
+        has_more=next_cursor is not None,
+        next_cursor=next_cursor,
         generated_at=datetime.now(timezone.utc),
     )

@@ -1137,10 +1137,6 @@ async def _assert_run_projection(store, run_id, started, ended):
 async def test_manual_inbox_to_mysql_projection_and_authorized_run_list(
     monkeypatch,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     connection = DatabaseConnection(_test_db_config())
     await connection.connect()
     try:
@@ -1411,10 +1407,6 @@ async def test_source_tool_snapshot_asset_reaches_authorized_mysql_api(
     monkeypatch,
     tmp_path,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     connection = DatabaseConnection(_test_db_config())
     await connection.connect()
     try:
@@ -1601,10 +1593,6 @@ async def _emit_mcp_tool_snapshot_assets(monkeypatch):
 async def test_mcp_tool_and_server_snapshot_assets_reach_authorized_mysql_api(
     monkeypatch,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     connection = DatabaseConnection(_test_db_config())
     await connection.connect()
     try:
@@ -1689,10 +1677,6 @@ async def test_mcp_tool_and_server_snapshot_assets_reach_authorized_mysql_api(
 async def test_mysql_approval_continuation_keeps_one_run_and_links_attempts(
     monkeypatch,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     connection = DatabaseConnection(_test_db_config())
     await connection.connect()
     try:
@@ -1939,10 +1923,6 @@ async def _read_event_pages(client, run_id, *, view="events", limit=17):
 
 @pytest.mark.asyncio
 async def test_mysql_event_api_pages_more_than_one_event_array(monkeypatch):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     connection = DatabaseConnection(_test_db_config())
     await connection.connect()
     try:
@@ -1974,7 +1954,6 @@ async def test_mysql_event_api_pages_more_than_one_event_array(monkeypatch):
             transport=httpx.ASGITransport(app=api),
             base_url="http://agentobs.test",
         ) as client:
-            monkeypatch.delenv("SWE_AGENTOBS_CURSOR_SECRET")
             unpaged = await client.get(
                 f"/agent-observability/runs/{run_id}",
                 headers={
@@ -1985,10 +1964,6 @@ async def test_mysql_event_api_pages_more_than_one_event_array(monkeypatch):
             )
             assert unpaged.status_code == 200, unpaged.text
             assert unpaged.json()["spans_next_cursor"] is None
-            monkeypatch.setenv(
-                "SWE_AGENTOBS_CURSOR_SECRET",
-                "integration-cursor-secret-at-least-32",
-            )
             pages = await _read_event_pages(client, run_id)
             links = await _read_event_pages(
                 client,
@@ -2897,10 +2872,6 @@ def _assert_retry_recovery_detail(detail, link_pages):
 async def test_mysql_performance_counts_logical_calls_separately_from_attempts(
     monkeypatch,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     started_at, run_id, records = await _emit_successful_model_request_records(
         monkeypatch,
     )
@@ -3011,10 +2982,6 @@ async def test_mysql_performance_counts_logical_calls_separately_from_attempts(
 async def test_mysql_late_subagent_terminal_does_not_reopen_root_run(
     monkeypatch,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     connection = DatabaseConnection(_test_db_config())
     await connection.connect()
     try:

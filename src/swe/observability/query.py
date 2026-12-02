@@ -1,14 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Authorized run-list query and tamper-evident pagination cursors."""
+"""Authorized observability queries and pagination."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
 import json
 import math
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
@@ -714,16 +712,6 @@ async def business_population(
     )
 
 
-def _cursor_secret() -> bytes:
-    secret = os.environ.get("SWE_AGENTOBS_CURSOR_SECRET", "")
-    if len(secret.encode()) < 32:
-        raise HTTPException(
-            status_code=503,
-            detail="Observability cursor key unavailable",
-        )
-    return secret.encode()
-
-
 def _encode_evidence_cursor(
     *,
     evidence_ref: str,
@@ -733,7 +721,7 @@ def _encode_evidence_cursor(
 ) -> str:
     body = json.dumps(
         {
-            "v": 1,
+            "v": 2,
             "evidence_ref": evidence_ref,
             "offset": offset,
             "content_digest": content_digest,
@@ -742,8 +730,7 @@ def _encode_evidence_cursor(
         sort_keys=True,
         separators=(",", ":"),
     ).encode()
-    signature = hmac.new(_cursor_secret(), body, hashlib.sha256).digest()
-    return base64.urlsafe_b64encode(body + signature).decode().rstrip("=")
+    return base64.urlsafe_b64encode(body).decode().rstrip("=")
 
 
 def _decode_evidence_cursor(
@@ -751,13 +738,13 @@ def _decode_evidence_cursor(
     authority: dict[str, Any],
 ) -> tuple[str, int, str]:
     try:
-        packed = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
-        body, signature = packed[:-32], packed[-32:]
-        expected = hmac.new(_cursor_secret(), body, hashlib.sha256).digest()
-        if not hmac.compare_digest(signature, expected):
-            raise ValueError("bad signature")
+        body = base64.b64decode(
+            cursor + "=" * (-len(cursor) % 4),
+            altchars=b"-_",
+            validate=True,
+        )
         payload = json.loads(body)
-        if payload.get("v") != 1 or payload.get("authority") != authority:
+        if payload.get("v") != 2 or payload.get("authority") != authority:
             raise ValueError("authority changed")
         evidence_ref = payload.get("evidence_ref")
         offset = payload.get("offset")
@@ -806,7 +793,7 @@ def _encode_cursor(
     )
     body = json.dumps(
         {
-            "v": 1,
+            "v": 2,
             **cursor_value,
             "run_id": run_id,
             "scope": scope,
@@ -814,8 +801,7 @@ def _encode_cursor(
         sort_keys=True,
         separators=(",", ":"),
     ).encode()
-    signature = hmac.new(_cursor_secret(), body, hashlib.sha256).digest()
-    return base64.urlsafe_b64encode(body + signature).decode().rstrip("=")
+    return base64.urlsafe_b64encode(body).decode().rstrip("=")
 
 
 def _decode_cursor(
@@ -823,33 +809,33 @@ def _decode_cursor(
     expected_authority: dict[str, Any],
 ) -> tuple[datetime | int, str, dict[str, Any]]:
     try:
-        packed = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
-        body, signature = packed[:-32], packed[-32:]
-        if not hmac.compare_digest(
-            signature,
-            hmac.new(_cursor_secret(), body, hashlib.sha256).digest(),
-        ):
-            raise ValueError("bad signature")
+        body = base64.b64decode(
+            cursor + "=" * (-len(cursor) % 4),
+            altchars=b"-_",
+            validate=True,
+        )
         payload = json.loads(body)
         scope = payload.get("scope")
-        if payload.get("v") != 1 or not isinstance(scope, dict):
+        if payload.get("v") != 2 or not isinstance(scope, dict):
             raise ValueError("scope changed")
         if any(
             scope.get(key) != value
             for key, value in expected_authority.items()
         ):
             raise ValueError("authorization changed")
-        if "duration_us" in payload:
-            sort_value: datetime | int = int(payload["duration_us"])
+        if expected_authority.get("sort_by") == "duration_us":
+            sort_value: datetime | int = payload["duration_us"]
+            if type(sort_value) is not int or not 0 <= sort_value <= 2**63 - 1:
+                raise ValueError("invalid duration")
         else:
             sort_value = datetime.fromisoformat(payload["started_at"])
             if sort_value.tzinfo is not None:
                 sort_value = sort_value.astimezone(timezone.utc).replace(
                     tzinfo=None,
                 )
-        run_id = str(payload["run_id"])
-        if len(run_id) != 36:
-            raise ValueError("invalid run ID")
+        run_id = payload["run_id"]
+        if not isinstance(run_id, str) or str(UUID(run_id)) != run_id:
+            raise ValueError("invalid cursor identity")
         return sort_value, run_id, scope
     except HTTPException:
         raise
@@ -872,25 +858,6 @@ def _run_filters(
     cursor_scope: dict[str, Any],
     has_cursor: bool,
 ) -> dict[str, Any]:
-    if (
-        sum(value is not None for value in (run_id, attempt_id, session_id))
-        > 1
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Choose one exact Run, Attempt, or Session identity",
-        )
-    for identity in (run_id, attempt_id):
-        if identity is not None:
-            try:
-                UUID(identity)
-            except ValueError as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Invalid execution identity",
-                ) from exc
-    if session_id is not None and not session_id:
-        raise HTTPException(status_code=400, detail="Invalid session identity")
     filters: dict[str, Any] = {
         "run_id": run_id,
         "attempt_id": attempt_id,
@@ -909,6 +876,50 @@ def _run_filters(
                 )
             if value is None:
                 filters[key] = cursor_scope.get(key)
+    if (
+        sum(
+            filters[key] is not None
+            for key in ("run_id", "attempt_id", "session_id")
+        )
+        > 1
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Choose one exact Run, Attempt, or Session identity",
+        )
+    try:
+        for key in ("run_id", "attempt_id"):
+            value = filters[key]
+            if value is not None:
+                UUID(value)
+        for key, max_size in (("session_id", 1024), ("agent_id", 256)):
+            value = filters[key]
+            if value is not None and (
+                not isinstance(value, str) or not 0 < len(value) <= max_size
+            ):
+                raise ValueError
+        status = filters["status"]
+        if status is not None and status not in (
+            "accepted",
+            "running",
+            "waiting_approval",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "timed_out",
+            "rejected",
+        ):
+            raise ValueError
+        duration = filters["min_duration_ms"]
+        if duration is not None and (
+            type(duration) is not int or not 0 <= duration <= 31_536_000_000
+        ):
+            raise ValueError
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid execution filter",
+        ) from exc
     return filters
 
 
@@ -949,10 +960,12 @@ async def list_runs(
     sort_by: str = Query("started_at", pattern="^(started_at|duration_us)$"),
 ) -> RunListResponse:
     sources = _authorized_sources(request, source_id)
-    _cursor_secret()
     authority = {
+        "kind": "runs",
         "role": request.headers.get("X-User-Role", "").strip().lower(),
         "sources": sources,
+        "tenant_id": _request_tenant_id(request),
+        "sort_by": sort_by,
     }
     decoded = _decode_cursor(cursor, authority) if cursor else None
     cursor_scope = decoded[2] if decoded else {}
@@ -1041,16 +1054,22 @@ def _run_list_response(
 
 
 def _run_list_window(start, end, cursor_scope, *, has_cursor):
-    start_at = start or (
-        datetime.fromisoformat(cursor_scope["start"])
-        if cursor_scope
-        else datetime.now(timezone.utc) - timedelta(hours=24)
-    )
-    end_at = end or (
-        datetime.fromisoformat(cursor_scope["end"])
-        if cursor_scope
-        else datetime.now(timezone.utc)
-    )
+    try:
+        start_at = start or (
+            datetime.fromisoformat(cursor_scope["start"])
+            if cursor_scope
+            else datetime.now(timezone.utc) - timedelta(hours=24)
+        )
+        end_at = end or (
+            datetime.fromisoformat(cursor_scope["end"])
+            if cursor_scope
+            else datetime.now(timezone.utc)
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid run cursor window",
+        ) from exc
     if has_cursor:
         _check_cursor_window(start, end, cursor_scope)
     if start_at.tzinfo is None or end_at.tzinfo is None:
@@ -1260,8 +1279,10 @@ async def run_detail(
         ) from exc
     sources = _authorized_sources(request, None)
     authority = {
+        "kind": "spans",
         "role": role,
         "sources": sources,
+        "tenant_id": _request_tenant_id(request),
         "run_id": run_id,
         "attempt_id": attempt_id,
     }
@@ -1346,8 +1367,10 @@ async def search_run_spans(
         )
     sources = _authorized_sources(request, None)
     authority = {
+        "kind": "span-search",
         "role": role,
         "sources": sources,
+        "tenant_id": _request_tenant_id(request),
         "run_id": run_id,
         "attempt_id": attempt_id,
         "q": normalized_query,
@@ -1446,8 +1469,10 @@ async def run_events(
         ) from exc
     sources = _authorized_sources(request, None)
     authority = {
+        "kind": "events",
         "role": role,
         "sources": sources,
+        "tenant_id": _request_tenant_id(request),
         "run_id": run_id,
         "span_id": span_id,
         "view": view,
@@ -2352,17 +2377,40 @@ def _model_io_missing_reason(
     return {"status": "not_saved", "reason": "unknown"}
 
 
+async def _authorized_model_chat(request, workspace, chat_id, session_id):
+    from ..app.runner.api import _authorize_chat
+
+    chat = await workspace.chat_manager.get_chat(chat_id)
+    if chat is None or chat.id != chat_id or chat.session_id != session_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        _authorize_chat(request, chat, workspace)
+    except HTTPException as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    return chat
+
+
 @router.get("/runs/{run_id}/spans/{span_id}/model-io")
-async def span_model_io(  # pylint: disable=too-many-statements
+async def span_model_io(
     run_id: str,
     span_id: str,
     request: Request,
     response: Response,
     direction: Literal["input", "output"] = Query(...),
 ):
-    """Read a model snapshot after rechecking its Run and current Chat."""
+    response.headers["Cache-Control"] = "no-store"
+    result, _ = await _read_span_model_io(request, run_id, span_id, direction)
+    return result
+
+
+async def _read_span_model_io(  # pylint: disable=too-many-statements
+    request,
+    run_id,
+    span_id,
+    direction,
+):
     from ..app.conversation_storage.runtime import resolved_scope
-    from ..app.runner.api import _authorize_chat, get_workspace
+    from ..app.runner.api import get_workspace
     from ..content.store import (
         ContentIdentityMismatch,
         ContentScope,
@@ -2372,7 +2420,6 @@ async def span_model_io(  # pylint: disable=too-many-statements
     )
     from .identity import same_tenant_scope
 
-    response.headers["Cache-Control"] = "no-store"
     _require_observability_reader(request)
     try:
         UUID(run_id)
@@ -2407,7 +2454,10 @@ async def span_model_io(  # pylint: disable=too-many-statements
         return value.decode("utf-8") if isinstance(value, bytes) else value
 
     try:
-        workspace = await get_workspace(request)
+        workspace = await get_workspace(
+            request,
+            agent_id=text(run.get("agent_key")),
+        )
         scope = resolved_scope(
             workspace,
             service_unit_id=text(run.get("service_unit_key")),
@@ -2426,14 +2476,14 @@ async def span_model_io(  # pylint: disable=too-many-statements
         ):
             raise KeyError("scope mismatch")
         chat_id = text(run.get("chat_key"))
-        chat = await workspace.chat_manager.get_chat(chat_id)
-        if (
-            chat is None
-            or chat.id != chat_id
-            or chat.session_id != text(run.get("session_key"))
-        ):
-            raise KeyError("chat missing")
-        _authorize_chat(request, chat, workspace)
+        session_id = text(run.get("session_key"))
+        chat = await _authorized_model_chat(
+            request,
+            workspace,
+            chat_id,
+            session_id,
+        )
+        owner = chat.user_id
     except Exception as exc:
         raise HTTPException(status_code=404, detail="Not found") from exc
     started_at = _population_time(span.get("started_at"))
@@ -2454,21 +2504,23 @@ async def span_model_io(  # pylint: disable=too-many-statements
         occurred_at=started_at,
     )
     content_store = get_content_store()
+    unavailable = {"status": "unavailable", "reason": "storage_unavailable"}
     if content_store is None:
-        return {"status": "unavailable", "reason": "storage_unavailable"}
+        return unavailable, None
     try:
         payload = await content_store.read_model(document)
     except ContentIdentityMismatch as exc:
         raise HTTPException(status_code=404, detail="Not found") from exc
     except ContentUnavailable:
-        return {"status": "unavailable", "reason": "storage_unavailable"}
-    current_chat = await workspace.chat_manager.get_chat(chat_id)
-    if current_chat is None or current_chat != chat:
+        return unavailable, None
+    current_chat = await _authorized_model_chat(
+        request,
+        workspace,
+        chat_id,
+        session_id,
+    )
+    if current_chat.user_id != owner:
         raise HTTPException(status_code=404, detail="Not found")
-    try:
-        _authorize_chat(request, current_chat, workspace)
-    except HTTPException as exc:
-        raise HTTPException(status_code=404, detail="Not found") from exc
     capture = span.get("model_io_capture")
     # 输入与输出分别记录状态；旧数据退回总体状态。
     state = span.get(f"model_io_{direction}_state") or span.get(
@@ -2479,11 +2531,14 @@ async def span_model_io(  # pylint: disable=too-many-statements
             "status": "available",
             "payload": payload,
             "model_io_state": state,
-        }
-    return _model_io_missing_reason(
-        capture,
-        state,
-        _population_time(span.get("ended_at")),
+        }, (workspace, chat_id, session_id, owner)
+    return (
+        _model_io_missing_reason(
+            capture,
+            state,
+            _population_time(span.get("ended_at")),
+        ),
+        None,
     )
 
 
@@ -2501,42 +2556,39 @@ async def span_model_io_media(
     import mimetypes
     from ..app.chat_uploads import read_owned_upload
     from ..app.file_manager_execution import run_file_manager_read
-    from ..app.runner.api import _authorize_chat, get_workspace
     from .model_media import contains_media_reference
 
-    result = await span_model_io(run_id, span_id, request, response, direction)
-    if result.get("status") != "available" or not contains_media_reference(
-        result.get("payload"), reference
+    result, context = await _read_span_model_io(
+        request,
+        run_id,
+        span_id,
+        direction,
+    )
+    if context is None or not contains_media_reference(
+        result.get("payload"),
+        reference,
     ):
         raise HTTPException(status_code=404, detail="Not found")
-    store = request.app.state.agent_observability_store
-    run = await store.get_run(
-        service_unit_id=service_unit_id(),
-        run_id=run_id,
-        source_ids=_authorized_sources(request, None),
-        tenant_id=_request_tenant_id(request),
-    )
+    workspace, chat_id, session_id, owner = context
     try:
-        workspace = await get_workspace(request)
-        chat_key = run["chat_key"]
-        chat_id = (
-            chat_key.decode("utf-8")
-            if isinstance(chat_key, bytes)
-            else chat_key
-        )
-        chat = await workspace.chat_manager.get_chat(chat_id)
-        if chat is None or not chat.user_id:
+        if not owner:
             raise ValueError("Chat missing")
-        _authorize_chat(request, chat, workspace)
         data = await run_file_manager_read(
-            read_owned_upload, Path(reference), workspace, chat.user_id
+            read_owned_upload,
+            Path(reference),
+            workspace,
+            owner,
         )
         if data is None or len(data) > 10 * 1024 * 1024:
             raise ValueError("Unverified upload")
-        current_chat = await workspace.chat_manager.get_chat(chat_id)
-        if current_chat is None or current_chat != chat:
+        current_chat = await _authorized_model_chat(
+            request,
+            workspace,
+            chat_id,
+            session_id,
+        )
+        if current_chat.user_id != owner:
             raise ValueError("Chat changed")
-        _authorize_chat(request, current_chat, workspace)
         file_response = Response(
             content=data,
             media_type=mimetypes.guess_type(reference)[0]
@@ -2583,6 +2635,7 @@ async def span_evidence(
         "kind": "evidence_content",
         "role": role,
         "sources": sources,
+        "tenant_id": _request_tenant_id(request),
         "run_id": run_id,
         "span_id": span_id,
         "max_bytes": max_bytes,
@@ -2697,6 +2750,7 @@ async def run_assets(
         "kind": "assets",
         "role": role,
         "sources": sources,
+        "tenant_id": _request_tenant_id(request),
         "run_id": run_id,
         "span_id": span_id,
     }

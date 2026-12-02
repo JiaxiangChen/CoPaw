@@ -44,10 +44,6 @@ async def test_admitted_question_evidence_reads_committed_session_with_source_au
 ):
     # Keep the authorization checks in the same committed-session scenario.
     # pylint: disable=too-many-statements
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-evidence-secret-at-least-32",
-    )
     chat_id, question_id = str(uuid4()), str(uuid4())
     session = SafeJSONSession(str(tmp_path / "sessions"))
     manager = ChatManager(repo=JsonChatRepository(tmp_path / "chats.json"))
@@ -348,10 +344,6 @@ async def test_tool_and_assistant_evidence_survive_archive_and_restart(
         lambda *_: True,
     )
 
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-evidence-secret-at-least-32",
-    )
     chat_id = str(uuid4())
     session = SafeJSONSession(str(tmp_path / "sessions"))
     manager = ChatManager(repo=JsonChatRepository(tmp_path / "chats.json"))

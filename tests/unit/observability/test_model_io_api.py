@@ -64,7 +64,8 @@ async def api(monkeypatch):
         chat_manager=chat_manager,
     )
 
-    async def get_workspace(_request):
+    async def get_workspace(_request, agent_id=None):
+        assert agent_id == "agent"
         return workspace
 
     monkeypatch.setattr(runner_api, "get_workspace", get_workspace)
@@ -135,6 +136,40 @@ async def test_model_io_public_authorization_and_deleted_chat(api):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["input", "output"])
+async def test_model_io_allows_chat_updates_during_cross_agent_read(
+    api,
+    direction,
+):
+    chat = api.chat_manager.get_chat.return_value
+    api.chat_manager.get_chat.side_effect = [
+        chat,
+        SimpleNamespace(**vars(chat), name="改名后的会话", updated_at=api.now),
+    ]
+    response = await api.client.get(
+        api.path.replace("direction=input", f"direction={direction}"),
+        headers={"X-User-Role": "manager", "X-Agent-Id": "other-agent"},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "available"
+
+
+@pytest.mark.asyncio
+async def test_model_io_rejects_session_change_after_snapshot_read(api):
+    chat = api.chat_manager.get_chat.return_value
+    api.chat_manager.get_chat.side_effect = [
+        chat,
+        SimpleNamespace(**{**vars(chat), "session_id": "another-session"}),
+    ]
+    response = await api.client.get(
+        api.path,
+        headers={"X-User-Role": "manager"},
+    )
+    assert response.status_code == 404
+    api.content_store.read_model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_model_io_missing_and_backend_failure_states(api):
     from swe.content.store import ContentUnavailable
 
@@ -171,7 +206,9 @@ async def test_model_io_missing_and_backend_failure_states(api):
 
 @pytest.mark.asyncio
 async def test_media_read_rechecks_chat_and_limits_reference(
-    api, tmp_path, monkeypatch
+    api,
+    tmp_path,
+    monkeypatch,
 ):
     media_dir = tmp_path / "media" / "chat-uploads" / ("a" * 32)
     media_dir.mkdir(parents=True)
@@ -181,7 +218,7 @@ async def test_media_read_rechecks_chat_and_limits_reference(
     outside.write_bytes(b"private")
     api.workspace.workspace_dir = str(tmp_path)
     api.content_store.read_model.return_value = {
-        "messages": [{"type": "image", "media_reference": str(image)}]
+        "messages": [{"type": "image", "media_reference": str(image)}],
     }
     path = api.path.replace("model-io?", "model-io/media?")
     headers = {"X-User-Role": "manager"}
@@ -197,6 +234,9 @@ async def test_media_read_rechecks_chat_and_limits_reference(
     monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
     monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
     sign_upload_owner(image, api.workspace, "user")
+    chat = api.chat_manager.get_chat.return_value
+    renamed = SimpleNamespace(**vars(chat), name="附件读取期间改名")
+    api.chat_manager.get_chat.side_effect = [chat, chat, renamed]
     response = await api.client.get(
         path,
         params={"direction": "input", "reference": str(image)},
@@ -204,6 +244,7 @@ async def test_media_read_rechecks_chat_and_limits_reference(
     )
     assert response.status_code == 200
     assert response.content == b"image"
+    api.chat_manager.get_chat.side_effect = None
     assert response.headers["cache-control"] == "no-store"
     api.chat_manager.get_chat.return_value.user_id = "other"
     assert (

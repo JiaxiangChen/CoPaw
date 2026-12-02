@@ -479,6 +479,9 @@ function ObservabilityView({
                   const query = new URLSearchParams(
                     embedded ? { hideMenu: "true" } : {},
                   );
+                  if (detail.run.agent_key) {
+                    query.set("agent_id", detail.run.agent_key);
+                  }
                   if (detail.run.root_question_key) {
                     query.set("focus", detail.run.root_question_key);
                   }

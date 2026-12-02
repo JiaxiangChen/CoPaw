@@ -450,6 +450,11 @@ it("loads span evidence only on the detail tab and switches spans", async () => 
               },
             ],
           }
+        : p.includes("/ancestors")
+        ? {
+            items: [span(p.includes("/s1/") ? "s1" : "s2")],
+            quality: "complete",
+          }
         : p.includes("attempt_id=")
         ? { spans: [span("s1"), span("s2")], spans_next_cursor: null }
         : { run, attempts: [attempt] },
@@ -462,6 +467,7 @@ it("loads span evidence only on the detail tab and switches spans", async () => 
   expect(await screen.findByText('"first"')).toBeInTheDocument();
   fireEvent.click(screen.getByText("s2"));
   expect(screen.queryByText('"first"')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "正文证据" }));
   expect(await screen.findByText('"second"')).toBeInTheDocument();
 });
 it("shows history with capture off and opens the embedded detail", async () => {
@@ -1915,7 +1921,9 @@ it("marks backend error conditions and identifies unlisted span types", async ()
         .backgroundColor,
     ).toBe("rgb(224, 77, 107)");
   }
-  const timeout = screen.getByText("timeout").closest<HTMLElement>('[role="treeitem"]')!;
+  const timeout = screen
+    .getByText("timeout")
+    .closest<HTMLElement>('[role="treeitem"]')!;
   expect(within(timeout).queryByText("异常")).not.toBeInTheDocument();
   const other = screen.getByRole("treeitem", { name: /other/ });
   expect(

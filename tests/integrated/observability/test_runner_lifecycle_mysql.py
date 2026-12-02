@@ -887,10 +887,6 @@ async def test_model_failure_projects_through_mysql_and_authorized_api(
     monkeypatch,
     failure_mode,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "runner-integration-secret-at-least-32",
-    )
     records, run_id = await _emit_model_failure_records(
         monkeypatch,
         failure_mode,
@@ -973,10 +969,6 @@ async def test_model_failure_projects_through_mysql_and_authorized_api(
 async def test_run_without_model_span_keeps_usage_summary_unknown(
     monkeypatch,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "runner-integration-secret-at-least-32",
-    )
     sink = StringIO()
     emitter = JsonlEmitter(stream=sink)
     observer = Observability(emitter)
@@ -1035,10 +1027,6 @@ async def test_runner_admission_settlement_emits_and_projects_one_run(
 ):
     monkeypatch.setenv("SWE_ALLOW_MISSING_TRACE_SDK", "true")
     monkeypatch.setenv("SWE_AGENTOBS_ENABLED", "true")
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "runner-integration-secret-at-least-32",
-    )
 
     from swe.observability import runner_lifecycle
 
@@ -1143,10 +1131,6 @@ async def test_real_agent_runner_question_emits_and_projects_one_run(
 ):
     monkeypatch.setenv("SWE_ALLOW_MISSING_TRACE_SDK", "true")
     monkeypatch.setenv("SWE_AGENTOBS_ENABLED", "true")
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "runner-integration-secret-at-least-32",
-    )
 
     from swe.app.answer_turn.models import TurnIdentity
     from swe.app.runner.runner import AgentRunner

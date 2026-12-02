@@ -111,10 +111,6 @@ def _event(
 async def test_exact_run_and_attempt_queries_include_historical_records(
     monkeypatch,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "historical-run-query-cursor-secret-at-least-32",
-    )
     connection = DatabaseConnection(_test_db_config())
     await connection.connect()
     try:

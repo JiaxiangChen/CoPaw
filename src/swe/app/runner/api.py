@@ -757,11 +757,11 @@ def _message_sort_key(message: ChatMessage) -> tuple[int, datetime]:
     return (1, datetime.max.replace(tzinfo=timezone.utc))
 
 
-async def get_workspace(request: Request):
+async def get_workspace(request: Request, agent_id: str | None = None):
     """Get the workspace for the active agent."""
     from ..agent_context import get_agent_for_request
 
-    return await get_agent_for_request(request)
+    return await get_agent_for_request(request, agent_id=agent_id)
 
 
 async def get_chat_manager(

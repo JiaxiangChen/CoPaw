@@ -643,8 +643,7 @@ def test_manager_cannot_expand_source_scope_and_admin_can_be_explicit():
     ]
 
 
-def test_cursor_is_signed_and_bound_to_authorized_filters(monkeypatch):
-    monkeypatch.setenv("SWE_AGENTOBS_CURSOR_SECRET", "x" * 40)
+def test_cursor_validates_format_and_current_filters():
     scope = {"role": "manager", "sources": ["source-a"], "window": "24h"}
     from datetime import datetime, timezone
 
@@ -652,7 +651,7 @@ def test_cursor_is_signed_and_bound_to_authorized_filters(monkeypatch):
     assert _decode_cursor(token, scope)[1]
     duration_scope = {**scope, "sort_by": "duration_us"}
     duration_token = _encode_cursor(1200, str(uuid4()), duration_scope)
-    assert _decode_cursor(duration_token, scope)[0] == 1200
+    assert _decode_cursor(duration_token, duration_scope)[0] == 1200
     with pytest.raises(HTTPException) as error:
         _decode_cursor(token, {**scope, "sources": ["source-b"]})
     assert error.value.status_code == 400
@@ -1344,10 +1343,6 @@ async def test_span_evidence_continues_redacted_message_chunks(
 
     from swe.observability.store import ObservabilityStore
 
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "evidence-test-secret-at-least-32-bytes",
-    )
     run_id, span_id = str(uuid4()), str(uuid4())
     safe_message = {
         "id": "message-1",
@@ -1492,10 +1487,6 @@ async def test_span_evidence_continues_redacted_message_chunks(
 async def test_many_long_evidence_items_keep_continuation_cursors(monkeypatch):
     from swe.observability.store import ObservabilityStore
 
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "evidence-test-secret-at-least-32-bytes",
-    )
     store = ObservabilityStore(SimpleNamespace())
     store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
     store.list_span_evidence_refs = AsyncMock(
@@ -1807,10 +1798,6 @@ async def test_run_assets_cursor_is_signed_and_bound_to_scope(monkeypatch):
     from datetime import datetime, timezone
     from swe.observability.store import ObservabilityStore
 
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "asset-cursor-secret-at-least-32-bytes",
-    )
     store = ObservabilityStore(SimpleNamespace())
     store.get_run = AsyncMock(return_value={"run_id": str(uuid4())})
     occurred_at = datetime(2026, 11, 17, tzinfo=timezone.utc)

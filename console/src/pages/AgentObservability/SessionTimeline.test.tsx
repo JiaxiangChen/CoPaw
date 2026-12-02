@@ -151,7 +151,7 @@ it("returns to the first page after a focus jump", async () => {
   );
 });
 
-it("pages the timeline with the signed cursor", async () => {
+it("pages the timeline with the returned cursor", async () => {
   mockApi({ next_cursor: "cursor-1" });
   mount();
   await screen.findByText("第 1 轮");
@@ -189,7 +189,7 @@ it("shows unlinked runs separately", async () => {
             },
           ],
         })
-      : Promise.resolve(page),
+      : Promise.resolve({ ...page, unlinked_run_count: 1 }),
   );
   mount();
   expect(
@@ -268,4 +268,21 @@ it("reports a missing chat", async () => {
   request.mockRejectedValue(Object.assign(new Error(), { status: 404 }));
   mount();
   expect(await screen.findByText("未找到此会话")).toBeInTheDocument();
+});
+
+it("keeps the target Agent on focused and filtered requests", async () => {
+  mockApi({ diagnostics_status: "partial" });
+  mount(
+    "/agent-observability/sessions/chat-1?agent_id=agent-b&focus=q1&hideMenu=true",
+  );
+  expect(await screen.findByText(/部分轮次的观测记录缺失/)).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith(
+    expect.stringContaining("agent_id=agent-b"),
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: "只看有异常" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      expect.stringMatching(/agent_id=agent-b.*anomaly=true/),
+    ),
+  );
 });

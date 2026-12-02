@@ -45,7 +45,7 @@ type TurnItem = {
 type TurnPage = {
   chat: SessionItem;
   observation_status: "available" | "unavailable";
-  diagnostics_status: "available" | "unavailable" | "truncated";
+  diagnostics_status: "available" | "unavailable" | "truncated" | "partial";
   items: TurnItem[];
   next_cursor: string | null;
   total_turn_count: number;
@@ -65,7 +65,7 @@ type UnlinkedRun = {
 type UnlinkedRuns = {
   observation_status: string;
   items: UnlinkedRun[];
-  has_more?: boolean;
+  next_cursor?: string | null;
 };
 
 const BUSINESS_LABEL: Record<string, string> = {
@@ -94,6 +94,7 @@ const ANOMALY_LABEL: Record<string, string> = {
   hook_failure: "Hook 异常",
   guard_failure: "Guard 异常",
   run_failed: "执行失败",
+  subagent_failure: "子代理失败",
 };
 const REASON_LABEL: Record<string, string> = {
   unmatched_question: "问题标识不匹配",
@@ -108,7 +109,12 @@ export default function SessionTimeline() {
   const manager = useIframeStore((s) => s.manager);
   const admin = useIframeStore((s) => s.isSuperManager);
   const selectedAgent = useAgentStore((s) => s.selectedAgent);
+  const { chatId } = useParams();
+  const { search } = useLocation();
+  const agentId = new URLSearchParams(search).get("agent_id");
   const scopeKey = JSON.stringify([
+    chatId,
+    agentId,
     source,
     userId,
     manager,
@@ -136,11 +142,16 @@ function TimelineView({
   const navigate = useNavigate();
   const params = new URLSearchParams(location.search);
   const embedded = params.get("hideMenu") === "true" ? "?hideMenu=true" : "";
+  const agentId = params.get("agent_id") || "";
   const anomaly = params.get("anomaly") === "true";
   const focus = params.get("focus") || "";
   const cursor = params.get("cursor") || "";
   const [page, setPage] = useState<TurnPage | null>(null);
   const [unlinked, setUnlinked] = useState<UnlinkedRuns | null>(null);
+  const [unlinkedCursor, setUnlinkedCursor] = useState("");
+  const [unlinkedLoading, setUnlinkedLoading] = useState(false);
+  const [unlinkedError, setUnlinkedError] = useState(false);
+  const [unlinkedRetry, setUnlinkedRetry] = useState(0);
   const [error, setError] = useState<
     "missing" | "invalid" | "forbidden" | "unavailable" | null
   >(null);
@@ -149,9 +160,9 @@ function TimelineView({
     if (!allowed || !chatId) return;
     let active = true;
     setPage(null);
-    setUnlinked(null);
     setError(null);
     const query = new URLSearchParams({ limit: "50" });
+    if (agentId) query.set("agent_id", agentId);
     if (anomaly) query.set("anomaly", "true");
     if (focus) query.set("focus", focus);
     if (cursor) query.set("cursor", cursor);
@@ -172,20 +183,46 @@ function TimelineView({
             : "unavailable",
         );
       });
-    request<UnlinkedRuns>(`${base}/unlinked-runs?limit=100`)
-      .then((value) => {
-        if (active) setUnlinked(value);
-      })
-      .catch(() => {});
     return () => {
       active = false;
     };
-  }, [allowed, anomaly, chatId, cursor, focus, retry]);
-  const updateQuery = (next: URLSearchParams) =>
+  }, [agentId, allowed, anomaly, chatId, cursor, focus, retry]);
+  const hasUnlinked = (page?.unlinked_run_count ?? 0) > 0;
+  useEffect(() => {
+    if (!allowed || !chatId || !hasUnlinked) return;
+    let active = true;
+    setUnlinkedLoading(true);
+    setUnlinkedError(false);
+    const query = new URLSearchParams({ limit: "100" });
+    if (agentId) query.set("agent_id", agentId);
+    if (unlinkedCursor) query.set("cursor", unlinkedCursor);
+    const base = `/agent-observability/sessions/${encodeURIComponent(chatId)}`;
+    request<UnlinkedRuns>(`${base}/unlinked-runs?${query}`)
+      .then((value) => {
+        if (!active) return;
+        if (value.observation_status === "unavailable") {
+          setUnlinkedError(true);
+          return;
+        }
+        setUnlinked(value);
+      })
+      .catch(() => {
+        if (active) setUnlinkedError(true);
+      })
+      .finally(() => {
+        if (active) setUnlinkedLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [agentId, allowed, chatId, hasUnlinked, unlinkedCursor, unlinkedRetry]);
+  const updateQuery = (next: URLSearchParams) => {
+    if (agentId) next.set("agent_id", agentId);
     navigate({
       pathname: `/agent-observability/sessions/${encodeURIComponent(chatId)}`,
       search: next.toString(),
     });
+  };
   const goToTurn = (questionId: string) => {
     const next = new URLSearchParams();
     if (embedded) next.set("hideMenu", "true");
@@ -199,7 +236,8 @@ function TimelineView({
   // 诊断明细缺失或截断时，空结果不能表述成“没有异常”。
   const diagnosticsIncomplete =
     page?.diagnostics_status === "unavailable" ||
-    page?.diagnostics_status === "truncated";
+    page?.diagnostics_status === "truncated" ||
+    page?.diagnostics_status === "partial";
   if (!allowed)
     return (
       <main className={styles.page}>
@@ -216,12 +254,25 @@ function TimelineView({
       </p>
       {error === "missing" ? (
         <div className={styles.state}>
-          <p>未找到此会话</p>
+          <p>{agentId ? "无法打开该 Agent 的会话" : "未找到此会话"}</p>
           {back}
         </div>
       ) : error === "invalid" ? (
         <div className={styles.state}>
           <p>请求参数无效</p>
+          {cursor && (
+            <Button
+              onClick={() => {
+                const first = new URLSearchParams(location.search);
+                first.delete("cursor");
+                first.delete("previous");
+                first.delete("focus");
+                updateQuery(first);
+              }}
+            >
+              回到第一页
+            </Button>
+          )}
           {back}
         </div>
       ) : error === "forbidden" ? (
@@ -262,6 +313,13 @@ function TimelineView({
                 message="观测明细暂不可用，异常筛选结果可能不完整。"
               />
             )}
+          {page.diagnostics_status === "partial" && (
+            <Alert
+              type="warning"
+              showIcon
+              message="部分轮次的观测记录缺失或尚未齐全，异常筛选结果可能不完整。"
+            />
+          )}
           {page.diagnostics_status === "truncated" && (
             <Alert
               type="warning"
@@ -393,7 +451,7 @@ function TimelineView({
           )}
           <div className={styles.pagination}>
             <Button
-              disabled={!focus || params.has("previous") || Boolean(cursor)}
+              disabled={!focus && !cursor}
               onClick={() => {
                 const next = new URLSearchParams(location.search);
                 next.delete("focus");
@@ -431,7 +489,7 @@ function TimelineView({
               下一页
             </Button>
           </div>
-          {unlinked && unlinked.items.length > 0 && (
+          {hasUnlinked && (
             <section
               className={styles.unlinked}
               aria-label="未关联到轮次的执行"
@@ -439,10 +497,9 @@ function TimelineView({
               <h2>未关联到轮次的执行</h2>
               <p className={styles.muted}>
                 这些 Run 能确认属于当前 Chat，但无法关联到已留存的业务轮次。
-                {unlinked.has_more ? " 当前仅展示前 100 条。" : ""}
               </p>
               <ul>
-                {unlinked.items.map((run) => (
+                {unlinked?.items.map((run) => (
                   <li key={run.obs_run_id}>
                     <Link
                       className={styles.runLink}
@@ -459,6 +516,32 @@ function TimelineView({
                   </li>
                 ))}
               </ul>
+              {unlinkedError && (
+                <div role="status">
+                  未关联执行暂不可用。
+                  <Button
+                    onClick={() => setUnlinkedRetry((value) => value + 1)}
+                  >
+                    重试
+                  </Button>
+                </div>
+              )}
+              <Button
+                loading={unlinkedLoading}
+                disabled={!unlinkedCursor || unlinkedLoading}
+                onClick={() => setUnlinkedCursor("")}
+              >
+                未关联执行首页
+              </Button>
+              <Button
+                loading={unlinkedLoading}
+                disabled={
+                  !unlinked?.next_cursor || unlinkedLoading || unlinkedError
+                }
+                onClick={() => setUnlinkedCursor(unlinked?.next_cursor ?? "")}
+              >
+                下一页未关联执行
+              </Button>
             </section>
           )}
         </>

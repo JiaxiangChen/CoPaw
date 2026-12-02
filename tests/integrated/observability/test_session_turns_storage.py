@@ -86,7 +86,41 @@ def _request(store) -> SimpleNamespace:
 
 def _store(runs) -> ObservabilityStore:
     store = ObservabilityStore(SimpleNamespace())
-    store.session_runs = AsyncMock(return_value=runs)
+
+    async def session_runs(
+        *,
+        summarize=False,
+        after=None,
+        question_ids=None,
+        session_key=None,
+        limit=500,
+        **scope,
+    ):
+        if summarize:
+            return [
+                {
+                    **run,
+                    "run_count": 1,
+                    "pending_count": int(run["ended_at"] is None),
+                    "captured_count": int(bool(run["capture_enabled"])),
+                }
+                for run in runs
+            ]
+        return [
+            run
+            for run in sorted(
+                runs,
+                key=lambda run: (run["started_at"], run["run_id"]),
+            )
+            if (question_ids is None or sessions._run_key(run) in question_ids)
+            and (
+                session_key is None
+                or sessions._run_session(run) in ("", session_key)
+            )
+            and (after is None or (run["started_at"], run["run_id"]) > after)
+        ][: limit + 1]
+
+    store.session_runs = AsyncMock(side_effect=session_runs)
     store.session_span_diagnostics = AsyncMock(return_value=([], False))
     return store
 
@@ -107,10 +141,6 @@ async def test_timeline_walks_a_40_day_session_beyond_one_page(
         AsyncMock(return_value=workspace),
     )
     monkeypatch.setattr(sessions, "resolved_scope", lambda *a, **k: SCOPE)
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "test-session-cursor-secret-0123456789",
-    )
     request = _request(_store(runs))
 
     first = await sessions.session_turns(
@@ -166,10 +196,6 @@ async def test_focus_locates_a_turn_across_pages(tmp_path, monkeypatch):
         AsyncMock(return_value=workspace),
     )
     monkeypatch.setattr(sessions, "resolved_scope", lambda *a, **k: SCOPE)
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "test-session-cursor-secret-0123456789",
-    )
 
     page = await sessions.session_turns(
         _request(_store(runs)),

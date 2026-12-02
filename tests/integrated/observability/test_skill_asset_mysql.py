@@ -36,10 +36,6 @@ async def test_skill_snapshot_asset_reaches_authorized_mysql_api(
     monkeypatch,
     tmp_path: Path,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     skill_dir = tmp_path / "research"
     skill_dir.mkdir()
     skill_body = "SKILL_BODY_MUST_NOT_BE_RECORDED"
