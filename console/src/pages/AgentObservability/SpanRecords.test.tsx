@@ -78,6 +78,39 @@ it("continues events in server order and opens a deep link", async () => {
   ).toBeInTheDocument();
 });
 
+it("shows background SubAgent links and unavailable targets", async () => {
+  request.mockResolvedValueOnce({
+    items: [
+      {
+        event_id: "background-link",
+        metadata: {
+          links: [
+            { relation_type: "starts_subagent", obs_span_id: "child" },
+            { relation_type: "started_by_tool", target_unavailable: true },
+          ],
+        },
+      },
+    ],
+    next_cursor: null,
+  });
+  const view = render(
+    <MemoryRouter>
+      <SpanRecords
+        runId="run"
+        spanId="tool"
+        sourceKey="source"
+        tab="events"
+        active
+      />
+    </MemoryRouter>,
+  );
+  expect(
+    await screen.findByRole("link", { name: "后台子代理 · 打开关联节点" }),
+  ).toHaveAttribute("href", "/agent-observability/runs/run?span=child");
+  expect(screen.getByText("发起工具 · 目标不可用")).toBeInTheDocument();
+  view.unmount();
+});
+
 it("paginates assets and discards a late page after switching spans", async () => {
   let resolveOld!: (value: unknown) => void;
   request
