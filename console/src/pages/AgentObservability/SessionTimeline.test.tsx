@@ -50,6 +50,14 @@ const turn = {
     },
   ],
   anomalies: ["model_retry"],
+  anomaly_nodes: [] as {
+    kind: string;
+    name: string;
+    duration_us: number | null;
+    obs_run_id: string;
+    attempt_id: string;
+    span_id: string;
+  }[],
   policy_blocked: false,
   user_stopped: false,
   has_anomaly: true,
@@ -296,5 +304,46 @@ it("uses the default workspace for legacy links and preserves coverage across fi
     expect(request).toHaveBeenCalledWith(
       expect.stringMatching(/include_summary=false.*anomaly=true/),
     ),
+  );
+});
+
+it("links each anomaly to its run, attempt and span and preserves the timeline location", async () => {
+  mockApi({
+    items: [
+      {
+        ...turn,
+        anomaly_nodes: [
+          {
+            kind: "model_timeout",
+            name: "模型请求",
+            duration_us: 1200,
+            obs_run_id: "run-1",
+            attempt_id: "a1",
+            span_id: "s1",
+          },
+          {
+            kind: "tool_failure",
+            name: "工具调用",
+            duration_us: 2000,
+            obs_run_id: "run-2",
+            attempt_id: "a2",
+            span_id: "s2",
+          },
+        ],
+      },
+    ],
+  });
+  mount(
+    "/agent-observability/sessions/chat-1?anomaly=true&cursor=abc&hideMenu=true",
+  );
+  const model = await screen.findByRole("link", { name: /模型超时.*模型请求/ });
+  const tool = screen.getByRole("link", { name: /工具失败.*工具调用/ });
+  expect(model).toHaveAttribute(
+    "href",
+    "/agent-observability/runs/run-1?attempt=a1&span=s1&hideMenu=true",
+  );
+  expect(tool).toHaveAttribute(
+    "href",
+    "/agent-observability/runs/run-2?attempt=a2&span=s2&hideMenu=true",
   );
 });

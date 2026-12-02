@@ -37,6 +37,7 @@ router = APIRouter(
 _MAX_PAGE_SIZE = 200
 _RUN_BATCH_SIZE = 500
 _MAX_ANOMALY_DIAGNOSTICS = 20_000
+_MAX_TURN_ANOMALY_NODES = 10
 _USER_STOP_TURN_STATUSES = frozenset(
     {"cancelled", "interrupted", "stopped"},
 )
@@ -80,6 +81,15 @@ class TurnRun(BaseModel):
     anomalies: list[str]
 
 
+class AnomalyNode(BaseModel):
+    kind: str
+    name: str
+    duration_us: int | None
+    obs_run_id: str
+    attempt_id: str
+    span_id: str
+
+
 class TurnItem(BaseModel):
     question_id: str
     order: int
@@ -90,6 +100,7 @@ class TurnItem(BaseModel):
     created_at: str | None
     runs: list[TurnRun]
     anomalies: list[str]
+    anomaly_nodes: list[AnomalyNode]
     policy_blocked: bool
     user_stopped: bool
     has_anomaly: bool
@@ -476,7 +487,24 @@ def _turn_projection(
     if business_status in {"failed", "timed_out"}:
         anomalies.append("business_failed")
     run_items = []
+    anomaly_nodes = []
     for run in linked:
+        for span in spans_by_run.get(str(run.get("run_id")), []):
+            kinds, _ = _classify_spans([span])
+            if kinds and span.get("attempt_id") and span.get("span_id"):
+                anomaly_nodes.append(
+                    {
+                        "kind": kinds[0],
+                        "name": span.get("name")
+                        or span.get("operation")
+                        or span.get("span_type")
+                        or "Span",
+                        "duration_us": span.get("duration_us"),
+                        "obs_run_id": run["run_id"],
+                        "attempt_id": span["attempt_id"],
+                        "span_id": span["span_id"],
+                    }
+                )
         flags = run.get("diagnostic_flags")
         run_anomalies, run_policy = (
             _classify_spans(spans_by_run.get(str(run.get("run_id")), []))
@@ -516,6 +544,7 @@ def _turn_projection(
         "created_at": turn["created_at"],
         "runs": run_items,
         "anomalies": anomalies,
+        "anomaly_nodes": anomaly_nodes[:_MAX_TURN_ANOMALY_NODES],
         "policy_blocked": policy_blocked,
         "user_stopped": user_stopped,
         "has_anomaly": bool(
@@ -672,12 +701,7 @@ async def session_turns(
         except Exception:
             observation_available = False
             diagnostics_status = "unavailable"
-        run_ids = [
-            run["run_id"]
-            for runs in linked.values()
-            for run in runs
-            if run.get("diagnostic_flags") is None
-        ]
+        run_ids = [run["run_id"] for runs in linked.values() for run in runs]
         if run_ids:
             try:
                 rows, truncated = await store.session_span_diagnostics(

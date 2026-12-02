@@ -35,6 +35,14 @@ type TurnItem = {
   created_at: string | null;
   runs: TurnRun[];
   anomalies: string[];
+  anomaly_nodes?: {
+    kind: string;
+    name: string;
+    duration_us: number | null;
+    obs_run_id: string;
+    attempt_id: string;
+    span_id: string;
+  }[];
   policy_blocked: boolean;
   user_stopped: boolean;
   has_anomaly: boolean;
@@ -135,6 +143,7 @@ function TimelineView({
   const focus = params.get("focus") || "";
   const cursor = params.get("cursor") || "";
   const [page, setPage] = useState<TurnPage | null>(null);
+  const focusedTurn = useRef<HTMLLIElement>(null);
   const [unlinkedOpen, setUnlinkedOpen] = useState(false);
   const [unlinked, setUnlinked] = useState<UnlinkedRuns | null>(null);
   const [unlinkedCursor, setUnlinkedCursor] = useState("");
@@ -190,6 +199,9 @@ function TimelineView({
       active = false;
     };
   }, [allowed, anomaly, chatId, cursor, focus, retry]);
+  useEffect(() => {
+    if (focus && page) focusedTurn.current?.scrollIntoView?.({ block: "center" });
+  }, [focus, page]);
   const hasUnlinked = (summary.current?.count ?? 0) > 0;
   const diagnosticsStatus =
     page?.diagnostics_status === "available"
@@ -371,6 +383,7 @@ function TimelineView({
               {page.items.map((turn) => (
                 <li
                   key={turn.question_id}
+                  ref={focus === turn.question_id ? focusedTurn : undefined}
                   className={
                     focus === turn.question_id
                       ? `${styles.turn} ${styles.turnFocused}`
@@ -415,6 +428,31 @@ function TimelineView({
                       {turn.question_preview}
                     </p>
                   )}
+                  {(turn.anomaly_nodes || []).map((node) => {
+                    const query = new URLSearchParams({
+                      attempt: node.attempt_id,
+                      span: node.span_id,
+                    });
+                    if (embedded) query.set("hideMenu", "true");
+                    const backQuery = new URLSearchParams(location.search);
+                    backQuery.set("focus", turn.question_id);
+                    return (
+                      <p key={`${node.obs_run_id}-${node.span_id}`}>
+                        <Link
+                          to={`/agent-observability/runs/${encodeURIComponent(
+                            node.obs_run_id,
+                          )}?${query}`}
+                          state={{
+                            timelineReturn: `${location.pathname}?${backQuery}`,
+                          }}
+                        >
+                          {ANOMALY_LABEL[node.kind] || node.kind} · {node.name}
+                          {node.duration_us != null &&
+                            ` · ${(node.duration_us / 1000).toFixed(1)} ms`}
+                        </Link>
+                      </p>
+                    );
+                  })}
                   <div className={styles.turnRuns}>
                     {turn.runs.length === 0 ? (
                       <span className={styles.muted}>无关联执行</span>
@@ -423,6 +461,9 @@ function TimelineView({
                         <Link
                           key={run.obs_run_id}
                           className={styles.runLink}
+                          state={{
+                            timelineReturn: `${location.pathname}${location.search}`,
+                          }}
                           to={`/agent-observability/runs/${encodeURIComponent(
                             run.obs_run_id,
                           )}${embedded}`}
