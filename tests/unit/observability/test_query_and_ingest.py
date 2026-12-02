@@ -2712,6 +2712,15 @@ async def test_run_workspace_uses_authorized_run_owner():
     with pytest.raises(HTTPException) as denied:
         await _workspace_for_run(request, {**run, "source_key": b"other"})
     assert denied.value.status_code == 404
+    manager.get_agent.return_value = SimpleNamespace(
+        agent_id="other-agent",
+        conversation_scope=WorkspaceScope(
+            "tenant-b", "source-a", "other-agent", service_unit_id="swe",
+        ),
+    )
+    with pytest.raises(HTTPException) as denied_agent:
+        await _workspace_for_run(request, run)
+    assert denied_agent.value.status_code == 404
 
 
 @pytest.mark.asyncio
