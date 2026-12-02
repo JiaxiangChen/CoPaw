@@ -55,7 +55,11 @@ CREATE TABLE swe_conversation_chats (
     KEY ix_conv_chat_session (session_id, updated_at, registry_order),
     KEY ix_conv_chat_registry
         (service_unit_key, tenant_key, source_key, agent_key, registry_order),
-    KEY ix_conv_chat_session_first (session_id, deleted_at, registry_order)
+    KEY ix_conv_chat_session_first (session_id, deleted_at, registry_order),
+    KEY ix_conv_chat_obs_source
+        (service_unit_key, source_key, deleted_at, updated_at, id),
+    KEY ix_conv_chat_obs_session
+        (service_unit_key, source_key, external_session_key, deleted_at, updated_at, id)
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COMMENT='Chat目录及专家绑定';
 
 CREATE TABLE swe_conversation_metadata_sources (

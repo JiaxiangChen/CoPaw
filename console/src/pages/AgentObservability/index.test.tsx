@@ -1925,7 +1925,7 @@ it("marks backend error conditions and identifies unlisted span types", async ()
   const timeout = screen
     .getByText("timeout")
     .closest<HTMLElement>('[role="treeitem"]')!;
-  expect(within(timeout).queryByText("异常")).not.toBeInTheDocument();
+  expect(within(timeout).getByText("异常")).toBeInTheDocument();
   const other = screen.getByRole("treeitem", { name: /other/ });
   expect(
     (other.querySelector('[style*="background-color"]') as HTMLElement).style

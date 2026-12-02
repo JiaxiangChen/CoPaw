@@ -11,6 +11,11 @@ type Relation = {
   obs_span_id?: string;
   target_unavailable?: boolean;
 };
+const relationLabels: Record<string, string> = {
+  starts_subagent: "后台子代理",
+  started_by_tool: "发起工具",
+};
+
 type RecordItem = {
   event_id?: string;
   event_name?: string;
@@ -200,10 +205,17 @@ function RecordList({
                 (!relation.obs_span_id &&
                   !relation.obs_attempt_id &&
                   !relation.obs_run_id) ? (
-                  <span>{relation.relation_type} · 目标不可用</span>
+                  <span>
+                    {relationLabels[relation.relation_type] ||
+                      relation.relation_type}{" "}
+                    · 目标不可用
+                  </span>
                 ) : (
                   <Link to={relationUrl(relation)}>
-                    {relation.relation_type} · 打开关联 Run
+                    {relationLabels[relation.relation_type] ||
+                      relation.relation_type}{" "}
+                    · 打开关联
+                    {relationLabels[relation.relation_type] ? "节点" : " Run"}
                   </Link>
                 )}
               </div>

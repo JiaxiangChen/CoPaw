@@ -565,6 +565,8 @@ def _validate_links(event: dict[str, Any]) -> None:
             "retry_next",
             "cause",
             "recovered_by",
+            "starts_subagent",
+            "started_by_tool",
         }:
             raise ValueError("invalid_link_relation")
         if link.get("obs_run_id", event["obs_run_id"]) != event["obs_run_id"]:

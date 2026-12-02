@@ -47,11 +47,7 @@ async def _workspace_for_run(request: Request, run: dict[str, Any]):
     source = _population_identity(run.get("source_key"))
     tenant = _population_identity(run.get("tenant_key"))
     agent = _population_identity(run.get("agent_key"))
-    if (
-        source not in _authorized_sources(request, None)
-        or not tenant
-        or not agent
-    ):
+    if source not in _authorized_sources(request, None) or not tenant or not agent:
         raise HTTPException(status_code=404, detail="Not found")
     if same_tenant_scope(tenant, _request_tenant_id(request), source):
         return await get_workspace(request, agent_id=agent)
@@ -313,9 +309,7 @@ def _population_turn_key(row: dict[str, Any]) -> tuple[str, str, str] | None:
 def _population_time(value: Any) -> datetime | None:
     if not isinstance(value, datetime):
         return None
-    return (
-        value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
-    )
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 def _population_run_index(runs: list[dict[str, Any]]) -> dict:
@@ -436,9 +430,7 @@ def _project_business_turns(turns, runs_by_key, *, observation_available):
 
 def _unresolved_business_runs(turns, runs, runs_by_key):
     business_keys = {
-        key
-        for turn in turns
-        if (key := _population_turn_key(turn)) is not None
+        key for turn in turns if (key := _population_turn_key(turn)) is not None
     }
     matched = {
         run.get("run_id")
@@ -473,9 +465,7 @@ def _business_population_projection(
             "unresolved_count": counts["unresolved"],
             "unknown_count": counts["unknown"] + counts["capture_disabled"],
             "capture_disabled_count": counts["capture_disabled"],
-            "run_identity_coverage": (
-                counts["linked"] / len(turns) if turns else None
-            ),
+            "run_identity_coverage": (counts["linked"] / len(turns) if turns else None),
             "observation_coverage": (
                 counts["observed"] / len(turns) if turns else None
             ),
@@ -494,8 +484,7 @@ def _business_population_projection(
                 "obs_run_id": run.get("run_id"),
                 "run_status": run.get("status"),
                 "chat_id": _population_identity(run.get("chat_key")) or None,
-                "session_id": _population_identity(run.get("session_key"))
-                or None,
+                "session_id": _population_identity(run.get("session_key")) or None,
                 "question_id": _population_identity(
                     run.get("root_question_key"),
                 )
@@ -692,13 +681,11 @@ async def business_population(
     _require_observability_reader(request)
     sources = _authorized_sources(request, None)
     window_start, window_end = _population_window(start, end)
-    workspace, scope, turns, visible_chat_sessions = (
-        await _load_business_population(
-            request,
-            sources,
-            window_start,
-            window_end,
-        )
+    workspace, scope, turns, visible_chat_sessions = await _load_business_population(
+        request,
+        sources,
+        window_start,
+        window_end,
     )
     business_as_of = datetime.now(timezone.utc)
     store = getattr(request.app.state, "agent_observability_store", None)
@@ -779,10 +766,7 @@ def _decode_evidence_cursor(
             "event:",
         ):
             raise ValueError("invalid evidence reference")
-        if (
-            type(offset) is not int
-            or not 0 < offset < _MAX_EVIDENCE_SOURCE_BYTES
-        ):
+        if type(offset) is not int or not 0 < offset < _MAX_EVIDENCE_SOURCE_BYTES:
             raise ValueError("invalid offset")
         if not isinstance(digest, str) or len(digest) != 64:
             raise ValueError("invalid digest")
@@ -844,10 +828,7 @@ def _decode_cursor(
         scope = payload.get("scope")
         if payload.get("v") != 2 or not isinstance(scope, dict):
             raise ValueError("scope changed")
-        if any(
-            scope.get(key) != value
-            for key, value in expected_authority.items()
-        ):
+        if any(scope.get(key) != value for key, value in expected_authority.items()):
             raise ValueError("authorization changed")
         if expected_authority.get("sort_by") == "duration_us":
             sort_value: datetime | int = payload["duration_us"]
@@ -903,10 +884,7 @@ def _run_filters(
             if value is None:
                 filters[key] = cursor_scope.get(key)
     if (
-        sum(
-            filters[key] is not None
-            for key in ("run_id", "attempt_id", "session_id")
-        )
+        sum(filters[key] is not None for key in ("run_id", "attempt_id", "session_id"))
         > 1
     ):
         raise HTTPException(
@@ -1052,11 +1030,7 @@ def _run_list_response(
     if has_more and rows:
         last = rows[-1]
         next_cursor = _encode_cursor(
-            (
-                last["duration_us"]
-                if sort_by == "duration_us"
-                else last["started_at"]
-            ),
+            (last["duration_us"] if sort_by == "duration_us" else last["started_at"]),
             str(last["run_id"]),
             scope,
         )
@@ -1124,8 +1098,7 @@ def _request_observability_store(request: Request) -> ObservabilityStore:
 
 def _run_list_store_filters(filters, start, end, start_at, end_at):
     exact_identity = any(
-        filters[key] is not None
-        for key in ("run_id", "attempt_id", "session_id")
+        filters[key] is not None for key in ("run_id", "attempt_id", "session_id")
     )
     min_duration_ms = filters["min_duration_ms"]
     return {
@@ -1555,9 +1528,7 @@ async def run_events(
             ensure_ascii=False,
             separators=(",", ":"),
             default=lambda value: (
-                value.isoformat()
-                if isinstance(value, datetime)
-                else str(value)
+                value.isoformat() if isinstance(value, datetime) else str(value)
             ),
         ).encode("utf-8")
         if len(projected) > _MAX_EVENT_RESPONSE_BYTES:
@@ -1779,8 +1750,7 @@ async def _read_admitted_question(
         if isinstance(value, dict) and HIDDEN_CONTEXT_METADATA_KEY in value:
             marker = value[HIDDEN_CONTEXT_METADATA_KEY]
             if not isinstance(marker, dict) or not all(
-                isinstance(marker.get(key), str)
-                for key in ("visible_text", "suffix")
+                isinstance(marker.get(key), str) for key in ("visible_text", "suffix")
             ):
                 return {"status": "unavailable"}
     messages = _redact_hidden_context_messages([message])
@@ -2005,13 +1975,8 @@ async def _read_pending_online(  # pylint: disable=too-many-statements
     blocks = raw.get("content")
     if not isinstance(blocks, list):
         return {"status": "unresolved"}
-    block_types = {
-        block.get("type") for block in blocks if isinstance(block, dict)
-    }
-    if (
-        reference["content_type"] == "tool_output"
-        and "tool_result" not in block_types
-    ):
+    block_types = {block.get("type") for block in blocks if isinstance(block, dict)}
+    if reference["content_type"] == "tool_output" and "tool_result" not in block_types:
         return {"status": "unresolved"}
     if reference["content_type"] == "assistant_answer" and (
         "text" not in block_types or "tool_use" in block_types
@@ -2071,9 +2036,7 @@ async def _nas_message_occurrence(workspace, request, run, reference):
     if not messages or await workspace.chat_manager.get_chat(chat_id) != chat:
         return unavailable
     payload = _nas_evidence_payload(messages[0], chat.session_id, reference)
-    return (
-        {"status": "available", "message": payload} if payload else unavailable
-    )
+    return {"status": "available", "message": payload} if payload else unavailable
 
 
 async def _find_nas_evidence_messages(workspace, chat, reference):
@@ -2146,9 +2109,7 @@ def _nas_evidence_payload(message, session_id, reference):
     fragments = api._redact_hidden_context_messages(
         api._history_msg_to_messages([message], session_id=session_id),
     )
-    expected_type = (
-        "plugin_call_output" if kind == "tool_output" else "message"
-    )
+    expected_type = "plugin_call_output" if kind == "tool_output" else "message"
     return next(
         (
             fragment.model_dump(mode="json")
@@ -2196,8 +2157,7 @@ async def _load_evidence_item(
         not is_nas_reference
         and reference.get("occurrence_id") is None
         and status in {"pending", "available", "compacted"}
-        and reference.get("content_type")
-        in {"tool_output", "assistant_answer"}
+        and reference.get("content_type") in {"tool_output", "assistant_answer"}
         and isinstance(reference_id, str)
     )
     if status not in {"available", "compacted"} and not pending_reference:
@@ -2218,52 +2178,59 @@ async def _load_evidence_item(
             )
         except Exception:
             history = None
-    try:
-        if workspace is not None and is_nas_reference:
-            result = await _nas_message_occurrence(
-                workspace,
-                request,
-                run,
-                reference,
-            )
-        elif pending_reference and workspace is not None:
-            result = await _read_pending_online(
-                workspace,
-                request,
-                run,
-                reference,
-                authority["span_id"],
-            )
-        elif history is not None and hasattr(history, "message_occurrence"):
-            result = await history.message_occurrence(
-                chat_id,
-                message_id,
-                occurrence_no=occurrence_no,
-                max_bytes=_MAX_EVIDENCE_SOURCE_BYTES,
-                authorize=lambda chat: _authorize_evidence_chat(
-                    request,
+    from ..config.context import tenant_context
+
+    with tenant_context(
+        tenant_id=_population_identity(run.get("tenant_key")),
+        source_id=_population_identity(run.get("source_key")),
+        workspace_dir=getattr(workspace, "workspace_dir", None),
+    ):
+        try:
+            if workspace is not None and is_nas_reference:
+                result = await _nas_message_occurrence(
                     workspace,
-                    chat,
-                ),
-            )
-        elif (
-            workspace is not None
-            and reference.get("content_type") == "user_question"
-            and occurrence_no is None
-        ):
-            result = await _read_admitted_question(
-                workspace,
-                request,
-                run,
-                chat_id,
-                message_id,
-            )
-        else:
-            result = {
-                "status": "pending" if pending_reference else "unavailable",
-            }
-    except Exception:
-        result = {"status": "unavailable", "message": None}
+                    request,
+                    run,
+                    reference,
+                )
+            elif pending_reference and workspace is not None:
+                result = await _read_pending_online(
+                    workspace,
+                    request,
+                    run,
+                    reference,
+                    authority["span_id"],
+                )
+            elif history is not None and hasattr(history, "message_occurrence"):
+                result = await history.message_occurrence(
+                    chat_id,
+                    message_id,
+                    occurrence_no=occurrence_no,
+                    max_bytes=_MAX_EVIDENCE_SOURCE_BYTES,
+                    authorize=lambda chat: _authorize_evidence_chat(
+                        request,
+                        workspace,
+                        chat,
+                    ),
+                )
+            elif (
+                workspace is not None
+                and reference.get("content_type") == "user_question"
+                and occurrence_no is None
+            ):
+                result = await _read_admitted_question(
+                    workspace,
+                    request,
+                    run,
+                    chat_id,
+                    message_id,
+                )
+            else:
+                result = {
+                    "status": "pending" if pending_reference else "unavailable",
+                }
+        except Exception:
+            result = {"status": "unavailable", "message": None}
     result_status = _evidence_status(result.get("status"))
     item["status"] = (
         "compacted"
@@ -2343,11 +2310,7 @@ def _set_evidence_content(
     chunk_end = min(chunk_offset + max_bytes, len(encoded))
     has_more = chunk_end < len(encoded)
     item.update(
-        status=(
-            "compacted"
-            if compacted
-            else "truncated" if has_more else "available"
-        ),
+        status=("compacted" if compacted else "truncated" if has_more else "available"),
         truncated=has_more,
         message_chunk=base64.urlsafe_b64encode(
             encoded[chunk_offset:chunk_end],
@@ -2463,113 +2426,119 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     )
     if run is None:
         raise HTTPException(status_code=404, detail="Not found")
-    ancestors = await store.list_span_ancestors(
-        run_id=run_id,
-        span_id=span_id,
-        limit=1,
-    )
-    spans = ancestors["items"]
-    if not spans or spans[0].get("span_type") != "LLM":
-        raise HTTPException(status_code=404, detail="Not found")
-    span = spans[0]
+    from ..config.context import tenant_context
 
-    def text(value):
-        return value.decode("utf-8") if isinstance(value, bytes) else value
-
-    try:
-        workspace = await _workspace_for_run(request, run)
-        scope = resolved_scope(
-            workspace,
-            service_unit_id=text(run.get("service_unit_key")),
+    with tenant_context(
+        tenant_id=_population_identity(run.get("tenant_key")),
+        source_id=_population_identity(run.get("source_key")),
+    ):
+        ancestors = await store.list_span_ancestors(
+            run_id=run_id,
+            span_id=span_id,
+            limit=1,
         )
-        if any(
-            getattr(scope, field) != text(run.get(column))
-            for field, column in (
-                ("service_unit_id", "service_unit_key"),
-                ("source_id", "source_key"),
-                ("agent_id", "agent_key"),
+        spans = ancestors["items"]
+        if not spans or spans[0].get("span_type") != "LLM":
+            raise HTTPException(status_code=404, detail="Not found")
+        span = spans[0]
+
+        def text(value):
+            return value.decode("utf-8") if isinstance(value, bytes) else value
+
+        try:
+            workspace = await _workspace_for_run(request, run)
+            scope = resolved_scope(
+                workspace,
+                service_unit_id=text(run.get("service_unit_key")),
             )
-        ) or not same_tenant_scope(
-            scope.tenant_id,
-            text(run.get("tenant_key")),
-            scope.source_id,
-        ):
-            raise KeyError("scope mismatch")
-        chat_id = text(run.get("chat_key"))
-        session_id = text(run.get("session_key"))
-        chat = await _authorized_model_chat(
+            if any(
+                getattr(scope, field) != text(run.get(column))
+                for field, column in (
+                    ("service_unit_id", "service_unit_key"),
+                    ("source_id", "source_key"),
+                    ("agent_id", "agent_key"),
+                )
+            ) or not same_tenant_scope(
+                scope.tenant_id,
+                text(run.get("tenant_key")),
+                scope.source_id,
+            ):
+                raise KeyError("scope mismatch")
+            chat_id = text(run.get("chat_key"))
+            session_id = text(run.get("session_key"))
+            chat = await _authorized_model_chat(
+                request,
+                workspace,
+                chat_id,
+                session_id,
+            )
+            owner = chat.user_id
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        started_at = _population_time(span.get("started_at"))
+        if started_at is None or not span.get("attempt_id"):
+            raise HTTPException(status_code=404, detail="Not found")
+        document = ModelDocument(
+            scope=ContentScope(
+                text(run["service_unit_key"]),
+                text(run["source_key"]),
+                text(run["tenant_key"]),
+                text(run["agent_key"]),
+            ),
+            chat_id=chat_id,
+            run_id=run_id,
+            attempt_id=span["attempt_id"],
+            span_id=span_id,
+            direction=direction,
+            occurred_at=started_at,
+        )
+        content_store = get_content_store()
+        unavailable = {"status": "unavailable", "reason": "storage_unavailable"}
+        if content_store is None:
+            return unavailable, None
+        try:
+            if reference is None:
+                payload = await content_store.read_model(document)
+            else:
+                if not await content_store.model_contains_media(
+                    document,
+                    reference,
+                ):
+                    raise HTTPException(status_code=404, detail="Not found")
+                payload = None
+        except ContentIdentityMismatch as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        except ContentUnavailable:
+            return unavailable, None
+        current_chat = await _authorized_model_chat(
             request,
             workspace,
             chat_id,
             session_id,
         )
-        owner = chat.user_id
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail="Not found") from exc
-    started_at = _population_time(span.get("started_at"))
-    if started_at is None or not span.get("attempt_id"):
-        raise HTTPException(status_code=404, detail="Not found")
-    document = ModelDocument(
-        scope=ContentScope(
-            text(run["service_unit_key"]),
-            text(run["source_key"]),
-            text(run["tenant_key"]),
-            text(run["agent_key"]),
-        ),
-        chat_id=chat_id,
-        run_id=run_id,
-        attempt_id=span["attempt_id"],
-        span_id=span_id,
-        direction=direction,
-        occurred_at=started_at,
-    )
-    content_store = get_content_store()
-    unavailable = {"status": "unavailable", "reason": "storage_unavailable"}
-    if content_store is None:
-        return unavailable, None
-    try:
-        if reference is None:
-            payload = await content_store.read_model(document)
-        else:
-            if not await content_store.model_contains_media(
-                document,
-                reference,
-            ):
-                raise HTTPException(status_code=404, detail="Not found")
-            payload = None
-    except ContentIdentityMismatch as exc:
-        raise HTTPException(status_code=404, detail="Not found") from exc
-    except ContentUnavailable:
-        return unavailable, None
-    current_chat = await _authorized_model_chat(
-        request,
-        workspace,
-        chat_id,
-        session_id,
-    )
-    if current_chat.user_id != owner:
-        raise HTTPException(status_code=404, detail="Not found")
-    if reference is not None:
-        return {}, (workspace, chat_id, session_id, owner)
-    capture = span.get("model_io_capture")
-    # 输入与输出分别记录状态；旧数据退回总体状态。
-    state = span.get(f"model_io_{direction}_state") or span.get(
-        "model_io_state",
-    )
-    if payload is not None:
-        return {
-            "status": "available",
-            "payload": payload,
-            "model_io_state": state,
-        }, (workspace, chat_id, session_id, owner)
-    return (
-        _model_io_missing_reason(
-            capture,
-            state,
-            _population_time(span.get("ended_at")),
-        ),
-        None,
-    )
+        if current_chat.user_id != owner:
+            raise HTTPException(status_code=404, detail="Not found")
+        if reference is not None:
+            return {}, (workspace, chat_id, session_id, owner)
+        capture = span.get("model_io_capture")
+        # 输入与输出分别记录状态；旧数据退回总体状态。
+        state = span.get(f"model_io_{direction}_state") or span.get(
+            "model_io_state",
+        )
+        if payload is not None:
+            return {
+                "status": "available",
+                "payload": payload,
+                "model_io_state": state,
+            }, (workspace, chat_id, session_id, owner)
+        return (
+            _model_io_missing_reason(
+                capture,
+                state,
+                _population_time(span.get("ended_at")),
+            ),
+            None,
+        )
 
 
 @router.get("/runs/{run_id}/spans/{span_id}/model-io/media")
@@ -2597,38 +2566,47 @@ async def span_model_io_media(
     if context is None:
         raise HTTPException(status_code=404, detail="Not found")
     workspace, chat_id, session_id, owner = context
-    try:
-        if not owner:
-            raise ValueError("Chat missing")
-        data = await run_file_manager_read(
-            read_owned_upload,
-            Path(reference),
-            workspace,
-            owner,
-        )
-        if data is None or len(data) > 10 * 1024 * 1024:
-            raise ValueError("Unverified upload")
-        current_chat = await _authorized_model_chat(
-            request,
-            workspace,
-            chat_id,
-            session_id,
-        )
-        if current_chat.user_id != owner:
-            raise ValueError("Chat changed")
-        file_response = Response(
-            content=data,
-            media_type=mimetypes.guess_type(reference)[0]
-            or "application/octet-stream",
-        )
-    except (
-        ValueError,
-        OSError,
-        AttributeError,
-        KeyError,
-        HTTPException,
-    ) as exc:
-        raise HTTPException(status_code=404, detail="Not found") from exc
+    from ..app.conversation_storage.runtime import resolved_scope
+    from ..config.context import tenant_context
+
+    scope = resolved_scope(workspace, service_unit_id=service_unit_id())
+    with tenant_context(
+        tenant_id=scope.tenant_id,
+        source_id=scope.source_id,
+        workspace_dir=getattr(workspace, "workspace_dir", None),
+    ):
+        try:
+            if not owner:
+                raise ValueError("Chat missing")
+            data = await run_file_manager_read(
+                read_owned_upload,
+                Path(reference),
+                workspace,
+                owner,
+            )
+            if data is None or len(data) > 10 * 1024 * 1024:
+                raise ValueError("Unverified upload")
+            current_chat = await _authorized_model_chat(
+                request,
+                workspace,
+                chat_id,
+                session_id,
+            )
+            if current_chat.user_id != owner:
+                raise ValueError("Chat changed")
+            file_response = Response(
+                content=data,
+                media_type=mimetypes.guess_type(reference)[0]
+                or "application/octet-stream",
+            )
+        except (
+            ValueError,
+            OSError,
+            AttributeError,
+            KeyError,
+            HTTPException,
+        ) as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
     file_response.headers["Cache-Control"] = "no-store"
     return file_response
 
@@ -2667,9 +2645,7 @@ async def span_evidence(
         "span_id": span_id,
         "max_bytes": max_bytes,
     }
-    continuation = (
-        _decode_evidence_cursor(cursor, authority) if cursor else None
-    )
+    continuation = _decode_evidence_cursor(cursor, authority) if cursor else None
     store = getattr(request.app.state, "agent_observability_store", None)
     if not isinstance(store, ObservabilityStore):
         raise HTTPException(
@@ -2705,11 +2681,7 @@ async def span_evidence(
     if continuation is not None:
         evidence_ref = continuation[0]
         reference = next(
-            (
-                item
-                for item in refs
-                if item.get("evidence_ref") == evidence_ref
-            ),
+            (item for item in refs if item.get("evidence_ref") == evidence_ref),
             None,
         )
         if reference is None:
@@ -3030,8 +3002,7 @@ def _performance_response(
         run_status_filter=run_status,
         llm=_performance_llm_metrics(rows),
         by_span_type=[
-            {"span_type": key, "count": count}
-            for key, count in sorted(grouped.items())
+            {"span_type": key, "count": count} for key, count in sorted(grouped.items())
         ],
     )
 
@@ -3042,9 +3013,7 @@ def _known_performance_values(rows, key):
 
 def _performance_run_metrics(rows):
     runs_by_id = {
-        row["run_id"]: row
-        for row in rows
-        if isinstance(row.get("run_id"), str)
+        row["run_id"]: row for row in rows if isinstance(row.get("run_id"), str)
     }
     run_elapsed = _known_performance_values(
         runs_by_id.values(),
@@ -3080,9 +3049,7 @@ def _performance_run_metrics(rows):
 
 def _performance_tool_failures(rows):
     tools = [row for row in rows if row.get("span_type") == "Tool"]
-    uncancelled_tools = [
-        row for row in tools if row.get("status") != "cancelled"
-    ]
+    uncancelled_tools = [row for row in tools if row.get("status") != "cancelled"]
     tool_failures = [
         row
         for row in uncancelled_tools
@@ -3096,9 +3063,7 @@ def _performance_tool_failures(rows):
         "sample_count": len(uncancelled_tools),
         "cancelled_count": len(tools) - len(uncancelled_tools),
         "rate": (
-            len(tool_failures) / len(uncancelled_tools)
-            if uncancelled_tools
-            else None
+            len(tool_failures) / len(uncancelled_tools) if uncancelled_tools else None
         ),
     }
 
@@ -3112,8 +3077,7 @@ def _performance_llm_metrics(rows):
     request_attempts = [
         row
         for row in rows
-        if row.get("span_type") == "LLM"
-        and row.get("operation") == "request_attempt"
+        if row.get("span_type") == "LLM" and row.get("operation") == "request_attempt"
     ]
     input_known = output_known = usage_known = 0
     for row in request_attempts:
