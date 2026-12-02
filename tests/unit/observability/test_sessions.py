@@ -1053,6 +1053,31 @@ async def test_session_turns_resolves_authorized_target_tenant(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_session_scope_resolves_default_tenant_runtime_identity(monkeypatch):
+    from swe.app.conversation_storage.identity import WorkspaceScope
+
+    workspace = SimpleNamespace(
+        agent_id="agent-a",
+        conversation_scope=WorkspaceScope(
+            "default", "source-a", "agent-a", service_unit_id="swe"
+        ),
+    )
+    monkeypatch.setattr(
+        sessions, "resolved_scope", lambda *args, **kwargs: workspace.conversation_scope
+    )
+    req = _request()
+    req.app.state.multi_agent_manager = SimpleNamespace(
+        get_agent=AsyncMock(return_value=workspace),
+    )
+    result, scope = await sessions._session_scope(req, "agent-a", "default")
+    assert result is workspace
+    assert scope.tenant_id == "default"
+    req.app.state.multi_agent_manager.get_agent.assert_awaited_once_with(
+        "agent-a", tenant_id="default_source-a"
+    )
+
+
+@pytest.mark.asyncio
 async def test_session_filter_rejects_naive_and_reversed_times(monkeypatch):
     workspace = _workspace(_chat(), {})
     _patch_workspace(monkeypatch, workspace)
