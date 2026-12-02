@@ -774,20 +774,22 @@ async def test_session_runs_sql_uses_chat_and_workspace_scope():
         f"{field}=%s" in session.query
         for field in (
             "service_unit_key",
-            "tenant_key",
             "source_key",
             "agent_key",
             "chat_key",
         )
     )
     assert "MAX_EXECUTION_TIME(5000)" in session.query
-    assert session.params[:5] == (
-        b"swe",
+    from swe.config.context import resolve_runtime_tenant_id
+
+    runtime = resolve_runtime_tenant_id("tenant-a", "source-a")
+    assert "tenant_key IN" in session.query
+    assert set(session.params[1:4]) == {
         b"tenant-a",
-        b"source-a",
-        b"agent-a",
-        b"chat-a",
-    )
+        runtime.encode(),
+        f"scope.v1.{runtime}".encode(),
+    }
+    assert session.params[4:7] == (b"source-a", b"agent-a", b"chat-a")
     assert session.params[-1] == 101
 
 

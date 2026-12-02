@@ -23,6 +23,17 @@ def service_unit_id() -> str:
     return DEFAULT_SERVICE_UNIT
 
 
+def tenant_scope_aliases(tenant: str, source: str) -> set[str]:
+    """Return the stored forms of a logical tenant within a Source."""
+    from ..config.context import resolve_runtime_tenant_id
+
+    runtime = resolve_runtime_tenant_id(tenant, source)
+    aliases = {tenant, runtime}
+    if runtime and runtime != f"default_{source}":
+        aliases.add(f"scope.v1.{runtime}")
+    return {value for value in aliases if value}
+
+
 def same_tenant_scope(left: object, right: object, source: object) -> bool:
     """Compare logical and runtime tenant forms within one trusted Source."""
     from ..config.context import resolve_runtime_tenant_id
@@ -46,9 +57,7 @@ def same_observability_scope(left: object, right: object) -> bool:
         return False
     fields = ("service_unit_id", "source_id", "agent_id")
     if any(
-        not isinstance(left.get(k), str)
-        or not left[k]
-        or left[k] != right.get(k)
+        not isinstance(left.get(k), str) or not left[k] or left[k] != right.get(k)
         for k in fields
     ):
         return False

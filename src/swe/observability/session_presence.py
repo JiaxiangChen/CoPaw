@@ -8,8 +8,7 @@ import binascii
 import json
 from typing import Any
 
-from ..config.context import resolve_runtime_tenant_id
-from .identity import same_tenant_scope
+from .identity import same_tenant_scope, tenant_scope_aliases
 
 
 def session_identity(item: Any) -> tuple[str, str, str, str]:
@@ -29,11 +28,9 @@ async def batch_run_presence(store, service_unit: str, source: str, items):
     keys = set()
     for item in items:
         tenant, agent, chat, session = session_identity(item)
-        runtime_tenant = resolve_runtime_tenant_id(tenant, source)
-        tenants = {tenant, runtime_tenant}
-        if runtime_tenant and runtime_tenant != f"default_{source}":
-            tenants.add(f"scope.v1.{runtime_tenant}")
-        keys.update((t, agent, chat, session) for t in tenants if t)
+        keys.update(
+            (t, agent, chat, session) for t in tenant_scope_aliases(tenant, source)
+        )
     placeholders = ",".join(["(%s,%s,%s,%s)"] * len(keys))
     query = (
         "SELECT /*+ MAX_EXECUTION_TIME(5000) */ DISTINCT "
