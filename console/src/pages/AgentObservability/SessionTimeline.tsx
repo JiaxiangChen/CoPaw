@@ -196,6 +196,10 @@ function TimelineView({
   const back = (
     <Link to={`/agent-observability/sessions${embedded}`}>返回会话列表</Link>
   );
+  // 诊断明细缺失或截断时，空结果不能表述成“没有异常”。
+  const diagnosticsIncomplete =
+    page?.diagnostics_status === "unavailable" ||
+    page?.diagnostics_status === "truncated";
   if (!allowed)
     return (
       <main className={styles.page}>
@@ -268,7 +272,10 @@ function TimelineView({
           <div className={styles.timelineToolbar}>
             <span>
               业务轮次 {page.total_turn_count} 条
-              {anomaly && ` · 异常 ${page.filtered_turn_count} 条`}
+              {anomaly &&
+                ` · 异常 ${page.filtered_turn_count} 条${
+                  diagnosticsIncomplete ? "（可能不完整）" : ""
+                }`}
             </span>
             <Checkbox
               checked={anomaly}
@@ -285,7 +292,11 @@ function TimelineView({
           {page.items.length === 0 ? (
             <div className={styles.state}>
               <p>
-                {anomaly ? "当前筛选下没有异常轮次" : "此会话暂无已留存轮次"}
+                {!anomaly
+                  ? "此会话暂无已留存轮次"
+                  : diagnosticsIncomplete
+                  ? "异常明细不完整，暂时无法确认是否有异常轮次"
+                  : "当前筛选下没有异常轮次"}
               </p>
             </div>
           ) : (

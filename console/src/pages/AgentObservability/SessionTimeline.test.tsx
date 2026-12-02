@@ -225,6 +225,45 @@ it("warns when diagnostics are truncated or unavailable", async () => {
   ).toBeInTheDocument();
 });
 
+it("does not claim no anomalies when diagnostics are incomplete", async () => {
+  const filtered =
+    "/agent-observability/sessions/chat-1?anomaly=true&hideMenu=true";
+  for (const status of ["truncated", "unavailable"] as const) {
+    mockApi({
+      diagnostics_status: status,
+      items: [],
+      filtered_turn_count: 0,
+    });
+    const { unmount } = mount(filtered);
+    expect(
+      await screen.findByText("异常明细不完整，暂时无法确认是否有异常轮次"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/异常 0 条（可能不完整）/)).toBeInTheDocument();
+    expect(
+      screen.queryByText("当前筛选下没有异常轮次"),
+    ).not.toBeInTheDocument();
+    unmount();
+  }
+
+  mockApi({
+    diagnostics_status: "available",
+    items: [],
+    filtered_turn_count: 0,
+  });
+  const complete = mount(filtered);
+  expect(await screen.findByText("当前筛选下没有异常轮次")).toBeInTheDocument();
+  expect(screen.getByText(/异常 0 条$/)).toBeInTheDocument();
+  complete.unmount();
+
+  // 未开启异常筛选时，诊断状态不影响空态文案。
+  mockApi({ diagnostics_status: "truncated", items: [] });
+  mount();
+  expect(await screen.findByText("此会话暂无已留存轮次")).toBeInTheDocument();
+  expect(
+    screen.queryByText("异常明细不完整，暂时无法确认是否有异常轮次"),
+  ).not.toBeInTheDocument();
+});
+
 it("reports a missing chat", async () => {
   request.mockRejectedValue(Object.assign(new Error(), { status: 404 }));
   mount();
