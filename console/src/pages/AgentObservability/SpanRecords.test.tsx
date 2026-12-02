@@ -13,6 +13,7 @@ function Destination() {
     <div>
       目标：{location.pathname}
       {location.search}
+      <output>{location.state?.timelineReturn}</output>
     </div>
   );
 }
@@ -43,7 +44,17 @@ it("continues events in server order and opens a deep link", async () => {
       next_cursor: null,
     });
   render(
-    <MemoryRouter initialEntries={["/here?hideMenu=true"]}>
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: "/here",
+          search: "?hideMenu=true",
+          state: {
+            timelineReturn: "/agent-observability/sessions/chat?focus=turn",
+          },
+        },
+      ]}
+    >
       <Routes>
         <Route
           path="/here"
@@ -76,6 +87,9 @@ it("continues events in server order and opens a deep link", async () => {
       "目标：/agent-observability/runs/run?attempt=attempt-1&span=span-1&hideMenu=true",
     ),
   ).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "/agent-observability/sessions/chat?focus=turn",
+  );
 });
 
 it("shows background SubAgent links and unavailable targets", async () => {
