@@ -250,6 +250,8 @@ function TimelineView({
   const updateQuery = (next: URLSearchParams) => {
     if (tenantId) next.set("tenant_id", tenantId);
     if (agentId) next.set("agent_id", agentId);
+    if (params.has("list_search"))
+      next.set("list_search", params.get("list_search") || "");
     navigate({
       pathname: `/agent-observability/sessions/${encodeURIComponent(chatId)}`,
       search: next.toString(),
@@ -263,7 +265,14 @@ function TimelineView({
     updateQuery(next);
   };
   const back = (
-    <Link to={`/agent-observability/sessions${embedded}`}>返回会话列表</Link>
+    <Link
+      state={{ preventAutoOpen: true }}
+      to={`/agent-observability/sessions${
+        params.get("list_search") || embedded
+      }`}
+    >
+      返回会话列表
+    </Link>
   );
   // 诊断明细缺失或截断时，空结果不能表述成“没有异常”。
   const diagnosticsIncomplete =

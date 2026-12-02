@@ -233,6 +233,11 @@ async def _authorized_chat(workspace: Any, scope: Any, chat_id: str) -> Any:
 async def list_sessions(
     request: Request,
     session_id: str | None = Query(None, max_length=1024),
+    tenant_id: str | None = Query(None, min_length=1, max_length=256),
+    agent_id: str | None = Query(None, min_length=1, max_length=256),
+    title: str | None = Query(None, max_length=1024),
+    updated_from: datetime | None = Query(None),
+    updated_to: datetime | None = Query(None),
     cursor: str | None = Query(None, max_length=2048),
     limit: int = Query(50, ge=1, le=_MAX_PAGE_SIZE),
 ) -> SessionListResponse:
@@ -243,6 +248,18 @@ async def list_sessions(
         list_source_chats,
     )
 
+    tenant_id = tenant_id if isinstance(tenant_id, str) else None
+    agent_id = agent_id if isinstance(agent_id, str) else None
+    title = title if isinstance(title, str) and title else None
+    updated_from = updated_from if isinstance(updated_from, datetime) else None
+    updated_to = updated_to if isinstance(updated_to, datetime) else None
+    if any(
+        value is not None and value.utcoffset() is None
+        for value in (updated_from, updated_to)
+    ) or (updated_from and updated_to and updated_from > updated_to):
+        raise HTTPException(
+            status_code=400, detail="Invalid update time range"
+        )
     if runtime.storage_authority() == runtime.METADATA_AUTHORITY:
         _require_observability_reader(request)
         source = _authorized_sources(request, None)[0]
@@ -256,6 +273,11 @@ async def list_sessions(
                 limit=limit,
                 cursor=cursor,
                 session_id=session_id,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                title=title,
+                updated_from=updated_from,
+                updated_to=updated_to,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -284,6 +306,19 @@ async def list_sessions(
         )
     workspace, scope = await _session_scope(request)
     manager = _chat_manager(workspace)
+    if any((tenant_id, agent_id, title, updated_from, updated_to)):
+        return await _filtered_local_sessions(
+            manager,
+            scope,
+            session_id,
+            tenant_id,
+            agent_id,
+            title,
+            updated_from,
+            updated_to,
+            cursor,
+            limit,
+        )
     try:
         validate_summary_page(limit, cursor)
         page = await manager.list_summaries(
@@ -308,6 +343,132 @@ async def list_sessions(
         history_total=page.history_total,
         generated_at=datetime.now(timezone.utc),
     )
+
+
+async def _filtered_local_sessions(
+    manager,
+    scope,
+    session_id,
+    tenant_id,
+    agent_id,
+    title,
+    updated_from,
+    updated_to,
+    cursor,
+    limit,
+):
+    filters = [
+        scope.service_unit_id,
+        scope.source_id,
+        scope.tenant_id,
+        scope.agent_id,
+        session_id,
+        tenant_id,
+        agent_id,
+        title,
+        updated_from.isoformat() if updated_from else None,
+        updated_to.isoformat() if updated_to else None,
+    ]
+    boundary = None
+    if cursor:
+        try:
+            payload = json.loads(
+                base64.urlsafe_b64decode(cursor.encode()).decode()
+            )
+            if payload["scope"] != filters:
+                raise ValueError
+            boundary = (datetime.fromisoformat(payload["time"]), payload["id"])
+            if boundary[0].utcoffset() is None or not isinstance(
+                boundary[1], str
+            ):
+                raise ValueError
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400, detail="Invalid session cursor"
+            ) from exc
+    items = []
+    next_page = None
+    try:
+        while True:
+            page = await manager.list_summaries(
+                page_size=200,
+                cursor=next_page,
+                session_id=session_id,
+                history_only=True,
+                source_id=scope.source_id,
+                agent_id=scope.agent_id,
+            )
+            for chat in page.items:
+                stamp = chat.updated_at
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                if (tenant_id and tenant_id != scope.tenant_id) or (
+                    agent_id and agent_id != scope.agent_id
+                ):
+                    continue
+                if title and title.lower() not in (chat.name or "").lower():
+                    continue
+                if (updated_from and stamp < updated_from) or (
+                    updated_to and stamp > updated_to
+                ):
+                    continue
+                if boundary and (stamp, str(chat.id)) >= boundary:
+                    continue
+                items.append(_session_item(chat, scope))
+                if len(items) > limit:
+                    break
+            if len(items) > limit or not page.next_cursor:
+                break
+            next_page = page.next_cursor
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Conversation storage unavailable"
+        ) from exc
+    next_cursor = None
+    if len(items) > limit:
+        last = items[limit - 1]
+        next_cursor = base64.urlsafe_b64encode(
+            json.dumps(
+                {
+                    "scope": filters,
+                    "time": last.updated_at.isoformat(),
+                    "id": last.chat_id,
+                },
+                separators=(",", ":"),
+            ).encode()
+        ).decode()
+    return SessionListResponse(
+        items=items[:limit],
+        next_cursor=next_cursor,
+        history_total=None,
+        generated_at=datetime.now(timezone.utc),
+    )
+
+
+@router.get("/tenants")
+async def session_tenants(request: Request) -> dict[str, list[str]]:
+    from ..app.conversation_storage import runtime
+    from ..app.conversation_storage.observability_catalog import (
+        list_source_tenants,
+    )
+
+    _require_observability_reader(request)
+    source = _authorized_sources(request, None)[0]
+    if runtime.storage_authority() != runtime.METADATA_AUTHORITY:
+        _, scope = await _session_scope(request)
+        return {"items": [scope.tenant_id]}
+    try:
+        if runtime._metadata_database is None:
+            raise RuntimeError("Conversation metadata unavailable")
+        return {
+            "items": await list_source_tenants(
+                runtime._metadata_database, service_unit_id(), source
+            )
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Conversation storage unavailable"
+        ) from exc
 
 
 async def _load_turns(workspace: Any, chat: Any) -> list[dict[str, Any]]:

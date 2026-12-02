@@ -9,8 +9,34 @@ from datetime import datetime, timezone
 from .identity import identity_bytes
 
 
-def _cursor_scope(service_unit_id, source_id, session_id):
-    return [service_unit_id, source_id, session_id]
+def _cursor_scope(
+    service_unit_id,
+    source_id,
+    session_id,
+    tenant_id,
+    agent_id,
+    title,
+    updated_from,
+    updated_to,
+):
+    return [
+        service_unit_id,
+        source_id,
+        session_id,
+        tenant_id,
+        agent_id,
+        title,
+        (
+            updated_from.astimezone(timezone.utc).isoformat()
+            if updated_from
+            else None
+        ),
+        (
+            updated_to.astimezone(timezone.utc).isoformat()
+            if updated_to
+            else None
+        ),
+    ]
 
 
 def _decode_cursor(cursor, scope):
@@ -40,11 +66,25 @@ async def list_source_chats(
     limit,
     cursor=None,
     session_id=None,
+    tenant_id=None,
+    agent_id=None,
+    title=None,
+    updated_from=None,
+    updated_to=None,
 ):
     """Read one page using the directory's unique primary key as a tie-breaker."""
     if not 1 <= limit <= 200 or (cursor is not None and len(cursor) > 2048):
         raise ValueError("Invalid source session page")
-    scope = _cursor_scope(service_unit_id, source_id, session_id)
+    scope = _cursor_scope(
+        service_unit_id,
+        source_id,
+        session_id,
+        tenant_id,
+        agent_id,
+        title,
+        updated_from,
+        updated_to,
+    )
     where = (
         "c.service_unit_key=%s AND c.source_key=%s AND c.deleted_at IS NULL"
         " AND COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.metadata_text, "
@@ -57,6 +97,25 @@ async def list_source_chats(
     if session_id is not None:
         where += " AND c.external_session_key=%s"
         params.append(identity_bytes(session_id, 1024))
+    if tenant_id is not None:
+        where += " AND c.tenant_key=%s"
+        params.append(identity_bytes(tenant_id, 256))
+    if agent_id is not None:
+        where += " AND c.agent_key=%s"
+        params.append(identity_bytes(agent_id, 256))
+    if title is not None:
+        from ..runner.chat_search import title_pattern
+
+        where += " AND LOWER(c.title) LIKE %s ESCAPE '!'"
+        params.append(title_pattern(title))
+    if updated_from is not None:
+        where += " AND c.updated_at>=%s"
+        params.append(
+            updated_from.astimezone(timezone.utc).replace(tzinfo=None)
+        )
+    if updated_to is not None:
+        where += " AND c.updated_at<=%s"
+        params.append(updated_to.astimezone(timezone.utc).replace(tzinfo=None))
     if cursor:
         stamp, key = _decode_cursor(cursor, scope)
         where += " AND (c.updated_at<%s OR (c.updated_at=%s AND c.id<%s))"
@@ -72,16 +131,29 @@ async def list_source_chats(
     items = rows[:limit]
     next_cursor = None
     if len(rows) > limit:
-        last = items[-1]
-        stamp = last["updated_at"]
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-        payload = {
-            "scope": scope,
-            "updated_at": stamp.isoformat(),
-            "id": last["id"],
-        }
-        next_cursor = base64.urlsafe_b64encode(
-            json.dumps(payload, separators=(",", ":")).encode(),
-        ).decode()
+        next_cursor = encode_source_cursor(scope, items[-1])
     return items, next_cursor
+
+
+async def list_source_tenants(db, service_unit_id, source_id):
+    rows = await db.fetch_all(
+        "SELECT DISTINCT tenant_key FROM swe_conversation_chats "
+        "WHERE service_unit_key=%s AND source_key=%s AND deleted_at IS NULL "
+        "ORDER BY tenant_key",
+        (identity_bytes(service_unit_id, 256), identity_bytes(source_id, 256)),
+    )
+    return [bytes(row["tenant_key"]).decode("utf-8") for row in rows]
+
+
+def encode_source_cursor(scope, row):
+    stamp = row["updated_at"]
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    payload = {
+        "scope": scope,
+        "updated_at": stamp.isoformat(),
+        "id": row["id"],
+    }
+    return base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode(),
+    ).decode()

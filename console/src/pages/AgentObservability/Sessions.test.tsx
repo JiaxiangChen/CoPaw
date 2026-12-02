@@ -108,17 +108,20 @@ it("navigates to a chat timeline when a row is selected", async () => {
 });
 
 it("pages the session list with the repository cursor", async () => {
-  request
-    .mockResolvedValueOnce({
-      items: [session],
-      next_cursor: "next-1",
-      history_total: 2,
-    })
-    .mockResolvedValueOnce({
-      items: [{ ...session, chat_id: "chat-2", title: "第二页" }],
-      next_cursor: null,
-      history_total: 2,
-    });
+  let pageNumber = 0;
+  request.mockImplementation((path: string) => {
+    if (path.endsWith("/tenants")) return Promise.resolve({ items: [] });
+    pageNumber += 1;
+    return Promise.resolve(
+      pageNumber === 1
+        ? { items: [session], next_cursor: "next-1", history_total: 2 }
+        : {
+            items: [{ ...session, chat_id: "chat-2", title: "第二页" }],
+            next_cursor: null,
+            history_total: 2,
+          },
+    );
+  });
   mount();
   const next = await screen.findByRole("button", { name: "下一页" });
   fireEvent.click(next);
@@ -171,4 +174,94 @@ it("opens the selected tenant and agent when chat IDs overlap", async () => {
   expect(
     await screen.findByText(/tenant_id=tenant-b.*agent_id=agent-b/),
   ).toBeInTheDocument();
+});
+
+it("combines tenant, agent, title and local update time filters", async () => {
+  request.mockImplementation((path: string) =>
+    path.endsWith("/tenants")
+      ? Promise.resolve({ items: ["tenant-a"] })
+      : Promise.resolve({ items: [], next_cursor: null, history_total: null }),
+  );
+  mount("/agent-observability/sessions?cursor=old");
+  await screen.findByText("没有可查看的会话");
+  fireEvent.change(screen.getByLabelText("租户"), {
+    target: { value: "tenant-a" },
+  });
+  fireEvent.change(screen.getByLabelText("Agent"), {
+    target: { value: "specialist" },
+  });
+  fireEvent.change(screen.getByLabelText("标题"), {
+    target: { value: "100%" },
+  });
+  fireEvent.change(screen.getByLabelText("会话更新时间起"), {
+    target: { value: "2026-12-01T10:00" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /tenant_id=tenant-a.*agent_id=specialist.*title=100%25.*updated_from=/,
+      ),
+    ),
+  );
+  expect(request.mock.calls[request.mock.calls.length - 1]?.[0]).not.toContain(
+    "cursor=old",
+  );
+});
+
+it("keeps a unique match visible when returning from the timeline", async () => {
+  request.mockImplementation((path: string) =>
+    path.endsWith("/tenants")
+      ? Promise.resolve({ items: [] })
+      : Promise.resolve({
+          items: [session],
+          next_cursor: null,
+          history_total: null,
+        }),
+  );
+  render(
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: "/agent-observability/sessions",
+          search: "?session_id=session-1",
+          state: { preventAutoOpen: true },
+        },
+      ]}
+    >
+      <Routes>
+        <Route path="/agent-observability/sessions" element={<Page />} />
+        <Route
+          path="/agent-observability/sessions/:chatId"
+          element={<div>timeline-page</div>}
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText("会话标题唯一")).toBeInTheDocument();
+  expect(screen.queryByText("timeline-page")).not.toBeInTheDocument();
+});
+
+it("ignores a late response from the old filter", async () => {
+  let resolveOld!: (value: unknown) => void;
+  request.mockImplementation((path: string) => {
+    if (path.endsWith("/tenants")) return Promise.resolve({ items: [] });
+    if (!path.includes("title="))
+      return new Promise((resolve) => {
+        resolveOld = resolve;
+      });
+    return Promise.resolve({
+      items: [{ ...session, title: "新结果" }],
+      next_cursor: null,
+      history_total: null,
+    });
+  });
+  mount();
+  fireEvent.change(screen.getByLabelText("标题"), { target: { value: "new" } });
+  fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
+  expect(await screen.findByText("新结果")).toBeInTheDocument();
+  resolveOld({ items: [session], next_cursor: null, history_total: null });
+  await waitFor(() =>
+    expect(screen.queryByText("会话标题唯一")).not.toBeInTheDocument(),
+  );
 });

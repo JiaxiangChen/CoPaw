@@ -963,3 +963,78 @@ async def test_session_turns_resolves_authorized_target_tenant(monkeypatch):
         "agent-a",
         tenant_id=encode_scope_id("tenant-b", "source-a"),
     )
+
+
+@pytest.mark.asyncio
+async def test_session_filter_rejects_naive_and_reversed_times(monkeypatch):
+    workspace = _workspace(_chat(), {})
+    _patch_workspace(monkeypatch, workspace)
+    for start, end in [
+        (datetime(2026, 1, 1), None),
+        (NOW, NOW - timedelta(seconds=1)),
+    ]:
+        with pytest.raises(HTTPException) as error:
+            await sessions.list_sessions(
+                _request(),
+                session_id=None,
+                tenant_id=None,
+                agent_id=None,
+                title=None,
+                updated_from=start,
+                updated_to=end,
+                cursor=None,
+                limit=50,
+            )
+        assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_local_filtered_sessions_pages_without_skipping_matches(
+    monkeypatch,
+):
+    chat = _chat()
+    manager = SimpleNamespace(
+        list_summaries=AsyncMock(
+            side_effect=[
+                ChatSummaryPage(
+                    items=[ChatSummary.from_chat(chat)],
+                    page_size=200,
+                    has_more=False,
+                    next_cursor=None,
+                ),
+            ]
+        )
+    )
+    _patch_workspace(monkeypatch, SimpleNamespace(chat_manager=manager))
+    page = await sessions.list_sessions(
+        _request(),
+        session_id=None,
+        tenant_id="tenant-a",
+        agent_id="agent-a",
+        title="会话",
+        updated_from=None,
+        updated_to=None,
+        cursor=None,
+        limit=1,
+    )
+    assert [item.chat_id for item in page.items] == [chat.id]
+
+
+@pytest.mark.asyncio
+async def test_tenant_candidates_use_authorized_source(monkeypatch):
+    from swe.app.conversation_storage import runtime
+    from swe.app.conversation_storage import observability_catalog
+
+    monkeypatch.setattr(
+        runtime, "storage_authority", lambda: runtime.METADATA_AUTHORITY
+    )
+    monkeypatch.setattr(runtime, "_metadata_database", object())
+    query = AsyncMock(return_value=["tenant-a", "tenant-b"])
+    monkeypatch.setattr(observability_catalog, "list_source_tenants", query)
+    assert await sessions.session_tenants(_request(source="source-a")) == {
+        "items": ["tenant-a", "tenant-b"]
+    }
+    assert query.await_args.args[2] == "source-a"
+    with pytest.raises(HTTPException) as error:
+        await sessions.session_tenants(_request(role="user"))
+    assert error.value.status_code == 403
