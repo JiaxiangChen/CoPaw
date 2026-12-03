@@ -9,9 +9,10 @@ from typing import Any
 
 from ..database import DatabaseConnection
 from .diagnostics import POLICY_FLAG
+from .identity import tenant_scope_aliases
 
 SPAN_DIAGNOSTICS_SELECT = (
-    "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,span_id,span_type,"
+    "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,attempt_id,span_id,span_type,name,duration_us,"
     "operation,status,technical_status,has_error,error_type,"
     "JSON_UNQUOTE(JSON_EXTRACT(metadata_text,'$.reason_code')) "
     "AS reason_code,CAST(JSON_EXTRACT(metadata_text,'$.hook') AS CHAR) "
@@ -989,18 +990,20 @@ class ObservabilityStore:
             "SUM(ended_at IS NULL) AS pending_count,"
             "SUM(COALESCE(capture_enabled,0)=1) AS captured_count"
             if summarize
-            else "run_id,chat_key,session_key,root_question_key,status,quality,"
+            else "run_id,tenant_key,chat_key,session_key,root_question_key,status,quality,"
             "capture_enabled,started_at,ended_at,terminal_fact_source,error_span_count,diagnostic_flags"
         )
+        tenants = sorted(tenant_scope_aliases(tenant_id, source_id))
+        placeholders = ",".join(["%s"] * len(tenants))
         query = (
             f"SELECT /*+ MAX_EXECUTION_TIME(5000) */ {fields} "
             "FROM swe_agentobs_runs WHERE service_unit_key=%s "
-            "AND tenant_key=%s AND source_key=%s AND agent_key=%s "
+            f"AND tenant_key IN ({placeholders}) AND source_key=%s AND agent_key=%s "
             "AND chat_key=%s"
         )
         params: list[Any] = [
             service_unit_id.encode(),
-            tenant_id.encode(),
+            *(tenant.encode() for tenant in tenants),
             source_id.encode(),
             agent_id.encode(),
             chat_key.encode(),
@@ -1030,6 +1033,62 @@ class ObservabilityStore:
             params.append(limit + 1)
         async with self.connection.acquire() as session:
             return await session.fetch_all(query, tuple(params))
+
+    async def pending_terminal_runs(self, *, run_scope, chat, runs):
+        """Find validated terminal events awaiting projection for these Runs."""
+        from .identity import same_tenant_scope
+        from .projector import _validate_payload
+
+        candidates = {
+            str(run["run_id"]): run
+            for run in runs
+            if run.get("ended_at") is None and run.get("capture_enabled") == 1
+        }
+        pending = set()
+        run_ids = list(candidates)[:500]
+        if not run_ids:
+            return pending
+        async with self.connection.acquire() as session:
+            for offset in range(0, len(run_ids), 100):
+                batch = run_ids[offset : offset + 100]
+                placeholders = ",".join(["%s"] * len(batch))
+                rows = await session.fetch_all(
+                    "SELECT /*+ MAX_EXECUTION_TIME(5000) */ payload_text "
+                    "FROM swe_agentobs_inbox FORCE INDEX (ix_agentobs_inbox_pending_run) "
+                    f"WHERE processing_state=0 AND pending_run_id IN ({placeholders}) "
+                    "LIMIT 1000",
+                    tuple(batch),
+                )
+                for row in rows:
+                    try:
+                        event = _validate_payload(row["payload_text"] or "")
+                        run_id = event.get("obs_run_id")
+                        run = candidates.get(run_id)
+                        business = event.get("business_ref", {})
+                        if (
+                            run is not None
+                            and event.get("event_name") == "run.ended"
+                            and event.get("entity_id") == run_id
+                            and all(
+                                event.get("scope", {}).get(key) == run_scope[key]
+                                for key in ("service_unit_id", "source_id", "agent_id")
+                            )
+                            and event["scope"].get("tenant_id")
+                            == bytes(run["tenant_key"]).decode("utf-8")
+                            and same_tenant_scope(
+                                event["scope"]["tenant_id"],
+                                run_scope["tenant_id"],
+                                run_scope["source_id"],
+                            )
+                            and business.get("chat_id") == str(chat.id)
+                            and business.get("session_id") == str(chat.session_id)
+                            and business.get("root_question_msgid")
+                            == bytes(run["root_question_key"]).decode("utf-8")
+                        ):
+                            pending.add(run_id)
+                    except (ValueError, TypeError, KeyError, UnicodeError):
+                        continue
+        return pending
 
     async def session_span_diagnostics(
         self,

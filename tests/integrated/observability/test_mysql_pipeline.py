@@ -3155,3 +3155,275 @@ async def _assert_late_subagent_detail_api(
     assert api_subagent["subagent"]["business_subagent_key"] == (
         "subagent-late-1"
     )
+
+
+@pytest.mark.asyncio
+async def test_background_failure_links_survive_mysql_projection_and_authorization(
+    monkeypatch,
+    tmp_path,
+):
+    from swe.agents.tools import subagent_background
+    from swe.app.subagents import (
+        runtime as runtime_module,
+        worker as worker_module,
+    )
+    from swe.app.subagents.models import WorkerProcessInfo, WorkerLaunchSpec
+    from swe.app.subagents import PerRunSubAgentRunStore
+    from swe.observability.config import EmitterConfig
+    from swe.observability.instrumentation import bind_tool_span
+    from tests.unit.subagents.test_background_tools import (
+        _agent_config,
+        _enable_agent_definition,
+    )
+
+    source_id = f"subagent-link-{uuid4().hex}"
+    scope = Scope("swe", source_id, "tenant-1", "agent-1")
+    stream = StringIO()
+    emitter = JsonlEmitter(EmitterConfig(), stream=stream)
+    observer = Observability(emitter=emitter)
+    context = observer.admit_run(
+        scope=scope,
+        business_ref={
+            "session_id": "session-1",
+            "chat_id": "chat-1",
+            "root_question_msgid": "question-1",
+        },
+        enabled=True,
+    )
+    context = observer.start_attempt(context)
+    run_store_dir = tmp_path / "subagent_runs"
+    run_store = PerRunSubAgentRunStore(run_store_dir)
+    captured = {}
+    agent_calls = []
+
+    class Supervisor:
+        async def start(self, **kwargs):
+            captured.update(kwargs)
+            record = await run_store.create(
+                kwargs["spec"],
+                kwargs["definition"],
+                kwargs["parent_policy"],
+                start_request=kwargs["start_request"],
+                definition_match=kwargs["definition_match"],
+                nickname="研究员",
+            )
+            captured["record"] = record
+            return record.model_copy(
+                update={
+                    "status": "running",
+                    "worker": WorkerProcessInfo(pid=4321),
+                },
+            )
+
+    class FailingAgent:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run_research_phase(self, message):
+            agent_calls.append(message)
+            raise RuntimeError("controlled background failure")
+
+    _enable_agent_definition(tmp_path)
+    monkeypatch.setattr(subagent_background, "_OBSERVABILITY", observer)
+    monkeypatch.setattr(runtime_module, "SWEAgent", FailingAgent)
+    monkeypatch.setattr(worker_module, "_OBSERVABILITY", observer)
+    tools = subagent_background.create_background_subagent_tools(
+        supervisor=Supervisor(),
+        parent_agent_config=_agent_config(tmp_path),
+        workspace_dir=tmp_path,
+        request_context={
+            "source_id": source_id,
+            "tenant_id": "tenant-1",
+            "agent_id": "agent-1",
+            "session_id": "session-1",
+            "chat_id": "chat-1",
+            "msgid": "question-1",
+            "_subagent_definition_store_dir": str(tmp_path / "definitions"),
+        },
+        expert_discovery_enabled=True,
+    )
+    with bind_context(context):
+        tool = observer.span(
+            "Tool",
+            "execute",
+            name="registered.tool",
+            tool={
+                "tool_key": "start_subagent",
+                "tool_call_id": "call-start",
+                "tool_execution_id": str(uuid4()),
+                "executor_kind": "agent_tool",
+            },
+        )
+        with bind_tool_span(tool):
+            response = await tools["start_subagent"](
+                expert_name="plan-researcher",
+                objective="Inspect",
+            )
+        tool.end(status="succeeded")
+    assert json.loads(response.content[0]["text"])["accepted"] is True
+    carrier = captured["request_context"]["agent_observability_context"]
+    record = captured["record"]
+    business_run_id = record.run_id
+    request_context = {
+        "source_id": source_id,
+        "tenant_id": "tenant-1",
+        "agent_id": "agent-1",
+        "session_id": "session-1",
+        "chat_id": "chat-1",
+        "msgid": "question-1",
+        "agent_observability_context": carrier,
+    }
+    launch = WorkerLaunchSpec(
+        run_id=business_run_id,
+        run_store_dir=str(run_store_dir),
+        workspace_dir=str(tmp_path),
+        parent_agent_config=_agent_config(tmp_path).model_dump(mode="json"),
+        definition=captured["definition"],
+        delegation_spec=record.spec,
+        effective_policy=record.effective_policy,
+        start_request=record.start_request,
+        definition_match=record.definition_match,
+        nickname=record.nickname,
+        request_context=request_context,
+        stderr_log_path=str(run_store_dir / "worker.stderr.log"),
+    )
+    launch_path = run_store_dir / "worker.launch.json"
+    launch_path.write_text(launch.model_dump_json(), encoding="utf-8")
+    assert await worker_module.run_worker(launch_path) == 0
+    result = await PerRunSubAgentRunStore(run_store_dir).get(business_run_id)
+    assert result.result.status == "failed"
+    assert len(agent_calls) == 1
+    events = [json.loads(line) for line in stream.getvalue().splitlines()]
+    child_id = carrier["obs_span_id"]
+    assert any(
+        event.get("obs_span_id") == child_id
+        and event["event_name"] == "span.ended"
+        and event["status"] == "failed"
+        for event in events
+    )
+    assert emitter.dropped_count == 0
+    from swe.observability.projector import _validate_payload
+
+    for event in events:
+        try:
+            _validate_payload(json.dumps(event))
+        except ValueError as exc:
+            raise AssertionError(event) from exc
+
+    connection = DatabaseConnection(_test_db_config())
+    await connection.connect()
+    try:
+        store = ObservabilityStore(connection)
+        async with connection.transaction() as session:
+            for event in events:
+                await session.insert(
+                    "INSERT INTO swe_agentobs_inbox (payload_text) VALUES (%s)",
+                    (json.dumps(event, separators=(",", ":")),),
+                )
+        projector = InboxProjector(store, poll_seconds=0.01)
+        while await projector.project_batch():
+            pass
+        await _assert_events_projected(connection, context.obs_run_id, events)
+        api = FastAPI()
+        api.state.agent_observability_store = store
+
+        @api.middleware("http")
+        async def bind_test_source(request: Request, call_next):
+            request.state.source_id = request.headers.get("X-Source-Id")
+            request.state.effective_tenant_id = request.headers.get(
+                "X-Test-Tenant",
+                "tenant-1",
+            )
+            return await call_next(request)
+
+        api.include_router(observability_router)
+        headers = {"X-User-Role": "manager", "X-Source-Id": source_id}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api),
+            base_url="http://agentobs.test",
+        ) as client:
+            for origin, relation, target in (
+                (tool.span_id, "starts_subagent", child_id),
+                (child_id, "started_by_tool", tool.span_id),
+            ):
+                response = await client.get(
+                    f"/agent-observability/runs/{context.obs_run_id}/events",
+                    params={"span_id": origin, "view": "links"},
+                    headers=headers,
+                )
+                assert response.status_code == 200, response.text
+                links = [
+                    link
+                    for item in response.json()["items"]
+                    for link in item["metadata"].get("links", [])
+                ]
+                assert {
+                    "relation_type": relation,
+                    "obs_span_id": target,
+                } in links
+                denied = await client.get(
+                    f"/agent-observability/runs/{context.obs_run_id}/events",
+                    params={"span_id": origin, "view": "links"},
+                    headers={**headers, "X-Source-Id": "other-source"},
+                )
+                assert denied.status_code == 404
+                other_tenant = await client.get(
+                    f"/agent-observability/runs/{context.obs_run_id}/events",
+                    params={"span_id": origin, "view": "links"},
+                    headers={**headers, "X-Test-Tenant": "other-tenant"},
+                )
+                assert other_tenant.status_code == 200
+                assert other_tenant.json()["items"] == response.json()["items"]
+                target_detail = await client.get(
+                    f"/agent-observability/runs/{context.obs_run_id}",
+                    params={"attempt_id": context.obs_attempt_id},
+                    headers=headers,
+                )
+                assert target_detail.status_code == 200
+                denied_detail = await client.get(
+                    f"/agent-observability/runs/{context.obs_run_id}",
+                    params={"attempt_id": context.obs_attempt_id},
+                    headers={**headers, "X-Source-Id": "other-source"},
+                )
+                assert denied_detail.status_code == 404
+                other_tenant_detail = await client.get(
+                    f"/agent-observability/runs/{context.obs_run_id}",
+                    params={"attempt_id": context.obs_attempt_id},
+                    headers={**headers, "X-Test-Tenant": "other-tenant"},
+                )
+                assert other_tenant_detail.status_code == 200
+                assert other_tenant_detail.json()["run"] == target_detail.json()["run"]
+                assert other_tenant_detail.json()["spans"] == target_detail.json()["spans"]
+                assert target in {
+                    span["span_id"] for span in target_detail.json()["spans"]
+                }
+            detail = await client.get(
+                f"/agent-observability/runs/{context.obs_run_id}",
+                headers=headers,
+            )
+            assert detail.status_code == 200, detail.text
+            child = next(
+                span
+                for span in detail.json()["spans"]
+                if span["span_id"] == child_id
+            )
+            assert child["status"] == "failed"
+            async with connection.transaction() as session:
+                await session.execute(
+                    "DELETE FROM swe_agentobs_spans WHERE run_id=%s AND span_id=%s",
+                    (context.obs_run_id, child_id),
+                )
+            unavailable = await client.get(
+                f"/agent-observability/runs/{context.obs_run_id}/events",
+                params={"span_id": tool.span_id, "view": "links"},
+                headers=headers,
+            )
+            assert unavailable.status_code == 200
+            assert unavailable.json()["items"][0]["metadata"]["links"] == [
+                {
+                    "relation_type": "starts_subagent",
+                    "target_unavailable": True,
+                },
+            ]
+    finally:
+        await connection.close()

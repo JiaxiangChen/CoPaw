@@ -10,6 +10,7 @@ type SessionItem = {
   chat_id: string;
   session_id: string;
   title: string;
+  tenant_id: string;
   agent_id: string;
   source_id: string;
   updated_at: string;
@@ -35,6 +36,14 @@ type TurnItem = {
   created_at: string | null;
   runs: TurnRun[];
   anomalies: string[];
+  anomaly_nodes?: {
+    kind: string;
+    name: string;
+    duration_us: number | null;
+    obs_run_id: string;
+    attempt_id: string;
+    span_id: string;
+  }[];
   policy_blocked: boolean;
   user_stopped: boolean;
   has_anomaly: boolean;
@@ -47,8 +56,8 @@ type TurnPage = {
   diagnostics_status: "available" | "unavailable" | "truncated" | "partial";
   items: TurnItem[];
   next_cursor: string | null;
-  total_turn_count: number;
-  filtered_turn_count: number;
+  total_turn_count: number | null;
+  filtered_turn_count: number | null;
   has_anomaly_filter: boolean;
   unlinked_run_count: number | null;
   coverage_status?: TurnPage["diagnostics_status"] | null;
@@ -82,6 +91,10 @@ const OBSERVATION_LABEL: Record<string, string> = {
   not_collected: "未关联",
   capture_disabled: "采集关闭",
   pending: "等待结束",
+  running: "执行中",
+  terminal_unobserved: "Run 终态未观测",
+  projection_pending: "等待投影",
+  partial: "部分记录",
   unknown: "未知",
 };
 const ANOMALY_LABEL: Record<string, string> = {
@@ -109,7 +122,17 @@ export default function SessionTimeline() {
   const manager = useIframeStore((s) => s.manager);
   const admin = useIframeStore((s) => s.isSuperManager);
   const { chatId } = useParams();
-  const scopeKey = JSON.stringify([chatId, source, userId, manager, admin]);
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const scopeKey = JSON.stringify([
+    chatId,
+    source,
+    userId,
+    manager,
+    admin,
+    params.get("tenant_id"),
+    params.get("tenant_id") ? params.get("agent_id") : null,
+  ]);
   return (
     <TimelineView
       key={scopeKey}
@@ -134,10 +157,21 @@ function TimelineView({
   const anomaly = params.get("anomaly") === "true";
   const focus = params.get("focus") || "";
   const cursor = params.get("cursor") || "";
+  const tenantId = params.get("tenant_id") || "";
+  const agentId = tenantId ? params.get("agent_id") || "" : "";
   const [page, setPage] = useState<TurnPage | null>(null);
-  const [unlinkedOpen, setUnlinkedOpen] = useState(false);
+  const focusedTurn = useRef<HTMLLIElement>(null);
+  const unlinkedFocus = params.get("unlinked_focus");
+  const focusedUnlinked = useRef<HTMLLIElement>(null);
+  const [unlinkedOpen, setUnlinkedOpen] = useState(Boolean(unlinkedFocus));
   const [unlinked, setUnlinked] = useState<UnlinkedRuns | null>(null);
-  const [unlinkedCursor, setUnlinkedCursor] = useState("");
+  const [unlinkedCursor, setUnlinkedCursor] = useState(
+    params.get("unlinked_cursor") || "",
+  );
+  useEffect(() => {
+    if (unlinked && unlinkedFocus)
+      focusedUnlinked.current?.scrollIntoView?.({ block: "nearest" });
+  }, [unlinked, unlinkedFocus]);
   const [unlinkedLoading, setUnlinkedLoading] = useState(false);
   const [unlinkedError, setUnlinkedError] = useState(false);
   const [unlinkedRetry, setUnlinkedRetry] = useState(0);
@@ -148,6 +182,7 @@ function TimelineView({
   const summary = useRef<{
     retry: number;
     count: number | null;
+    total: number | null;
     status: TurnPage["diagnostics_status"] | null;
   } | null>(null);
   useEffect(() => {
@@ -161,6 +196,8 @@ function TimelineView({
     if (anomaly) query.set("anomaly", "true");
     if (focus) query.set("focus", focus);
     if (cursor) query.set("cursor", cursor);
+    if (tenantId) query.set("tenant_id", tenantId);
+    if (agentId) query.set("agent_id", agentId);
     const base = `/agent-observability/sessions/${encodeURIComponent(chatId)}`;
     request<TurnPage>(`${base}/turns?${query}`)
       .then((value) => {
@@ -169,6 +206,7 @@ function TimelineView({
           summary.current = {
             retry,
             count: value.unlinked_run_count,
+            total: value.total_turn_count,
             status: value.coverage_status ?? value.diagnostics_status,
           };
         }
@@ -189,7 +227,11 @@ function TimelineView({
     return () => {
       active = false;
     };
-  }, [allowed, anomaly, chatId, cursor, focus, retry]);
+  }, [allowed, anomaly, chatId, cursor, focus, retry, tenantId, agentId]);
+  useEffect(() => {
+    if (focus && page)
+      focusedTurn.current?.scrollIntoView?.({ block: "center" });
+  }, [focus, page]);
   const hasUnlinked = (summary.current?.count ?? 0) > 0;
   const diagnosticsStatus =
     page?.diagnostics_status === "available"
@@ -202,6 +244,8 @@ function TimelineView({
     setUnlinkedError(false);
     const query = new URLSearchParams({ limit: "100" });
     if (unlinkedCursor) query.set("cursor", unlinkedCursor);
+    if (tenantId) query.set("tenant_id", tenantId);
+    if (agentId) query.set("agent_id", agentId);
     const base = `/agent-observability/sessions/${encodeURIComponent(chatId)}`;
     request<UnlinkedRuns>(`${base}/unlinked-runs?${query}`)
       .then((value) => {
@@ -221,9 +265,22 @@ function TimelineView({
     return () => {
       active = false;
     };
-  }, [allowed, chatId, unlinkedOpen, unlinkedCursor, unlinkedRetry]);
+  }, [
+    allowed,
+    chatId,
+    unlinkedOpen,
+    unlinkedCursor,
+    unlinkedRetry,
+    tenantId,
+    agentId,
+  ]);
   const updateQuery = (next: URLSearchParams) => {
-    next.delete("agent_id");
+    if (tenantId) next.set("tenant_id", tenantId);
+    if (agentId) next.set("agent_id", agentId);
+    for (const key of ["list_search", "list_focus"]) {
+      const value = params.get(key);
+      if (value) next.set(key, value);
+    }
     navigate({
       pathname: `/agent-observability/sessions/${encodeURIComponent(chatId)}`,
       search: next.toString(),
@@ -236,8 +293,24 @@ function TimelineView({
     next.set("focus", questionId);
     updateQuery(next);
   };
+  const timelineReturn = (key: "focus" | "unlinked_focus", id: string) => {
+    const backQuery = new URLSearchParams(location.search);
+    backQuery.set(key, id);
+    if (key === "unlinked_focus" && unlinkedCursor)
+      backQuery.set("unlinked_cursor", unlinkedCursor);
+    else backQuery.delete("unlinked_cursor");
+    if (key === "focus") backQuery.delete("unlinked_focus");
+    return { timelineReturn: location.pathname + "?" + backQuery };
+  };
   const back = (
-    <Link to={`/agent-observability/sessions${embedded}`}>返回会话列表</Link>
+    <Link
+      state={{ preventAutoOpen: true, sessionFocus: params.get("list_focus") }}
+      to={`/agent-observability/sessions${
+        params.get("list_search") || embedded
+      }`}
+    >
+      返回会话列表
+    </Link>
   );
   // 诊断明细缺失或截断时，空结果不能表述成“没有异常”。
   const diagnosticsIncomplete =
@@ -335,8 +408,12 @@ function TimelineView({
           )}
           <div className={styles.timelineToolbar}>
             <span>
-              业务轮次 {page.total_turn_count} 条
+              {(page.total_turn_count ?? summary.current?.total) != null &&
+                `业务轮次 ${
+                  page.total_turn_count ?? summary.current?.total
+                } 条`}
               {anomaly &&
+                page.filtered_turn_count != null &&
                 ` · 异常 ${page.filtered_turn_count} 条${
                   diagnosticsIncomplete ? "（可能不完整）" : ""
                 }`}
@@ -371,6 +448,7 @@ function TimelineView({
               {page.items.map((turn) => (
                 <li
                   key={turn.question_id}
+                  ref={focus === turn.question_id ? focusedTurn : undefined}
                   className={
                     focus === turn.question_id
                       ? `${styles.turn} ${styles.turnFocused}`
@@ -415,6 +493,27 @@ function TimelineView({
                       {turn.question_preview}
                     </p>
                   )}
+                  {(turn.anomaly_nodes || []).map((node) => {
+                    const query = new URLSearchParams({
+                      attempt: node.attempt_id,
+                      span: node.span_id,
+                    });
+                    if (embedded) query.set("hideMenu", "true");
+                    return (
+                      <p key={`${node.obs_run_id}-${node.span_id}`}>
+                        <Link
+                          to={`/agent-observability/runs/${encodeURIComponent(
+                            node.obs_run_id,
+                          )}?${query}`}
+                          state={timelineReturn("focus", turn.question_id)}
+                        >
+                          {ANOMALY_LABEL[node.kind] || node.kind} · {node.name}
+                          {node.duration_us != null &&
+                            ` · ${(node.duration_us / 1000).toFixed(1)} ms`}
+                        </Link>
+                      </p>
+                    );
+                  })}
                   <div className={styles.turnRuns}>
                     {turn.runs.length === 0 ? (
                       <span className={styles.muted}>无关联执行</span>
@@ -423,6 +522,7 @@ function TimelineView({
                         <Link
                           key={run.obs_run_id}
                           className={styles.runLink}
+                          state={timelineReturn("focus", turn.question_id)}
                           to={`/agent-observability/runs/${encodeURIComponent(
                             run.obs_run_id,
                           )}${embedded}`}
@@ -514,9 +614,17 @@ function TimelineView({
               </p>
               <ul>
                 {unlinked?.items.map((run) => (
-                  <li key={run.obs_run_id}>
+                  <li
+                    key={run.obs_run_id}
+                    ref={
+                      run.obs_run_id === unlinkedFocus
+                        ? focusedUnlinked
+                        : undefined
+                    }
+                  >
                     <Link
                       className={styles.runLink}
+                      state={timelineReturn("unlinked_focus", run.obs_run_id)}
                       to={`/agent-observability/runs/${encodeURIComponent(
                         run.obs_run_id,
                       )}${embedded}`}

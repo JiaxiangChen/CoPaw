@@ -512,6 +512,9 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
         assert replay_sink.getvalue() == ""
         app = FastAPI()
         app.state.agent_observability_store = store
+        app.state.multi_agent_manager = SimpleNamespace(
+            get_agent=AsyncMock(return_value=workspace),
+        )
 
         @app.middleware("http")
         async def bind_scope(req: Request, call_next):
@@ -604,15 +607,27 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
                 )
                 assert item["status"] == "available", (kind, item["status"])
                 assert expected in json.dumps(item["message"])
-                for header, value in (
-                    ("X-Test-Source", "other-source"),
-                    ("X-Test-Tenant", "other-tenant"),
-                ):
-                    denied = await client.get(
-                        f"/agent-observability/runs/{run_id(records)}/spans/{refs[kind]['obs_span_id']}/evidence",
-                        headers={"X-User-Role": "manager", header: value},
-                    )
-                    assert denied.status_code == 404
+                evidence_url = (
+                    f"/agent-observability/runs/{run_id(records)}/spans/"
+                    f"{refs[kind]['obs_span_id']}/evidence"
+                )
+                same_source = await client.get(
+                    evidence_url,
+                    headers={
+                        "X-User-Role": "manager",
+                        "X-Test-Tenant": "other-tenant",
+                    },
+                )
+                assert same_source.status_code == 200
+                assert same_source.json()["items"] == response.json()["items"]
+                other_source = await client.get(
+                    evidence_url,
+                    headers={
+                        "X-User-Role": "manager",
+                        "X-Test-Source": "other-source",
+                    },
+                )
+                assert other_source.status_code == 404
     finally:
         clear_registered_scopes()
         if content_store:

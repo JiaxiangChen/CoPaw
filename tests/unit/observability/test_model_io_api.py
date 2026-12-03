@@ -17,6 +17,7 @@ from swe.observability.store import ObservabilityStore
 @pytest.fixture
 async def api(monkeypatch):
     from swe.app.runner import api as runner_api
+    from swe.config.context import tenant_context
     from swe.content import store as content
     from swe.observability import query
 
@@ -43,7 +44,6 @@ async def api(monkeypatch):
     async def get_run(**kwargs):
         if (
             kwargs["source_ids"] != ["source"]
-            or kwargs["tenant_id"] != "tenant"
         ):
             return None
         return run
@@ -87,6 +87,9 @@ async def api(monkeypatch):
     monkeypatch.setattr(content, "get_content_store", lambda: content_store)
     app = FastAPI()
     app.state.agent_observability_store = obs
+    app.state.multi_agent_manager = SimpleNamespace(
+        get_agent=AsyncMock(return_value=workspace),
+    )
 
     @app.middleware("http")
     async def identity(request: Request, call_next):
@@ -96,7 +99,8 @@ async def api(monkeypatch):
             "tenant",
         )
         request.state.user_id = request.headers.get("x-user", "user")
-        return await call_next(request)
+        with tenant_context(tenant_id=request.state.effective_tenant_id, source_id=request.state.source_id):
+            return await call_next(request)
 
     app.include_router(router)
     async with httpx.AsyncClient(
@@ -112,6 +116,8 @@ async def api(monkeypatch):
             obs=obs,
             now=now,
             workspace=workspace,
+            run=run,
+            agent_manager=app.state.multi_agent_manager,
         )
 
 
@@ -128,12 +134,14 @@ async def test_model_io_public_authorization_and_deleted_chat(api):
     assert (await get(api.path)).status_code == 403
     for headers in (
         {"x-source": "other"},
-        {"x-tenant": "other"},
-        {"x-user": "other"},
     ):
         assert (
             await get(api.path, headers={"X-User-Role": "manager", **headers})
         ).status_code == 404
+    for headers in ({"x-tenant": "other"}, {"x-user": "other"}):
+        allowed = await get(api.path, headers={"X-User-Role": "manager", **headers})
+        assert allowed.status_code == 200
+        assert allowed.json()["payload"]["messages"] == ["secret"]
     chat = api.chat_manager.get_chat.return_value
     api.chat_manager.get_chat.side_effect = [chat, None]
     assert (
@@ -306,3 +314,63 @@ async def test_media_read_rechecks_chat_and_limits_reference(
             headers=headers,
         )
     ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_model_io_direction_missing_does_not_inherit_other_direction_state(api):
+    api.content_store.read_model.return_value = None
+    api.span.update({
+        "ended_at": api.now - timedelta(minutes=3),
+        "model_io_input_state": "dropped",
+        "model_io_state": "dropped",
+    })
+    response = await api.client.get(
+        api.path.replace("direction=input", "direction=output"),
+        headers={"X-User-Role": "manager"},
+    )
+    assert response.json() == {"status": "not_saved", "reason": "unknown"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_kind", ["logical", "runtime", "legacy", "default", "foreign"])
+@pytest.mark.parametrize("request_tenant", ["target", "operator"])
+async def test_model_io_binds_logical_workspace_scope(api, stored_kind, request_tenant):
+    from swe.config.context import (
+        encode_scope_id,
+        get_current_scope_id,
+        get_current_tenant_id,
+        resolve_runtime_tenant_id,
+    )
+
+    target = "default" if stored_kind == "default" else "target"
+    runtime = resolve_runtime_tenant_id(target, "source")
+    stored = {
+        "logical": target,
+        "runtime": runtime,
+        "legacy": f"scope.v1.{runtime}",
+        "default": runtime,
+        "foreign": encode_scope_id(target, "other-source"),
+    }[stored_kind]
+    api.run["tenant_key"] = stored.encode()
+    api.workspace.tenant_id = runtime
+    original_chat = api.chat_manager.get_chat.return_value
+
+    async def get_chat(_chat_id):
+        assert get_current_tenant_id() == target
+        assert get_current_scope_id() == encode_scope_id(target, "source")
+        return original_chat
+
+    api.chat_manager.get_chat.side_effect = get_chat
+    response = await api.client.get(api.path, headers={
+        "X-User-Role": "manager", "x-tenant": request_tenant, "x-user": "operator",
+    })
+    if stored_kind == "foreign":
+        assert response.status_code == 404
+        api.content_store.read_model.assert_not_awaited()
+        return
+    assert response.status_code == 200, response.text
+    if target != request_tenant:
+        api.agent_manager.get_agent.assert_awaited_once_with("agent", tenant_id=runtime)
+    else:
+        api.agent_manager.get_agent.assert_not_awaited()
+    assert api.content_store.read_model.await_args.args[0].scope.tenant_id == stored

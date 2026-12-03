@@ -261,7 +261,11 @@ function ObservabilityView({
     });
     updateQuery(next);
   };
-  const back = (
+  const timelineReturn = (location.state as { timelineReturn?: string } | null)
+    ?.timelineReturn;
+  const back = timelineReturn ? (
+    <Link to={timelineReturn}>返回会话诊断</Link>
+  ) : (
     <Link to={`/agent-observability/runs${listSearch}`}>返回执行记录</Link>
   );
   if (!allowed)

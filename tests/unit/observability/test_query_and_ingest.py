@@ -1075,9 +1075,7 @@ async def test_readiness_rejects_existing_tables_with_missing_schema_parts():
                     {"TABLE_NAME": table, "COLUMN_NAME": column}
                     for table, columns in REQUIRED_COLUMNS.items()
                     for column in columns
-                    if not (
-                        table == "swe_agentobs_runs" and column == "status"
-                    )
+                    if not (table == "swe_agentobs_runs" and column == "status")
                 ]
             return [
                 {
@@ -1086,9 +1084,7 @@ async def test_readiness_rejects_existing_tables_with_missing_schema_parts():
                     "NON_UNIQUE": int(not unique),
                     "SEQ_IN_INDEX": position,
                     "COLUMN_NAME": (
-                        "wrong_column"
-                        if name == "uq_agentobs_event_slot"
-                        else column
+                        "wrong_column" if name == "uq_agentobs_event_slot" else column
                     ),
                 }
                 for table, definitions in REQUIRED_INDEXES.items()
@@ -1123,7 +1119,12 @@ async def test_span_evidence_reads_only_authorized_saved_occurrence(
     store = ObservabilityStore(SimpleNamespace())
     run_id, span_id = str(uuid4()), str(uuid4())
     store.get_run = AsyncMock(
-        return_value={"chat_key": b"chat-1"},
+        return_value={
+            "chat_key": b"chat-1",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
     )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
@@ -1181,10 +1182,7 @@ async def test_span_evidence_reads_only_authorized_saved_occurrence(
         "message-1",
     )
     assert history.message_occurrence.await_args.kwargs["occurrence_no"] == 2
-    assert (
-        history.message_occurrence.await_args.kwargs["max_bytes"]
-        == 8 * 1024 * 1024
-    )
+    assert history.message_occurrence.await_args.kwargs["max_bytes"] == 8 * 1024 * 1024
     assert callable(history.message_occurrence.await_args.kwargs["authorize"])
 
 
@@ -1194,7 +1192,14 @@ async def test_span_evidence_keeps_nonavailable_states_distinct(monkeypatch):
 
     states = ("pending", "not_saved", "compacted", "unavailable", "unknown")
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-1"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-1",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1252,7 +1257,14 @@ async def test_span_evidence_rejects_cross_chat_reference(monkeypatch):
     from swe.observability.store import ObservabilityStore
 
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-1"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-1",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1303,7 +1315,14 @@ async def test_span_evidence_marks_oversize_saved_body_as_truncated(
         AsyncMock(return_value=workspace),
     )
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-a",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1363,7 +1382,14 @@ async def test_span_evidence_continues_redacted_message_chunks(
         AsyncMock(return_value=workspace),
     )
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-a",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1397,8 +1423,7 @@ async def test_span_evidence_continues_redacted_message_chunks(
     assert first_item["has_more"] is True
     assert first_item["next_cursor"]
     first_chunk = base64.urlsafe_b64decode(
-        first_item["message_chunk"]
-        + "=" * (-len(first_item["message_chunk"]) % 4),
+        first_item["message_chunk"] + "=" * (-len(first_item["message_chunk"]) % 4),
     )
     chunks = [first_chunk]
     cursor = first_item["next_cursor"]
@@ -1488,7 +1513,14 @@ async def test_many_long_evidence_items_keep_continuation_cursors(monkeypatch):
     from swe.observability.store import ObservabilityStore
 
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-a",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1535,9 +1567,7 @@ async def test_many_long_evidence_items_keep_continuation_cursors(monkeypatch):
     )
 
     assert len(response.items) == 32
-    assert all(
-        item["has_more"] and item["next_cursor"] for item in response.items
-    )
+    assert all(item["has_more"] and item["next_cursor"] for item in response.items)
 
 
 @pytest.mark.asyncio
@@ -1782,9 +1812,7 @@ async def test_asset_store_uses_stable_time_and_event_cursor():
         before=(before, "event-a"),
     )
 
-    assert (
-        "(occurred_at>%s OR (occurred_at=%s AND event_id>%s))" in session.query
-    )
+    assert "(occurred_at>%s OR (occurred_at=%s AND event_id>%s))" in session.query
     assert session.params[-4:] == (
         before,
         before,
@@ -2495,9 +2523,7 @@ async def test_span_end_updates_run_aggregate_columns():
     await projector._project_entity(session, _span_event(context), "{}")
 
     aggregate_sql = [
-        sql
-        for sql, _ in session.calls
-        if "span_count=" in sql and "tool_calls=" in sql
+        sql for sql, _ in session.calls if "span_count=" in sql and "tool_calls=" in sql
     ]
     assert len(aggregate_sql) == 1
     assert "error_span_count=" in aggregate_sql[0]
@@ -2566,9 +2592,7 @@ async def test_project_batch_aggregates_each_dirty_run_once():
     assert len(totals) == 1
     assert "agent_loops=" in totals[0]
     assert "input_tokens=" in totals[0]
-    diagnostics = [
-        args for sql, args in session.calls if "diagnostic_flags=%s" in sql
-    ]
+    diagnostics = [args for sql, args in session.calls if "diagnostic_flags=%s" in sql]
     assert diagnostics == [(0, context.obs_run_id)]
 
 
@@ -2646,3 +2670,90 @@ def test_run_where_clause_binds_tenant_when_provided():
     )
     assert "tenant_key" not in unfiltered
     assert unfiltered_params == [b"svc", b"source-a"]
+
+
+@pytest.mark.asyncio
+async def test_run_workspace_uses_authorized_run_owner():
+    from swe.config.context import resolve_runtime_tenant_id
+    from swe.observability.query import _workspace_for_run
+
+    from swe.app.conversation_storage.identity import WorkspaceScope
+
+    workspace = SimpleNamespace(
+        agent_id="agent-b",
+        conversation_scope=WorkspaceScope(
+            "tenant-b",
+            "source-a",
+            "agent-b",
+            service_unit_id="swe",
+        ),
+    )
+    manager = SimpleNamespace(get_agent=AsyncMock(return_value=workspace))
+    request = SimpleNamespace(
+        headers={"X-User-Role": "manager"},
+        state=SimpleNamespace(
+            source_id="source-a",
+            effective_tenant_id="tenant-a",
+        ),
+        app=SimpleNamespace(
+            state=SimpleNamespace(multi_agent_manager=manager),
+        ),
+    )
+    run = {
+        "source_key": b"source-a",
+        "tenant_key": b"tenant-b",
+        "agent_key": b"agent-b",
+    }
+    assert await _workspace_for_run(request, run) is workspace
+    manager.get_agent.assert_awaited_once_with(
+        "agent-b",
+        tenant_id=resolve_runtime_tenant_id("tenant-b", "source-a"),
+    )
+    with pytest.raises(HTTPException) as denied:
+        await _workspace_for_run(request, {**run, "source_key": b"other"})
+    assert denied.value.status_code == 404
+    manager.get_agent.return_value = SimpleNamespace(
+        agent_id="other-agent",
+        conversation_scope=WorkspaceScope(
+            "tenant-b", "source-a", "other-agent", service_unit_id="swe",
+        ),
+    )
+    with pytest.raises(HTTPException) as denied_agent:
+        await _workspace_for_run(request, run)
+    assert denied_agent.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_evidence_read_uses_run_tenant_context_and_restores_caller():
+    from swe.config.context import get_current_tenant_id, tenant_context
+    from swe.observability.query import _load_evidence_item
+
+    seen = []
+
+    async def read(*args, **kwargs):
+        seen.append(get_current_tenant_id())
+        return {"status": "available", "message": {"id": "message"}}
+
+    history = SimpleNamespace(message_occurrence=read)
+    workspace = SimpleNamespace()
+    run = {"chat_key": b"chat", "tenant_key": b"target", "source_key": b"source"}
+    reference = {
+        "evidence_ref": "e",
+        "chat_id": "chat",
+        "message_id": "message",
+        "occurrence_id": 1,
+        "saved_state": "available",
+    }
+    with tenant_context(tenant_id="caller", source_id="source"):
+        item, _, _ = await _load_evidence_item(
+            reference,
+            request=SimpleNamespace(),
+            run=run,
+            history=history,
+            workspace=workspace,
+            max_bytes=1024,
+            authority={"span_id": "span"},
+        )
+        assert get_current_tenant_id() == "caller"
+    assert seen == ["target"]
+    assert item["status"] == "available"

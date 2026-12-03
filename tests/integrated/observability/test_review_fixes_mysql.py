@@ -526,12 +526,17 @@ async def test_real_sql_row_rejection_rolls_back_failed_event_only(
     failed_id = events[2]["event_id"]
     original = harness.projector._project_entity
 
-    async def project_with_one_constraint_failure(session, event, metadata):
+    async def project_with_one_constraint_failure(
+        session,
+        event,
+        metadata,
+        dirty,
+    ):
         if event["event_id"] == failed_id:
             await session.execute(
                 "INSERT INTO swe_agentobs_inbox (processing_state) VALUES (42)",
             )
-        await original(session, event, metadata)
+        await original(session, event, metadata, dirty)
 
     monkeypatch.setattr(
         harness.projector,

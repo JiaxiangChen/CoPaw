@@ -13,6 +13,7 @@ function Destination() {
     <div>
       目标：{location.pathname}
       {location.search}
+      <output>{location.state?.timelineReturn}</output>
     </div>
   );
 }
@@ -43,7 +44,17 @@ it("continues events in server order and opens a deep link", async () => {
       next_cursor: null,
     });
   render(
-    <MemoryRouter initialEntries={["/here?hideMenu=true"]}>
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: "/here",
+          search: "?hideMenu=true",
+          state: {
+            timelineReturn: "/agent-observability/sessions/chat?focus=turn",
+          },
+        },
+      ]}
+    >
       <Routes>
         <Route
           path="/here"
@@ -76,6 +87,42 @@ it("continues events in server order and opens a deep link", async () => {
       "目标：/agent-observability/runs/run?attempt=attempt-1&span=span-1&hideMenu=true",
     ),
   ).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "/agent-observability/sessions/chat?focus=turn",
+  );
+});
+
+it("shows background SubAgent links and unavailable targets", async () => {
+  request.mockResolvedValueOnce({
+    items: [
+      {
+        event_id: "background-link",
+        metadata: {
+          links: [
+            { relation_type: "starts_subagent", obs_span_id: "child" },
+            { relation_type: "started_by_tool", target_unavailable: true },
+          ],
+        },
+      },
+    ],
+    next_cursor: null,
+  });
+  const view = render(
+    <MemoryRouter>
+      <SpanRecords
+        runId="run"
+        spanId="tool"
+        sourceKey="source"
+        tab="events"
+        active
+      />
+    </MemoryRouter>,
+  );
+  expect(
+    await screen.findByRole("link", { name: "后台子代理 · 打开关联节点" }),
+  ).toHaveAttribute("href", "/agent-observability/runs/run?span=child");
+  expect(screen.getByText("发起工具 · 目标不可用")).toBeInTheDocument();
+  view.unmount();
 });
 
 it("paginates assets and discards a late page after switching spans", async () => {

@@ -490,7 +490,7 @@ async def test_start_subagent_carries_current_observability_context(
     tmp_path,
 ):
     from swe.observability.context import bind_context
-    from swe.observability.instrumentation import Observability
+    from swe.observability.instrumentation import Observability, bind_tool_span
     from swe.observability.models import ObservabilityContext, Scope
     from swe.app.subagents.models import WorkerProcessInfo
 
@@ -530,7 +530,9 @@ async def test_start_subagent_carries_current_observability_context(
             },
         )
         .new_attempt()
-        .with_updates(parent_obs_span_id="parent-span-1")
+        .with_updates(
+            parent_obs_span_id="550e8400-e29b-41d4-a716-446655440000"
+        )
     )
     tools = create_background_subagent_tools(
         supervisor=CapturingSupervisor(),
@@ -552,23 +554,42 @@ async def test_start_subagent_carries_current_observability_context(
         Observability(emitter=CapturingEmitter()),
     )
 
+    observer = Observability(emitter=CapturingEmitter())
     with bind_context(context):
-        await tools["start_subagent"](
-            expert_name="plan-researcher",
-            objective="Inspect",
-        )
+        tool_span = observer.span("Tool", "tool.execute")
+        with bind_tool_span(tool_span):
+            await tools["start_subagent"](
+                expert_name="plan-researcher",
+                objective="Inspect",
+            )
 
     carrier = observed["request_context"]["agent_observability_context"]
     assert carrier["context"]["obs_run_id"] == context.obs_run_id
     assert carrier["context"]["obs_attempt_id"] == context.obs_attempt_id
-    assert carrier["parent_obs_span_id"] == "parent-span-1"
+    assert (
+        carrier["parent_obs_span_id"] == "550e8400-e29b-41d4-a716-446655440000"
+    )
     assert carrier["context"]["scope"] == context.scope.to_dict()
     assert carrier["context"]["business_ref"] == context.business_ref
     assert carrier["attributes"]["subagent"] == {
         "mode": "background",
         "execution_agent_key": "plan-researcher",
     }
-    assert [event["event_name"] for event in events] == ["span.started"]
+    subagent_id = carrier["obs_span_id"]
+    links = {
+        (event["obs_span_id"], link["relation_type"], link["obs_span_id"])
+        for event in events
+        for link in event.get("links", [])
+    }
+    assert links == {
+        (tool_span.span_id, "starts_subagent", subagent_id),
+        (subagent_id, "started_by_tool", tool_span.span_id),
+    }
+    from swe.observability.projector import _validate_payload
+
+    for event in events:
+        if event.get("links"):
+            _validate_payload(json.dumps(event))
 
 
 @pytest.mark.asyncio

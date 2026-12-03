@@ -5,7 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Page from "./SessionTimeline";
 
@@ -50,6 +50,14 @@ const turn = {
     },
   ],
   anomalies: ["model_retry"],
+  anomaly_nodes: [] as {
+    kind: string;
+    name: string;
+    duration_us: number | null;
+    obs_run_id: string;
+    attempt_id: string;
+    span_id: string;
+  }[],
   policy_blocked: false,
   user_stopped: false,
   has_anomaly: true,
@@ -69,6 +77,11 @@ const page = {
   generated_at: "2026-12-01T00:00:00Z",
 };
 
+function ReturnState() {
+  const location = useLocation();
+  return <p>{(location.state as { timelineReturn: string }).timelineReturn}</p>;
+}
+
 function mount(path = "/agent-observability/sessions/chat-1?hideMenu=true") {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -76,6 +89,10 @@ function mount(path = "/agent-observability/sessions/chat-1?hideMenu=true") {
         <Route
           path="/agent-observability/sessions/:chatId"
           element={<Page />}
+        />
+        <Route
+          path="/agent-observability/runs/:runId"
+          element={<ReturnState />}
         />
       </Routes>
     </MemoryRouter>,
@@ -297,4 +314,83 @@ it("uses the default workspace for legacy links and preserves coverage across fi
       expect.stringMatching(/include_summary=false.*anomaly=true/),
     ),
   );
+});
+
+it("links each anomaly to its run, attempt and span and preserves the timeline location", async () => {
+  mockApi({
+    items: [
+      {
+        ...turn,
+        anomaly_nodes: [
+          {
+            kind: "model_timeout",
+            name: "模型请求",
+            duration_us: 1200,
+            obs_run_id: "run-1",
+            attempt_id: "a1",
+            span_id: "s1",
+          },
+          {
+            kind: "tool_failure",
+            name: "工具调用",
+            duration_us: 2000,
+            obs_run_id: "run-2",
+            attempt_id: "a2",
+            span_id: "s2",
+          },
+        ],
+      },
+    ],
+  });
+  mount(
+    "/agent-observability/sessions/chat-1?anomaly=true&cursor=abc&hideMenu=true",
+  );
+  const model = await screen.findByRole("link", { name: /模型超时.*模型请求/ });
+  const tool = screen.getByRole("link", { name: /工具失败.*工具调用/ });
+  expect(model).toHaveAttribute(
+    "href",
+    "/agent-observability/runs/run-1?attempt=a1&span=s1&hideMenu=true",
+  );
+  expect(tool).toHaveAttribute(
+    "href",
+    "/agent-observability/runs/run-2?attempt=a2&span=s2&hideMenu=true",
+  );
+  fireEvent.click(tool);
+  expect(
+    await screen.findByText(
+      "/agent-observability/sessions/chat-1?anomaly=true&cursor=abc&hideMenu=true&focus=q1",
+    ),
+  ).toBeInTheDocument();
+});
+
+it("shows terminal observations separately from the business result", async () => {
+  mockApi({
+    diagnostics_status: "partial",
+    items: [
+      { ...turn, observation_status: "terminal_unobserved" },
+      { ...turn, question_id: "q2", order: 1, observation_status: "partial" },
+      {
+        ...turn,
+        question_id: "q3",
+        order: 2,
+        observation_status: "projection_pending",
+      },
+    ],
+  });
+  mount();
+  expect(await screen.findByText("Run 终态未观测")).toBeInTheDocument();
+  expect(screen.getByText("部分记录")).toBeInTheDocument();
+  expect(screen.getByText("等待投影")).toBeInTheDocument();
+  expect(screen.getAllByText("成功")).toHaveLength(3);
+});
+
+it("returns from a regular Run to its turn on the same page", async () => {
+  mockApi();
+  mount(
+    "/agent-observability/sessions/chat-1?cursor=next&anomaly=true&hideMenu=true",
+  );
+  fireEvent.click(await screen.findByRole("link", { name: /run-1/ }));
+  const returned = await screen.findByText(/focus=q1/);
+  expect(returned).toHaveTextContent("cursor=next");
+  expect(returned).toHaveTextContent("anomaly=true");
 });
