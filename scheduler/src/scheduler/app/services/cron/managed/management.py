@@ -131,14 +131,36 @@ class ManagementService:
         return result
 
     async def _prepare(self, caller, operation, progress):
+        original = json.loads(operation["payload_json"])["spec"]
         if not progress.get("prepared"):
-            await self._request_preparation(caller, operation, progress)
+            await self._request_preparation(
+                caller,
+                operation,
+                progress,
+                original,
+            )
+        spec = progress["prepared"]["spec"]
+        # SWE 只准备执行资源，依赖配置沿用 Scheduler 已校验的任务定义。
+        for key in (
+            "dependencies",
+            "dependency_poll_interval_seconds",
+            "dependency_max_wait_seconds",
+        ):
+            if key in original:
+                spec[key] = original[key]
+            else:
+                spec.pop(key, None)
         await self.store.save_preparation(operation, progress["prepared"])
         await self.store.checkpoint(operation, "platform", progress)
 
-    async def _request_preparation(self, caller, operation, progress):
+    async def _request_preparation(
+        self,
+        caller,
+        operation,
+        progress,
+        original,
+    ):
         prepared = await self.resources.prepare(operation, caller)
-        original = json.loads(operation["payload_json"])["spec"]
         spec = prepared["spec"]
         if any(
             spec.get(key) != original.get(key)

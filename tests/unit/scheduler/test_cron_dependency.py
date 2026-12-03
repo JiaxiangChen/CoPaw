@@ -345,6 +345,88 @@ async def test_waiting_batch_stays_blocked_until_frozen_probe_succeeds(
     assert await work.rows(running=False, direct=True)
 
 
+@pytest.mark.parametrize(
+    "mode,resume",
+    [
+        ("ordinary", False),
+        ("batch_enabled", False),
+        ("batch_enabled", True),
+    ],
+)
+async def test_save_retains_dependencies_after_swe_preparation(
+    callback_setup,
+    monkeypatch,
+    mode,
+    resume,
+):
+    from scheduler.app.services.cron.managed.views import job_view
+    from swe.app.crons.managed_resources import ResourcePreparer
+    from tests.unit.app.test_managed_cron_resources import Chats
+
+    db, caller, service = callback_setup
+    created = await create_source(callback_setup, mode)
+    job_id = created["job_id"]
+    query = "SELECT * FROM swe_cron_jobs_v2 WHERE job_id=%s"
+    job = await db.fetch_one(query, (job_id,))
+    db.conn.execute(
+        "INSERT INTO swe_cron_dependencies "
+        "(dependency_id,tenant_id,source_id,enabled) VALUES (?,?,?,?)",
+        ("dep_1", caller.tenant_id, caller.source_id, 1),
+    )
+    dependency_config = {
+        "dependencies": [{"dependency_id": "dep_1", "version": 1}],
+    }
+    if mode == "batch_enabled":
+        dependency_config.update(
+            dependency_poll_interval_seconds=600,
+            dependency_max_wait_seconds=1800,
+        )
+    payload = {
+        "request_id": "save-dependencies",
+        "expected_definition_version": job["definition_version"],
+        "spec": {**json.loads(job["spec_json"]), **dependency_config},
+    }
+    preparer = ResourcePreparer(Chats(), agent_id=caller.agent_id)
+
+    async def prepare(operation, _caller):
+        return await preparer.prepare(
+            json.loads(operation["payload_json"])["spec"],
+            {},
+        )
+
+    prepare_resource = AsyncMock(side_effect=prepare)
+    monkeypatch.setattr(service.resources, "prepare", prepare_resource)
+    if resume:
+        operation, _ = await service.store.begin(
+            caller,
+            "update",
+            payload,
+            job_id,
+        )
+        operation_id = operation["operation_id"]
+        operation = await service.store.claim(caller, job_id, operation_id)
+        prepared = await prepare(operation, caller)
+        await service.store.checkpoint(
+            operation,
+            "platform",
+            {"prepared": prepared},
+            status="failed",
+        )
+        result = await service.retry(caller, job_id, operation_id)
+        prepare_resource.assert_not_awaited()
+    else:
+        result = await service.update(caller, job_id, payload)
+        prepare_resource.assert_awaited_once()
+
+    assert result["status"] == "completed"
+    saved = await db.fetch_one(query, (job_id,))
+    detail = job_view(saved, caller.actor_id, next_times=[])["spec"]
+    saved_dependency_config = {
+        key: detail.get(key) for key in dependency_config
+    }
+    assert saved_dependency_config == dependency_config
+
+
 @pytest.mark.parametrize("tenant,enabled", [("ALICE", 1), ("alice", 0)])
 async def test_save_rejects_dependency_outside_scope_or_disabled(
     callback_setup,
