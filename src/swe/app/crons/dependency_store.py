@@ -412,6 +412,7 @@ class CronDependencyStore:
                 dependency_id,
                 dependency_version,
                 source,
+                utc_now(),
                 1 if ready else 0,
                 http_status,
                 latency_ms,

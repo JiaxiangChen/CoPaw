@@ -399,6 +399,37 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   expect(within(row).getByText("跳过／取消 1 个")).toBeInTheDocument();
 });
 
+it("等待依赖的批次只显示一个主状态，下次检查时间单独展示", async () => {
+  const batch = {
+    batch_id: "batch-dependency",
+    job_id: "parent",
+    job_name: "等数据的任务",
+    status: "pending",
+    dependency_status: "waiting",
+    dependency_next_check_at: "2026-12-03T08:20:00Z",
+    member_count: 3,
+    done_count: 0,
+    failed_count: 0,
+    completion_rate: 0,
+  };
+  api.batches.mockResolvedValue({ items: [batch], total: 1, stats: {} });
+  api.detail.mockResolvedValue({
+    batch,
+    members: [],
+    member_total: 3,
+    events: [],
+    event_total: 0,
+  });
+  render(<ManagedBatchDispatchPage />);
+  const row = within(
+    await screen.findByRole("button", { name: /等数据的任务/ }),
+  );
+  expect(row.getByText("等待依赖")).toBeVisible();
+  expect(row.queryByText("等待处理")).toBeNull();
+  expect(row.getByTitle(/^下次检查 /)).toHaveTextContent(/下次 \d\d:\d\d:\d\d/);
+  expect(row.getByText("0/3")).toBeVisible();
+});
+
 it("运行中批次只提示入口暂停，不误称已入队任务暂停", async () => {
   const batch = {
     batch_id: "batch",

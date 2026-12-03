@@ -28,7 +28,7 @@ import { DEFAULT_SOURCE_ID } from "../../../constants/identity";
 import { getUserId } from "../../../utils/identity";
 import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import styles from "../CronBatchDispatch/index.module.less";
-import { batchPriority, statusTag, timeText } from "./format";
+import { batchPriority, batchStatusTag, timeText } from "./format";
 import { followLevelOptions } from "@/constants/batchFollow";
 import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
 import { useBoardResource } from "./useBoardResource";
@@ -526,25 +526,28 @@ function Board({ source, actor }: { source: string; actor: string }) {
                       </small>
                     </span>
                     <span className={styles.batchProgress}>
-                      {statusTag(item.status)}
-                      {item.dependency_status === "waiting" && (
-                        <Tag color="processing">
-                          等待依赖
-                          {item.dependency_next_check_at
-                            ? ` · 下次 ${timeText(
-                                item.dependency_next_check_at,
-                              )}`
-                            : ""}
-                        </Tag>
-                      )}
-                      {item.dependency_status === "exhausted" && (
-                        <Tag color="error">依赖等待超时</Tag>
-                      )}
+                      {batchStatusTag(item)}
+                      {item.dependency_status === "waiting" &&
+                        item.dependency_next_check_at && (
+                          <small
+                            className={styles.batchDependencyTime}
+                            title={`下次检查 ${timeText(item.dependency_next_check_at)}`}
+                          >
+                            下次{" "}
+                            {dayjs(item.dependency_next_check_at).format(
+                              "HH:mm:ss",
+                            )}
+                          </small>
+                        )}
                       {item.dependency_status === "ready" &&
                         item.dependency_ready_at && (
-                          <em>
-                            依赖就绪 {timeText(item.dependency_ready_at)}
-                          </em>
+                          <small
+                            className={styles.batchDependencyTime}
+                            title={`依赖就绪 ${timeText(item.dependency_ready_at)}`}
+                          >
+                            就绪{" "}
+                            {dayjs(item.dependency_ready_at).format("HH:mm:ss")}
+                          </small>
                         )}
                       {item.batch_paused && (
                         <Tag color="warning">本批已暂停</Tag>

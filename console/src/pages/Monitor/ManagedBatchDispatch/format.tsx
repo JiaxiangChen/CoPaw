@@ -1,6 +1,7 @@
 import dayjs from "dayjs";
 import { Tag } from "antd";
 import { Star } from "lucide-react";
+import type { ManagedBatch } from "@/api/modules/managedBatchBoard";
 import styles from "../CronBatchDispatch/index.module.less";
 
 export const labels: Record<string, string> = {
@@ -34,6 +35,17 @@ export function statusTag(status: string) {
   };
   const color = colors[status] || "default";
   return <Tag color={color}>{labels[status] || status}</Tag>;
+}
+export function batchStatusTag(
+  batch: Pick<ManagedBatch, "status" | "dependency_status">,
+) {
+  if (batch.dependency_status === "waiting") {
+    return <Tag color="processing">等待依赖</Tag>;
+  }
+  if (batch.dependency_status === "exhausted") {
+    return <Tag color="error">依赖等待超时</Tag>;
+  }
+  return statusTag(batch.status);
 }
 export function settledStatusTag(status: string, settled: string | null) {
   if (settled === "success") return <Tag color="success">子任务成功</Tag>;

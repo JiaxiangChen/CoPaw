@@ -24,7 +24,13 @@ import {
   type ManagedSkippedMember,
 } from "../../../api/modules/managedBatchBoard";
 import styles from "../CronBatchDispatch/index.module.less";
-import { labels, statusTag, settledStatusTag, timeText } from "./format";
+import {
+  batchStatusTag,
+  labels,
+  statusTag,
+  settledStatusTag,
+  timeText,
+} from "./format";
 import hoverStyles from "./hoverDetails.module.less";
 import { useBoardResource } from "./useBoardResource";
 import { DependencyPanel } from "./DependencyPanel";
@@ -299,7 +305,7 @@ export default function BatchDetail({
           </p>
         </div>
         <Space wrap>
-          {statusTag(data?.batch.status || batch.status)}
+          {batchStatusTag(current)}
           {current.origin === "temp_queue" ? (
             current.cancelable && (
               <Popconfirm
@@ -383,13 +389,18 @@ export default function BatchDetail({
               />
             ),
           },
-          {
-            key: "dependencies",
-            label: "依赖",
-            children: (
-              <DependencyPanel source={source} batchId={batch.batch_id} />
-            ),
-          },
+          ...(current.dependency_status
+            ? [
+                {
+                  key: "dependencies",
+                  label: "依赖",
+                  destroyOnHidden: true,
+                  children: (
+                    <DependencyPanel source={source} batchId={batch.batch_id} />
+                  ),
+                },
+              ]
+            : []),
           {
             key: "members",
             label: `执行成员 (${data?.member_total ?? batch.member_count})`,

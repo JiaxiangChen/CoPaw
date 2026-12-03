@@ -200,6 +200,71 @@ async def test_check_dependencies_collects_results():
     assert all_ready(results) is True
 
 
+async def test_dependency_probe_records_batch_check_with_timestamp(
+    monkeypatch,
+):
+    import sqlite3
+    from contextlib import closing
+    from datetime import datetime
+
+    from swe.app.crons import dependency_store
+
+    checked_at = datetime(2026, 12, 3, 8, 13)
+    monkeypatch.setattr(dependency_store, "utc_now", lambda: checked_at)
+    item = DependencyCheckItem(
+        dependency_id="dep_1",
+        definition=_spec(),
+    )
+    identity = DependencyIdentity(
+        tenant_id="t1",
+        source_id="s1",
+        batch_id="batch-1",
+    )
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.execute(
+            "CREATE TABLE swe_cron_dependency_checks ("
+            "source_id,tenant_id,agent_id,job_id,batch_id,execution_id,"
+            "receipt_id,dependency_id,dependency_version,source,"
+            "checked_at TEXT NOT NULL,ready,http_status,latency_ms,"
+            "reason,response_digest)",
+        )
+
+        class Database:
+            async def execute(self, query, values):
+                connection.execute(
+                    query.replace("%s", "?"),
+                    tuple(
+                        (
+                            value.isoformat()
+                            if isinstance(value, datetime)
+                            else value
+                        )
+                        for value in values
+                    ),
+                )
+
+        results = await check_dependencies(
+            [item],
+            identity=identity,
+            store=dependency_store.CronDependencyStore(Database()),
+            record=True,
+            client_factory=_factory(_Response(200, {"ready": False})),
+        )
+        assert results[0].reason == "value_mismatch"
+        row = connection.execute(
+            "SELECT checked_at,ready,http_status,reason,batch_id "
+            "FROM swe_cron_dependency_checks WHERE source_id=?",
+            ("s1",),
+        ).fetchone()
+        assert row == (
+            checked_at.isoformat(),
+            0,
+            200,
+            "value_mismatch",
+            "batch-1",
+        )
+
+
 async def test_check_dependencies_empty():
     assert (
         await check_dependencies(

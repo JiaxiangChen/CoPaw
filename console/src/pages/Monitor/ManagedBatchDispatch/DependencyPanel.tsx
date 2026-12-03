@@ -28,7 +28,7 @@ export function DependencyPanel({
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const load = useCallback(
@@ -119,6 +119,7 @@ export function DependencyPanel({
         loading={loading}
         columns={columns}
         dataSource={rows}
+        locale={{ emptyText: "暂无依赖检查记录" }}
         pagination={{
           current: page,
           pageSize,
