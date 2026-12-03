@@ -183,6 +183,7 @@ class ManagedWorkQuery:
         attempted=(),
         limit=None,
         with_parent=False,
+        pool_full=False,
     ):
         now = utc_now()
         sql, params = _base(
@@ -209,7 +210,10 @@ class ManagedWorkQuery:
                 f"r.{name}=%s" for name in SCOPE_FIELDS
             )
             params.extend(scope[name] for name in SCOPE_FIELDS)
-        if full_parents:
+        if pool_full:
+            sql += f" AND (r.status NOT IN ('queued','dispatch_failed') OR {INVALIDATED})"
+            params.extend((today, today))
+        elif full_parents:
             keys = ",".join("(%s,%s,%s,%s)" for _ in full_parents)
             identity = ",".join(
                 f"{field} COLLATE utf8mb4_bin"

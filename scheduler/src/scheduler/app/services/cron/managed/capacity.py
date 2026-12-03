@@ -129,3 +129,7 @@ class BatchWorkerQuotaReached(Exception):
     def __init__(self, parent):
         super().__init__("cron_batch_worker_quota_reached")
         self.parent = parent
+
+
+class ModelPoolFull(Exception):
+    """领取事务确认模型池没有空闲槽位。"""

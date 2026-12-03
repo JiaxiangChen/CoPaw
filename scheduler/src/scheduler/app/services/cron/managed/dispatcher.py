@@ -38,7 +38,7 @@ from .dispatch_events import (
 from .date_policy import reason as date_reason
 from .batch_follow import read_batch_follow_level
 from .batch_worker_ratio import read_ratio_state
-from .capacity import BatchWorkerQuotaReached
+from .capacity import BatchWorkerQuotaReached, ModelPoolFull
 from .temp_queue_control import (
     GENERATION,
     WATERMARK,
@@ -171,7 +171,7 @@ class ExecutionDispatcher:
         execution_id,
         *,
         capacity_permit=None,
-        report_quota=False,
+        report_capacity=False,
     ):
         registered = await self._registered(execution_id)
         if registered is None:
@@ -183,9 +183,10 @@ class ExecutionDispatcher:
                 caller,
                 retry=True,
                 capacity_permit=capacity_permit,
+                report_capacity=report_capacity,
             )
         except BatchWorkerQuotaReached:
-            if report_quota:
+            if report_capacity:
                 raise
             return row
 
@@ -208,12 +209,21 @@ class ExecutionDispatcher:
         # HTTP 内容不能替代共库事实，更不能把恢复失败转成另一次业务执行。
         return await self._settle(claimed, recovery=True)
 
-    async def _dispatch(self, row, caller, *, retry, capacity_permit=None):
+    async def _dispatch(
+        self,
+        row,
+        caller,
+        *,
+        retry,
+        capacity_permit=None,
+        report_capacity=False,
+    ):
         execution_id, job_id = row["execution_id"], row["job_id"]
         claimed = await self._claim(
             row,
             retry,
             capacity_permit=capacity_permit,
+            report_capacity=report_capacity,
         )
         if claimed is None:
             logger.debug(
@@ -261,6 +271,7 @@ class ExecutionDispatcher:
         *,
         recovery=False,
         capacity_permit=None,
+        report_capacity=False,
     ):
         direct = row["kind"] in DIRECT_DISPATCH_KINDS and not recovery
         receipt = await batch_for_execution(self.db, row) if direct else None
@@ -279,14 +290,19 @@ class ExecutionDispatcher:
             receipt = await batch_for_execution(self.db, row)
         if self._missing_batch_receipt(row, receipt, recovery):
             return None
-        return await self._claim_transaction(
-            row,
-            retry,
-            recovery,
-            permit,
-            receipt,
-            check_job_limit=batch_text,
-        )
+        try:
+            return await self._claim_transaction(
+                row,
+                retry,
+                recovery,
+                permit,
+                receipt,
+                check_job_limit=batch_text,
+            )
+        except ModelPoolFull:
+            if report_capacity:
+                raise
+            return None
 
     @staticmethod
     def _missing_batch_receipt(row, receipt, recovery):
@@ -552,7 +568,7 @@ class ExecutionDispatcher:
                 )
                 <= 0
             ):
-                return False
+                raise ModelPoolFull
         # 尚未开始的同任务周期不提前占满模型池，让其他任务仍有机会运行。
         key = tuple(current[name] for name in IDENTITY_FIELDS)
         where = " AND ".join(f"{name}=%s" for name in IDENTITY_FIELDS)

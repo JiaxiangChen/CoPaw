@@ -85,10 +85,11 @@ async def test_saturated_parent_is_skipped_before_page_limit(database):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("parents", "members", "pages", "configured"),
-    [(8, 24, 1, True), (8, 24, 2, False), (2, 201, 2, True)],
+    [(8, 24, 1, True), (8, 24, 2, False), (2, 201, 3, True)],
 )
 async def test_recovery_uses_page_before_refilling(
     database,
+    monkeypatch,
     parents,
     members,
     pages,
@@ -97,9 +98,7 @@ async def test_recovery_uses_page_before_refilling(
     from scheduler.app.services.cron.managed.capacity import (
         BatchWorkerQuotaReached,
     )
-    from scheduler.app.services.cron.managed.recovery import (
-        ManagedRecoveryWorker,
-    )
+    from scheduler.app.services.cron.managed import recovery
     from scheduler.app.services.cron.managed.work_query import ManagedWorkQuery
 
     owners, first_members = {}, []
@@ -132,7 +131,7 @@ async def test_recovery_uses_page_before_refilling(
         return await work.rows(running=running, **kwargs)
 
     async def dispatch(identifier, **options):
-        assert options["report_quota"]
+        assert options["report_capacity"]
         parent = owners[identifier]
         if parent in full:
             raise BatchWorkerQuotaReached(parent)
@@ -145,9 +144,10 @@ async def test_recovery_uses_page_before_refilling(
     async def quota_slots(_db, _permit):
         return dict.fromkeys(owners.values(), 1) if configured else {}
 
-    recovery = SimpleNamespace(
+    worker = SimpleNamespace(
         db=database,
         limit=parents,
+        dispatch_budget_seconds=5,
         work=SimpleNamespace(rows=rows),
         dispatcher=SimpleNamespace(
             dispatch_registered=dispatch,
@@ -157,9 +157,12 @@ async def test_recovery_uses_page_before_refilling(
             ),
         ),
     )
-    assert (
-        await ManagedRecoveryWorker._dispatch_scope(recovery, scope) == parents
+    monkeypatch.setattr(recovery, "monotonic", lambda: 0)
+    checked = await recovery.ManagedRecoveryWorker._dispatch_scope(
+        worker,
+        scope,
     )
+    assert checked == parents
     assert claimed == first_members
     assert calls == pages
 

@@ -4,10 +4,11 @@
 import asyncio
 import json
 import logging
+from time import monotonic
 
 from .dispatcher import ExecutionDispatcher
 from .temp_queue import recover_pushes, sweep_cleared
-from .capacity import BatchWorkerQuotaReached
+from .capacity import BatchWorkerQuotaReached, ModelPoolFull
 from .dispatch_state import DispatchStateService
 from .distribution import TASKS
 from .distribution_worker import BroadcastProcessor
@@ -29,6 +30,7 @@ from .dependency_worker import DependencyWorker
 
 logger = logging.getLogger(__name__)
 MANAGED_RECOVERY_LIMIT_MAX = 200
+MANAGED_DISPATCH_BUDGET_DEFAULT = 5
 
 
 class ManagedRecoveryWorker:
@@ -40,6 +42,7 @@ class ManagedRecoveryWorker:
         execution_client,
         *,
         limit=32,
+        dispatch_budget_seconds=MANAGED_DISPATCH_BUDGET_DEFAULT,
         capacity=None,
         rechecks_enabled=False,
         retry_overrides=None,
@@ -51,6 +54,7 @@ class ManagedRecoveryWorker:
             raise ValueError("invalid_managed_recovery_limit")
         self.db = db
         self.limit = limit
+        self.dispatch_budget_seconds = dispatch_budget_seconds
         self.retry_overrides = retry_overrides
         self.dispatcher = ExecutionDispatcher(
             db,
@@ -234,10 +238,12 @@ class ManagedRecoveryWorker:
             parent for parent, slots in quota_slots.items() if slots <= 0
         }
         with_parent = bool(quota_slots)
+        pool_full = False
         attempted = set()
         checked = 0
-        while checked < self.limit:
-            # 配额路径扩大读取页，在内存跳过满额积压，领取次数仍受配置限制。
+        deadline = monotonic() + self.dispatch_budget_seconds
+        while monotonic() < deadline:
+            # 配额路径保留较大的候选页，减少满额父任务积压导致的回查。
             page_size = (
                 MANAGED_RECOVERY_LIMIT_MAX if with_parent else self.limit
             )
@@ -247,9 +253,12 @@ class ManagedRecoveryWorker:
                 full_parents=full_parents,
                 attempted=attempted,
                 limit=page_size,
-                with_parent=with_parent,
+                with_parent=with_parent and not pool_full,
+                pool_full=pool_full,
             )
             for row in rows:
+                if monotonic() >= deadline:
+                    return checked
                 if (
                     full_parents
                     and row.get("needs_worker")
@@ -265,8 +274,12 @@ class ManagedRecoveryWorker:
                     await self.dispatcher.dispatch_registered(
                         execution_id,
                         capacity_permit=permit,
-                        report_quota=True,
+                        report_capacity=True,
                     )
+                except ModelPoolFull:
+                    # 满池时仍需投递已有占位并清理失效工作。
+                    pool_full = True
+                    break
                 except BatchWorkerQuotaReached as exc:
                     full_parents.add(exc.parent)
                     if not with_parent:
@@ -274,8 +287,6 @@ class ManagedRecoveryWorker:
                         break
                 else:
                     checked += 1
-                    if checked == self.limit:
-                        return checked
             else:
                 if len(rows) < page_size:
                     break
