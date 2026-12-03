@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Input, Spin, Tabs, Tag } from "antd";
+import { Alert, Button, Drawer, Input, Spin, Tabs, Tag } from "antd";
 import { useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import SpanEvidence from "./SpanEvidence";
@@ -240,6 +240,7 @@ export default function AttemptView({
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [tab, setTab] = useState("details");
   const [narrow, setNarrow] = useState(false);
+  const [drawerDismissed, setDrawerDismissed] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const scrollAnchor = useRef<{ id: string; top: number } | null>(null);
   const resolvedLocation = useRef<string | null>(null);
@@ -271,7 +272,18 @@ export default function AttemptView({
       { replace: true, state: location.state },
     );
   };
-  const search = async (mode: "text" | "errors", nextCursor?: string) => {
+  const locateSpan = (span: Span) => {
+    setInvalid(false);
+    setDrawerDismissed(false);
+    setTarget(span.span_id);
+    if (span.attempt_id) setSelectedAttempt(span.attempt_id);
+    updateLink(span.attempt_id, span.span_id);
+  };
+  const search = async (
+    mode: "text" | "errors",
+    nextCursor?: string,
+    locateFirst = false,
+  ) => {
     const spec = nextCursor
       ? searchSpec.current
       : {
@@ -305,6 +317,7 @@ export default function AttemptView({
       if (version !== searchVersion.current) return;
       setResults((old) => (nextCursor ? [...old, ...page.items] : page.items));
       setSearchCursor(page.next_cursor);
+      if (locateFirst && page.items[0]) locateSpan(page.items[0]);
     } catch {
       if (version === searchVersion.current) setSearchError(true);
     } finally {
@@ -404,6 +417,7 @@ export default function AttemptView({
           path.items.forEach((span) => next.delete(span.span_id));
           return next;
         });
+        setDrawerDismissed(false);
         setSelected(target);
         setLocationVersion((version) => version + 1);
         if (path.quality !== "complete")
@@ -695,20 +709,24 @@ export default function AttemptView({
     cycleRoots.forEach((id) => visit(byId.get(id)!, 0));
     return result;
   }, [spans, collapsed]);
-  const origin = stamp(attempt?.started_at || null);
-  const end = Math.max(
-    Number.isFinite(origin) ? origin + 1 : 1,
-    ...spans.map((s) => stamp(s.ended_at) || stamp(s.started_at) || 0),
-    ...(spans.some(
-      (s) =>
-        !s.ended_at &&
-        s.status === "running" &&
-        s.quality != null &&
-        s.quality !== "unknown",
-    )
-      ? [observedAt]
-      : []),
+  const origin = microseconds(attempt?.started_at || null);
+  const spanTime = (span: Span) => {
+    const start = microseconds(span.started_at);
+    const finish = microseconds(span.ended_at);
+    const running =
+      !span.ended_at &&
+      span.status === "running" &&
+      span.quality != null &&
+      span.quality !== "unknown";
+    const end = running ? observedAt * 1000 : finish;
+    return { start, end, running };
+  };
+  const intervals = spans.map(spanTime);
+  const end = intervals.reduce(
+    (latest, interval) => Math.max(latest, interval.start, interval.end),
+    Math.max(origin + 1000, microseconds(attempt?.ended_at || null)),
   );
+  const range = end - origin;
   const selectedSpan = spans.find((s) => s.span_id === selected);
   const select = (id: string) => {
     setTab(
@@ -716,6 +734,7 @@ export default function AttemptView({
         ? "model-io"
         : "details",
     );
+    setDrawerDismissed(false);
     setSelected(id);
     setTarget(null);
     updateLink(selectedAttempt || null, id);
@@ -735,7 +754,13 @@ export default function AttemptView({
     : fields;
   const inspector = selectedSpan ? (
     <>
-      <h3>{selectedSpan.name}</h3>
+      <header className={styles.nodeHeading}>
+        <span>
+          {selectedSpan.span_type} · {shown(selectedSpan.status)}
+        </span>
+        <h3>{selectedSpan.name}</h3>
+        <code title={selectedSpan.span_id}>{selectedSpan.span_id}</code>
+      </header>
       <Tabs
         activeKey={tab}
         onChange={setTab}
@@ -1042,58 +1067,65 @@ export default function AttemptView({
               </Button>
             ))}
           </nav>
-          <div className={styles.toolbar}>
-            <Input
-              aria-label="搜索当前 Attempt"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onPressEnter={() => void search("text")}
-              placeholder="搜索名称、操作、工具或模型"
-            />
-            <Button onClick={() => void search("text")} loading={searchLoading}>
-              搜索
-            </Button>
-            <Button
-              onClick={() => void search("errors")}
-              loading={searchLoading}
-            >
-              定位异常
-            </Button>
-            <Button
-              onClick={async () => {
-                const url = new URL(window.location.href);
-                const share = new URLSearchParams(location.search);
-                if (selectedAttempt) share.set("attempt", selectedAttempt);
-                if (selected) share.set("span", selected);
-                else share.delete("span");
-                url.search = share.toString();
-                setCopyLink(url.toString());
-                try {
-                  if (!navigator.clipboard?.writeText) throw new Error();
-                  await navigator.clipboard.writeText(url.toString());
-                  setCopyStatus("链接已复制");
-                } catch {
-                  const input = document.createElement("textarea");
-                  input.value = url.toString();
-                  input.style.position = "fixed";
-                  input.style.left = "-9999px";
-                  document.body.appendChild(input);
-                  input.select();
-                  let copied = false;
+          <div className={styles.chartToolbar}>
+            <h2>执行树与瀑布图</h2>
+            <div className={styles.controls}>
+              <Input
+                aria-label="搜索当前 Attempt"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onPressEnter={() => void search("text")}
+                placeholder="搜索名称、操作、工具或模型"
+              />
+              <Button
+                onClick={() => void search("text")}
+                loading={searchLoading}
+              >
+                搜索
+              </Button>
+              <Button
+                onClick={() => void search("errors", undefined, true)}
+                danger
+                loading={searchLoading}
+              >
+                定位异常
+              </Button>
+              <Button
+                onClick={async () => {
+                  const url = new URL(window.location.href);
+                  const share = new URLSearchParams(location.search);
+                  if (selectedAttempt) share.set("attempt", selectedAttempt);
+                  if (selected) share.set("span", selected);
+                  else share.delete("span");
+                  url.search = share.toString();
+                  setCopyLink(url.toString());
                   try {
-                    copied = document.execCommand("copy");
+                    if (!navigator.clipboard?.writeText) throw new Error();
+                    await navigator.clipboard.writeText(url.toString());
+                    setCopyStatus("链接已复制");
                   } catch {
-                    /* report below */
+                    const input = document.createElement("textarea");
+                    input.value = url.toString();
+                    input.style.position = "fixed";
+                    input.style.left = "-9999px";
+                    document.body.appendChild(input);
+                    input.select();
+                    let copied = false;
+                    try {
+                      copied = document.execCommand("copy");
+                    } catch {
+                      /* report below */
+                    }
+                    input.remove();
+                    setCopyStatus(
+                      copied ? "链接已复制" : "复制失败，请手动复制下方链接",
+                    );
                   }
-                  input.remove();
-                  setCopyStatus(
-                    copied ? "链接已复制" : "复制失败，请手动复制下方链接",
-                  );
-                }
-              }}
-            >
-              复制分享链接
-            </Button>
+                }}
+              >
+                复制分享链接
+              </Button>
+            </div>
           </div>
           {copyStatus && <div role="status">{copyStatus}</div>}
           {copyStatus.startsWith("复制失败") && (
@@ -1111,15 +1143,7 @@ export default function AttemptView({
                 <span>没有匹配的 Span</span>
               )}
               {results.map((item) => (
-                <Button
-                  key={item.span_id}
-                  onClick={() => {
-                    setInvalid(false);
-                    setTarget(item.span_id);
-                    if (item.attempt_id) setSelectedAttempt(item.attempt_id);
-                    updateLink(item.attempt_id, item.span_id);
-                  }}
-                >
+                <Button key={item.span_id} onClick={() => locateSpan(item)}>
                   {item.name} · {item.attempt_id}
                 </Button>
               ))}
@@ -1133,11 +1157,11 @@ export default function AttemptView({
               )}
             </div>
           )}
-          <div className={`${styles.layout} ${narrow ? styles.narrow : ""}`}>
+          <div className={styles.layout}>
             <div className={styles.timeline}>
               <div className={styles.scroll} role="tree" aria-label="执行树">
                 <div className={styles.header} role="presentation">
-                  <strong>Span 树</strong>
+                  <strong>Span / 执行层级</strong>
                   <div
                     className={styles.axis}
                     aria-label="时间轴（相对 Attempt 起点）"
@@ -1147,9 +1171,7 @@ export default function AttemptView({
                         key={fraction}
                         style={{ left: `${fraction * 100}%` }}
                       >
-                        {Number.isFinite(origin)
-                          ? ms((end - origin) * fraction * 1000)
-                          : "—"}
+                        {Number.isFinite(origin) ? ms(range * fraction) : "—"}
                       </span>
                     ))}
                   </div>
@@ -1157,28 +1179,31 @@ export default function AttemptView({
                 {rows.map(
                   ({ span, depth, hasChildren, orphan, cycle }, index) => {
                     const failed = isErrorSpan(span);
-                    const start = stamp(span.started_at);
-                    const finish = stamp(span.ended_at);
-                    const left =
-                      Number.isFinite(origin) && Number.isFinite(start)
-                        ? Math.max(0, ((start - origin) / (end - origin)) * 100)
-                        : 0;
-                    const running =
-                      !span.ended_at &&
-                      span.status === "running" &&
-                      span.quality != null &&
-                      span.quality !== "unknown";
-                    const barEnd = Number.isFinite(finish)
-                      ? finish
-                      : running
-                      ? observedAt
-                      : NaN;
-                    const width =
-                      Number.isFinite(barEnd) &&
+                    const { start, end: finish, running } = spanTime(span);
+                    const hasInterval =
+                      Number.isFinite(origin) &&
                       Number.isFinite(start) &&
-                      Number.isFinite(origin)
-                        ? Math.max(1, ((barEnd - start) / (end - origin)) * 100)
-                        : 1;
+                      Number.isFinite(finish) &&
+                      finish >= start &&
+                      finish >= origin;
+                    const left = hasInterval
+                      ? ((Math.max(start, origin) - origin) / range) * 100
+                      : 0;
+                    const right = hasInterval
+                      ? ((finish - origin) / range) * 100
+                      : 0;
+                    const type = Object.keys(spanColors).find(
+                      (key) =>
+                        key.toLowerCase() === span.span_type.toLowerCase(),
+                    );
+                    const color = (type && spanColors[type]) || "#8b6b62";
+                    const duration = running
+                      ? "进行中"
+                      : !span.ended_at
+                      ? "结束时间未知"
+                      : span.duration_us != null
+                      ? ms(span.duration_us)
+                      : "未记录耗时";
                     return (
                       <div
                         className={`${styles.row} ${
@@ -1232,7 +1257,7 @@ export default function AttemptView({
                       >
                         <div
                           className={styles.name}
-                          style={{ paddingLeft: 8 + depth * 18 }}
+                          style={{ paddingLeft: 8 + Math.min(depth, 10) * 14 }}
                         >
                           <button
                             type="button"
@@ -1259,7 +1284,16 @@ export default function AttemptView({
                                 : "▾"
                               : "·"}
                           </button>
-                          <span title={span.name}>{span.name}</span>{" "}
+                          <span
+                            className={styles.typeMark}
+                            title={type || span.span_type}
+                            style={{ color }}
+                          >
+                            {(type || span.span_type).slice(0, 1).toUpperCase()}
+                          </span>
+                          <span className={styles.nodeName} title={span.name}>
+                            {span.name}
+                          </span>
                           {failed && <Tag color="error">异常</Tag>}
                           {cycle && <Tag>父链存在循环</Tag>}
                           {orphan && (
@@ -1269,31 +1303,24 @@ export default function AttemptView({
                           )}
                         </div>
                         <div className={styles.track}>
+                          {hasInterval && (
+                            <span
+                              className={styles.bar}
+                              style={{
+                                left: `${left}%`,
+                                width: `${right - left}%`,
+                                backgroundColor: failed ? "#e04d6b" : color,
+                              }}
+                            />
+                          )}
                           <span
-                            className={styles.bar}
-                            style={{
-                              left: `${left}%`,
-                              width: `${Math.min(
-                                width,
-                                Math.max(0, 100 - left),
-                              )}%`,
-                              backgroundColor: failed
-                                ? "#e04d6b"
-                                : spanColors[
-                                    Object.keys(spanColors).find(
-                                      (key) =>
-                                        key.toLowerCase() ===
-                                        span.span_type.toLowerCase(),
-                                    ) || ""
-                                  ] || "#8b6b62",
-                            }}
-                          />
-                          <span className={styles.barLabel}>
-                            {span.ended_at
-                              ? ms(span.duration_us)
-                              : running
-                              ? "进行中"
-                              : "结束时间未知"}
+                            className={styles.barLabel}
+                            style={
+                              hasInterval ? { left: `${right}%` } : undefined
+                            }
+                            data-align-end={hasInterval && right >= 70}
+                          >
+                            {duration}
                           </span>
                         </div>
                       </div>
@@ -1342,9 +1369,25 @@ export default function AttemptView({
                 </Button>
               )}
             </div>
-            <aside className={styles.inspector} aria-label="节点详情">
-              {inspector}
-            </aside>
+            {narrow && selectedSpan ? (
+              <Drawer
+                title="查看节点详情"
+                open={Boolean(selectedSpan) && !drawerDismissed}
+                width="min(420px, 100%)"
+                onClose={() => setDrawerDismissed(true)}
+              >
+                <aside className={styles.drawerInspector} aria-label="节点详情">
+                  {inspector}
+                </aside>
+              </Drawer>
+            ) : (
+              <aside
+                className={narrow ? styles.inlineOverview : styles.inspector}
+                aria-label="节点详情"
+              >
+                {inspector}
+              </aside>
+            )}
           </div>
         </>
       )}

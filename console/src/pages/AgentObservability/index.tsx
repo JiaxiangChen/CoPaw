@@ -412,13 +412,24 @@ function ObservabilityView({
       ) : detail ? (
         <>
           <section className={styles.summary} aria-label="Run 摘要">
-            <div>
+            <div className={styles.runIdentity}>
               <span>Run ID</span>
-              <strong>{detail.run.run_id}</strong>
+              <strong className={styles.mono}>{detail.run.run_id}</strong>
             </div>
             <div>
               <span>状态</span>
-              <Tag>{value(detail.run.status)}</Tag>
+              <Tag
+                color={
+                  detail.run.status === "failed" ||
+                  detail.run.status === "timed_out"
+                    ? "error"
+                    : detail.run.status === "succeeded"
+                    ? "success"
+                    : "default"
+                }
+              >
+                {value(detail.run.status)}
+              </Tag>
             </div>
             <div>
               <span>Agent</span>
@@ -452,28 +463,30 @@ function ObservabilityView({
               <span>输出 Tokens</span>
               <strong>{observedTokens(detail.run.output_tokens)}</strong>
             </div>
-            <Button onClick={() => setExceptionRequest((n) => n + 1)}>
-              定位异常
-            </Button>
-            {detail.run.chat_key && (
-              <Button
-                onClick={() => {
-                  const query = new URLSearchParams(
-                    embedded ? { hideMenu: "true" } : {},
-                  );
-                  if (detail.run.root_question_key) {
-                    query.set("focus", detail.run.root_question_key);
-                  }
-                  navigate(
-                    `/agent-observability/sessions/${encodeURIComponent(
-                      detail.run.chat_key || "",
-                    )}?${query}`,
-                  );
-                }}
-              >
-                打开会话时间线
+            <footer className={styles.summaryActions}>
+              <Button danger onClick={() => setExceptionRequest((n) => n + 1)}>
+                查看异常列表
               </Button>
-            )}
+              {detail.run.chat_key && (
+                <Button
+                  onClick={() => {
+                    const query = new URLSearchParams(
+                      embedded ? { hideMenu: "true" } : {},
+                    );
+                    if (detail.run.root_question_key) {
+                      query.set("focus", detail.run.root_question_key);
+                    }
+                    navigate(
+                      `/agent-observability/sessions/${encodeURIComponent(
+                        detail.run.chat_key || "",
+                      )}?${query}`,
+                    );
+                  }}
+                >
+                  打开会话时间线
+                </Button>
+              )}
+            </footer>
           </section>
           <AttemptView
             runId={detail.run.run_id}

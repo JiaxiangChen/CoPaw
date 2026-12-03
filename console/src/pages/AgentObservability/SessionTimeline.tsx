@@ -460,6 +460,7 @@ function TimelineView({
                     <span>{date(turn.created_at)}</span>
                     <div className={styles.turnTags}>
                       <Tag
+                        title="业务结果"
                         color={
                           turn.business_status === "succeeded"
                             ? "green"
@@ -473,7 +474,7 @@ function TimelineView({
                         {BUSINESS_LABEL[turn.business_status] ||
                           turn.business_status}
                       </Tag>
-                      <Tag>
+                      <Tag title="观测状态">
                         {OBSERVATION_LABEL[turn.observation_status] ||
                           turn.observation_status}
                       </Tag>
@@ -500,16 +501,26 @@ function TimelineView({
                     });
                     if (embedded) query.set("hideMenu", "true");
                     return (
-                      <p key={`${node.obs_run_id}-${node.span_id}`}>
+                      <p
+                        className={styles.anomalyEntry}
+                        key={`${node.obs_run_id}-${node.span_id}`}
+                      >
                         <Link
                           to={`/agent-observability/runs/${encodeURIComponent(
                             node.obs_run_id,
                           )}?${query}`}
                           state={timelineReturn("focus", turn.question_id)}
                         >
-                          {ANOMALY_LABEL[node.kind] || node.kind} · {node.name}
-                          {node.duration_us != null &&
-                            ` · ${(node.duration_us / 1000).toFixed(1)} ms`}
+                          <span>
+                            {ANOMALY_LABEL[node.kind] || node.kind} ·{" "}
+                            {node.name}
+                          </span>
+                          {node.duration_us != null && (
+                            <code>
+                              {(node.duration_us / 1000).toFixed(1)} ms
+                            </code>
+                          )}
+                          <span aria-hidden="true">→</span>
                         </Link>
                       </p>
                     );

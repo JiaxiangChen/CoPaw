@@ -209,7 +209,7 @@ it("shows a real parent cycle and opens its linked target on a narrow view", asy
 });
 
 it.each(["link", "search", "errors"])(
-  "shows inline details after %s location",
+  "opens the node drawer after %s location",
   async (mode) => {
     const originalObserver = globalThis.ResizeObserver;
     class NarrowObserver {
@@ -272,16 +272,19 @@ it.each(["link", "search", "errors"])(
           fireEvent.click(screen.getByRole("button", { name: /搜\s*索/ }));
         } else {
           fireEvent.click(
-            (await screen.findAllByRole("button", { name: "定位异常" }))[0],
+            await screen.findByRole("button", { name: "查看异常列表" }),
           );
         }
         fireEvent.click(
           await screen.findByRole("button", { name: /target · a1/ }),
         );
       }
+      const drawer = await screen.findByRole("dialog", {
+        name: "查看节点详情",
+      });
       expect(
-        await screen.findByRole("complementary", { name: "节点详情" }),
-      ).toHaveTextContent("target");
+        await within(drawer).findByRole("heading", { name: "target" }),
+      ).toBeInTheDocument();
       expect(screen.getByRole("treeitem", { name: /target/ })).toHaveAttribute(
         "aria-selected",
         "true",
@@ -853,7 +856,7 @@ it("locates an exception in an earlier Attempt with unloaded ancestors", async (
   );
   mount("/agent-observability/runs/abc?hideMenu=true");
   await screen.findByRole("button", { name: /Attempt 2/ });
-  fireEvent.click(screen.getAllByRole("button", { name: "定位异常" })[0]);
+  fireEvent.click(screen.getByRole("button", { name: "查看异常列表" }));
   fireEvent.click(await screen.findByRole("button", { name: /failure · a1/ }));
   expect(
     await screen.findByRole("treeitem", { name: /failure/ }),
@@ -1874,8 +1877,8 @@ it("marks backend error conditions and identifies unlisted span types", async ()
     attempt_id: "a1",
     attempt_index: 1,
     status: "succeeded",
-    started_at: null,
-    ended_at: null,
+    started_at: "2026-01-01T00:00:00Z",
+    ended_at: "2026-01-01T00:00:01Z",
     duration_us: null,
     quality: "complete",
   };
@@ -1886,14 +1889,15 @@ it("marks backend error conditions and identifies unlisted span types", async ()
     { name: "other", span_type: "Guard" },
     { name: "timeout", status: "timed_out" },
     { name: "timeout with error", status: "timed_out", has_error: 1 },
+    { name: "missing interval", started_at: null, ended_at: null },
   ].map((item, index) => ({
     span_id: `s${index}`,
     attempt_id: "a1",
     parent_span_id: null,
     span_type: "Tool",
     operation: "execute",
-    started_at: null,
-    ended_at: null,
+    started_at: "2026-01-01T00:00:00Z",
+    ended_at: "2026-01-01T00:00:01Z",
     status: "succeeded",
     quality: "complete",
     duration_us: null,
@@ -1931,5 +1935,8 @@ it("marks backend error conditions and identifies unlisted span types", async ()
     (other.querySelector('[style*="background-color"]') as HTMLElement).style
       .backgroundColor,
   ).toBe("rgb(139, 107, 98)");
+  const missing = screen.getByRole("treeitem", { name: /missing interval/ });
+  expect(missing.querySelector('[style*="background-color"]')).toBeNull();
+  expect(missing).toHaveTextContent("结束时间未知");
   expect(screen.getByLabelText("Span 类型图例")).toHaveTextContent("其他类型");
 });

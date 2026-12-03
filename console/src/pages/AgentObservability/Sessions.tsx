@@ -268,15 +268,6 @@ function SessionListView({
       <p>当前 Source：{source}</p>
       <form className={styles.filters} onSubmit={submit}>
         <label>
-          会话 ID
-          <Input
-            aria-label="会话 ID"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="完整 Session ID"
-          />
-        </label>
-        <label>
           租户
           <select
             aria-label="租户"
@@ -314,24 +305,6 @@ function SessionListView({
             onChange={(e) => setTitle(e.target.value)}
           />
         </label>
-        <label>
-          会话更新时间起
-          <Input
-            type="datetime-local"
-            aria-label="会话更新时间起"
-            value={start}
-            onChange={(e) => setStart(e.target.value)}
-          />
-        </label>
-        <label>
-          会话更新时间止
-          <Input
-            type="datetime-local"
-            aria-label="会话更新时间止"
-            value={end}
-            onChange={(e) => setEnd(e.target.value)}
-          />
-        </label>
         <Checkbox
           checked={onlyObserved}
           onChange={(event) => {
@@ -349,6 +322,47 @@ function SessionListView({
           查找
         </Button>
         <Button onClick={clearFilters}>重置</Button>
+        <details
+          className={styles.moreFilters}
+          open={
+            Boolean(
+              sessionId ||
+                params.get("updated_from") ||
+                params.get("updated_to"),
+            ) || undefined
+          }
+        >
+          <summary>更多筛选</summary>
+          <div className={styles.advancedFields}>
+            <label>
+              会话 ID
+              <Input
+                aria-label="会话 ID"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="完整 Session ID"
+              />
+            </label>
+            <label>
+              会话更新时间起
+              <Input
+                type="datetime-local"
+                aria-label="会话更新时间起"
+                value={start}
+                onChange={(e) => setStart(e.target.value)}
+              />
+            </label>
+            <label>
+              会话更新时间止
+              <Input
+                type="datetime-local"
+                aria-label="会话更新时间止"
+                value={end}
+                onChange={(e) => setEnd(e.target.value)}
+              />
+            </label>
+          </div>
+        </details>
       </form>
       {error === "invalid" ? (
         <div className={styles.state}>
@@ -370,7 +384,7 @@ function SessionListView({
         </div>
       ) : (
         <>
-          <div ref={tableContainer}>
+          <div className={styles.resultsPanel} ref={tableContainer}>
             <Table<SessionItem>
               rowKey={sessionKey}
               dataSource={list.items}
@@ -408,11 +422,15 @@ function SessionListView({
                 ),
               }}
               columns={[
-                { title: "会话标题", dataIndex: "title" },
                 {
-                  title: "会话 ID",
+                  title: "会话",
                   render: (_, item) => (
-                    <span className={styles.mono}>{item.session_id}</span>
+                    <div className={styles.sessionIdentity}>
+                      <strong>{item.title || "未命名会话"}</strong>
+                      <span className={styles.mono} title={item.session_id}>
+                        {item.session_id}
+                      </span>
+                    </div>
                   ),
                 },
                 { title: "租户", dataIndex: "tenant_id" },
@@ -428,12 +446,35 @@ function SessionListView({
                 },
                 {
                   title: "观测记录",
-                  render: (_, item) =>
-                    ({
-                      available: "有观测记录",
-                      absent: "暂无观测记录",
-                      unknown: "观测状态未知",
-                    })[item.observation_status || "unknown"],
+                  render: (_, item) => (
+                    <Tag
+                      color={
+                        item.observation_status === "available"
+                          ? "success"
+                          : "default"
+                      }
+                    >
+                      {
+                        {
+                          available: "有观测记录",
+                          absent: "暂无观测记录",
+                          unknown: "观测状态未知",
+                        }[item.observation_status || "unknown"]
+                      }
+                    </Tag>
+                  ),
+                },
+                {
+                  title: "操作",
+                  render: (_, item) => (
+                    <Link
+                      className={styles.diagnoseLink}
+                      to={timelineUrl(item, embedded, filterSearch)}
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      查看诊断 <span aria-hidden="true">→</span>
+                    </Link>
+                  ),
                 },
               ]}
             />

@@ -1,12 +1,12 @@
 .root {
-  margin-top: 20px;
+  margin-top: 14px;
   min-width: 0;
 }
 .attempts {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: 16px;
+  margin-bottom: 4px;
 }
 .layout {
   display: flex;
@@ -24,8 +24,8 @@
 .header,
 .row {
   display: grid;
-  grid-template-columns: minmax(260px, 40%) minmax(280px, 1fr);
-  min-width: 540px;
+  grid-template-columns: minmax(245px, 37%) minmax(290px, 1fr);
+  min-width: 535px;
 }
 .header {
   position: sticky;
@@ -37,7 +37,7 @@
 }
 .scroll {
   overflow: auto;
-  max-height: 600px;
+  max-height: min(600px, 62vh);
   border-bottom: 1px solid #d9dfe8;
 }
 .scroll::-webkit-scrollbar {
@@ -62,7 +62,8 @@
   outline-offset: -2px;
 }
 .selected {
-  background: #eaf1ff;
+  background: #edf3ff;
+  box-shadow: inset 3px 0 #245bdc;
 }
 .name {
   display: flex;
@@ -70,7 +71,7 @@
   min-width: 0;
   overflow: hidden;
 }
-.name > span:first-of-type {
+.nodeName {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -91,7 +92,7 @@
   border-left: 1px solid #e6eaf0;
   display: flex;
   align-items: center;
-  background: repeating-linear-gradient(
+  background-image: repeating-linear-gradient(
     to right,
     transparent 0,
     transparent calc(25% - 1px),
@@ -103,42 +104,115 @@
   position: absolute;
   top: 12px;
   min-width: 4px;
-  height: 16px;
+  height: 14px;
+  opacity: 0.85;
   background: #5683dd;
   border-radius: 3px;
 }
 .barLabel {
-  position: relative;
+  position: absolute;
   margin-left: 6px;
-  font-size: 12px;
-  color: #334155;
-  background: rgba(255, 255, 255, 0.8);
+  color: #46566e;
+  background: rgba(255, 255, 255, 0.93);
+  font: 11px/16px var(--console-font-mono, monospace);
+  padding: 0 4px;
+  border-radius: 3px;
+  white-space: nowrap;
+  pointer-events: none;
 }
-.inspector {
-  flex: 0 0 300px;
+.barLabel[data-align-end="true"] {
+  margin-left: -4px;
+  transform: translateX(-100%);
+}
+.row:hover .bar,
+.selected .bar {
+  opacity: 1;
+}
+.inspector,
+.inlineOverview,
+.drawerInspector {
   min-width: 0;
-  border-left: 1px solid #d9dfe8;
   padding: 16px;
 }
+.inspector {
+  flex: 0 0 324px;
+  border-left: 1px solid #e1e7ef;
+  max-height: calc(min(600px, 62vh) + 72px);
+  overflow: auto;
+}
+.inlineOverview {
+  border-top: 1px solid #e1e7ef;
+}
+.drawerInspector {
+  padding: 0;
+}
 .root dl,
-:global(.ant-drawer-body) dl {
+.drawerInspector dl {
   margin: 0;
 }
 .root dl div,
-:global(.ant-drawer-body) dl div {
+.drawerInspector dl div {
   display: grid;
   grid-template-columns: 110px minmax(0, 1fr);
   gap: 8px;
   padding: 6px 0;
+  border-bottom: 1px solid #edf0f5;
 }
 .root dt,
-:global(.ant-drawer-body) dt {
-  color: #64748b;
+.drawerInspector dt {
+  color: #52647d;
 }
 .root dd,
-:global(.ant-drawer-body) dd {
+.drawerInspector dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+.nodeHeading {
+  h3 {
+    margin: 4px 0;
+    overflow-wrap: anywhere;
+    font-size: 17px;
+    color: #17243a;
+  }
+  span,
+  code {
+    font-size: 12px;
+    color: #52647d;
+    overflow-wrap: anywhere;
+  }
+}
+.chartToolbar,
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.chartToolbar {
+  justify-content: space-between;
+  padding: 12px 0;
+  h2 {
+    margin: 0;
+    font-size: 16px;
+    color: #17243a;
+  }
+}
+.controls input {
+  width: 220px;
+  max-width: 100%;
+}
+.typeMark {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 7px;
+  flex: none;
+  border: 1px solid #e1e7ef;
+  border-radius: 4px;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .toolbar,
@@ -147,6 +221,7 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
+  align-items: center;
 }
 .toolbar input {
   width: 260px;
@@ -157,14 +232,14 @@
   position: relative;
   height: 17px;
   color: #627189;
-  font-size: 11px;
+  font: 11px/17px var(--console-font-mono, monospace);
 }
 .legend {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
   padding: 12px;
-  color: #627189;
+  color: #52647d;
   font-size: 12px;
 }
 .legend span {
@@ -177,26 +252,6 @@
   height: 8px;
   border-radius: 2px;
 }
-@media (max-width: 900px) {
-  .layout {
-    flex-direction: column;
-  }
-  .inspector {
-    flex: auto;
-    border-left: 0;
-    border-top: 1px solid #d9dfe8;
-  }
-}
-
-.narrow {
-  flex-direction: column;
-}
-.narrow .inspector {
-  flex: auto;
-  border-left: 0;
-  border-top: 1px solid #d9dfe8;
-}
-
 .header > strong {
   padding-left: 8px;
 }
