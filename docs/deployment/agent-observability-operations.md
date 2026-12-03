@@ -10,6 +10,8 @@ SWE 写入应用进程的 stdout，每条观测事件以固定前缀 `AGENTOBS `
 
 ## 部署与启用
 
+首次部署按[首次安装手册](agent-observability-fresh-install.md)执行。
+
 1. 为独立观测库准备基础五表及索引，DDL 和字段契约见[独立观测设计](../../docs/superpowers/specs/2026-11-15-independent-agent-observability-design.md)及其所引用的 schema。该基础 schema 标为待 DBA 审核的草案，目标为 MySQL 8.0.21+，须先按现场数据库能力审核；运行时不自动建表。再由 DBA 对**同一观测库**执行 [`scripts/sql/agent_observability_outbox_recovery.sql`](../../scripts/sql/agent_observability_outbox_recovery.sql)。脚本增加 scope 登记表、恢复租约表，以及 inbox 的 `(event_id, processing_state)` ACK 索引。两张表使用 `IF NOT EXISTS`，最后的 `CREATE INDEX` 不具备重复执行保护；已有索引时先核对名称、列和顺序，避免重复执行失败。该脚本不负责创建基础 inbox 表。
 2. 配置独立数据库 `SWE_AGENTOBS_DB_HOST`、`SWE_AGENTOBS_DB_PORT`、`SWE_AGENTOBS_DB_USER`、`SWE_AGENTOBS_DB_PASSWORD`、`SWE_AGENTOBS_DB_NAME` 及现场连接/TLS 参数；这些配置不读取 `SWE_DB_*`。确认采集器持续写入该库，投影器能处理 inbox。准备共享 NAS 及当前会话存储 authority（`legacy` 或 `mysql-metadata`），并配置 `CMB_CAAS_SERVICEUNITID`：恢复和离线工具要求此值显式存在，且所有参与同一 scope 的实例一致。不要依赖观测身份代码的默认值代替恢复配置。
 3. 通过部署的 Secret 机制为所有写入和恢复实例配置相同的 `SWE_AGENTOBS_OUTBOX_KEY_ID` 与 `SWE_AGENTOBS_OUTBOX_SECRET`。key ID 非空且不超过 128 字符，secret 至少 32 个 UTF-8 字节。`SWE_AGENTOBS_OUTBOX_VERIFY_KEYS` 是旧 key ID 到 secret 的 JSON 对象，默认 `{}`；每个值同样至少 32 字节。同一 key ID 同时出现在当前配置和验证集合时，值必须一致。不要将实际密钥写入仓库、命令行参数、工单或日志。
@@ -67,6 +69,6 @@ scope 已登记后，workspace 根或 authority 改变会使普通登记和恢�
 - 升级时先更新共享模板，再为仍在写入的现有日索引添加模板中的 `model_media_manifest` 字段映射。旧文档保留原样，附件请求在旧快照缺少清单时回读正文。
 - 为 SWE 配置 `SWE_CONTENT_ELASTICSEARCH_URL`，需要基本认证时通过部署 Secret 注入 `SWE_CONTENT_ELASTICSEARCH_USERNAME` 和 `SWE_CONTENT_ELASTICSEARCH_PASSWORD`。模型正文采集依赖 `SWE_AGENTOBS_ENABLED=true` 和 `SWE_AGENTOBS_MODEL_IO_ENABLED=true`。会话搜索由 `SWE_CHAT_SEARCH_ENABLED=true` 独立开启，关闭该开关同时关闭标题与正文搜索。正文索引使用可信的 MySQL 会话工作区身份，仅采集启用后提交的可见消息。ES 刷新后正文才进入搜索结果。
 - 正文通过有界队列异步写入。失败或超预算时丢弃该文档，聊天继续。运行诊断中的 `performance_metrics` 提供 `content_*_written`、`content_*_dropped_<reason>` 和搜索可见延迟抽样。
-- 在目标部署发起真实会话，用授权账户分别读取模型输入和输出、回看新上传的媒体，并按标题和已提交的提问及回复搜索。用其他用户和其他 Source 验证权限拒绝。分别关闭两个开关验证采集独立性，关闭模型采集后也要验证授权账户仍可读取已留存的正文。
+- 在目标部署发起真实会话，用授权账户分别读取模型输入和输出、回看新上传的媒体，并按标题和已提交的提问及回复搜索。验证同 Source 管理者可读取其他用户的已留存模型快照正文，并验证其他 Source 的管理者访问被拒绝。分别关闭两个开关验证采集独立性，关闭模型采集后也要验证授权账户仍可读取已留存的正文。
 - 在目标环境观察过期策略删除受控测试日期的索引，确认该日模型快照和会话搜索片段不可用、相邻留存日期仍可读、当前 MySQL 会话标题仍可搜索。同一消息修订沿用首次提交日的索引，索引留存由 ES 平台管理。用当前浏览器及真实 Chromium 108 或对应 360 内核验收 Console，覆盖适用的 `hideMenu=true` 与键盘交互。
 - 以关闭两项采集、仅启用会话搜索、两项均开启三组分别测量。至少记录首 Token、整轮、正文读写、搜索、RSS、事件循环延迟和分类丢弃率。使用目标网关及代表性并发，覆盖接近上限的输入和输出，以及单次 ES 写入失败、超预算丢弃、连接超时和标题降级。当前实现的默认值为模型输入 16 MiB、模型输出 4 MiB、会话正文 1 MiB、每进程队列预算 64 MiB（含 8 MiB 消息保留额度）、单写入并发、2 秒写入超时。若目标实测要求调整这些值，需修改代码并在发布前复测。
