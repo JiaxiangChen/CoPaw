@@ -337,6 +337,22 @@ it("keeps unsubmitted filter drafts when observation filter changes", async () =
   );
 });
 
+it("continues an empty observed-only page", async () => {
+  request.mockImplementation((path: string) =>
+    Promise.resolve(
+      path.includes("cursor=scan-2")
+        ? { items: [session], next_cursor: null }
+        : { items: [], next_cursor: "scan-2" },
+    ),
+  );
+  mount("/agent-observability/sessions?only_observed=true");
+  expect(
+    await screen.findByText("本页暂无匹配，可继续查找"),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "继续查找" }));
+  expect(await screen.findByText(session.title)).toBeInTheDocument();
+});
+
 it("drops the old Source cursor before fetching under the new Source", async () => {
   let resolveOld!: (value: unknown) => void;
   request.mockImplementation((path: string) => {

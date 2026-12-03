@@ -393,7 +393,9 @@ function SessionListView({
               locale={{
                 emptyText: (
                   <span>
-                    没有可查看的会话{" "}
+                    {onlyObserved && list.next_cursor
+                      ? "本页暂无匹配，可继续查找"
+                      : "没有可查看的会话"}{" "}
                     {(sessionId ||
                       params.has("tenant_id") ||
                       params.has("agent_id") ||
@@ -466,7 +468,9 @@ function SessionListView({
                 updateQuery(next);
               }}
             >
-              下一页
+              {onlyObserved && list.next_cursor && list.items.length < 50
+                ? "继续查找"
+                : "下一页"}
             </Button>
           </div>
         </>

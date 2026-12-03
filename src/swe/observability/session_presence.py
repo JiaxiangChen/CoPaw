@@ -10,6 +10,9 @@ from typing import Any
 
 from .identity import same_tenant_scope, tenant_scope_aliases
 
+# The measured sparse pages used up to 21 batches of 200 candidates.
+_OBSERVED_PAGE_MAX_BATCHES = 24
+
 
 def session_identity(item: Any) -> tuple[str, str, str, str]:
     return item.tenant_id, item.agent_id, item.chat_id, item.session_id
@@ -60,9 +63,9 @@ async def batch_run_presence(store, service_unit: str, source: str, items):
 async def collect_observed_page(
     fetch, present, anchor, cursor, limit, key=lambda item: item
 ):
-    """Read candidates until a full page and one additional match are found."""
+    """Read a bounded window while retaining the next possible match."""
     matched = []
-    while True:
+    for _ in range(_OBSERVED_PAGE_MAX_BATCHES):
         items, next_cursor = await fetch(cursor)
         available = await present(items)
         for item in items:
@@ -73,6 +76,7 @@ async def collect_observed_page(
         if next_cursor is None:
             return matched, None
         cursor = next_cursor
+    return matched, cursor
 
 
 def encode_presence_cursor(cursor: str, only_observed: bool, binding: str) -> str:

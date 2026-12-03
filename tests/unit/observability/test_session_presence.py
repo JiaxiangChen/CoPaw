@@ -175,3 +175,31 @@ async def test_legacy_observed_scan_batches_sparse_filtered_candidates():
     assert [row[0].chat_id for row in first] == ["0001", "0200"]
     assert [row[0].chat_id for row in second] == ["0201"]
     assert cursor is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matches", [set(), {23, 24, 25, 48}])
+async def test_observed_scan_budget_preserves_continuation(matches):
+    calls = []
+
+    async def fetch(cursor):
+        position = int(cursor or 0)
+        calls.append(position)
+        return [position], str(position + 1) if position < 49 else None
+
+    async def present(items):
+        return matches.intersection(items)
+
+    cursor, result = None, []
+    while True:
+        before = len(calls)
+        page, cursor = await collect_observed_page(
+            fetch, present, lambda item: str(item + 1), cursor, 2,
+        )
+        assert len(calls) - before <= 24
+        result.extend(page)
+        if before == 0:
+            assert cursor == "24"
+        if cursor is None:
+            break
+    assert result == sorted(matches)
