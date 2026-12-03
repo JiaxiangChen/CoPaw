@@ -257,47 +257,65 @@ export function createManagedColumns({
       ),
     },
     {
-      title: "可执行日期",
+      title: "可执行日期/时间",
       key: "run_date_range",
-      width: 200,
+      width: 230,
       render: (_, job) => (
-        <Tooltip title="北京时间，包含首尾两天">
-          <span className={layout.dateRange}>
-            {dateRangeLabel(job.run_date_range)}
-            {isBroadcastChildJob(job) && (
-              <>
+        <>
+          <div>
+            <Tooltip title="北京时间，包含首尾两天">
+              <span className={layout.dateRange}>
+                {dateRangeLabel(job.run_date_range)}
+                {isBroadcastChildJob(job) && (
+                  <>
+                    <br />
+                    <Tag>继承父任务</Tag>
+                  </>
+                )}
+              </span>
+            </Tooltip>
+          </div>
+          <Tooltip
+            title={
+              <div className={layout.fullText}>
+                Cron 表达式：{job.schedule.cron}
                 <br />
-                <Tag>继承父任务</Tag>
-              </>
-            )}
-          </span>
-        </Tooltip>
+                时区：{job.schedule.timezone || "未记录"}
+              </div>
+            }
+          >
+            <span className={styles.cronText}>
+              {isBatchDispatchMode(job.dispatch_state) && (
+                <Tag color="processing">批调度</Tag>
+              )}
+              <span>{scheduleLabel(job.schedule.cron, t)}</span>
+            </span>
+          </Tooltip>
+        </>
       ),
     },
     {
-      title: "执行时间",
-      key: "cron",
-      dataIndex: ["schedule", "cron"],
-      width: 180,
-      render: (_, job) => (
-        <Tooltip
-          title={
-            <div className={layout.fullText}>
-              Cron 表达式：{job.schedule.cron}
-              <br />
-              时区：{job.schedule.timezone || "未记录"}
-            </div>
-          }
-        >
-          <span className={styles.cronText}>
-            {isBatchDispatchMode(job.dispatch_state) && (
-              <Tag color="processing">批调度</Tag>
-            )}
-            <span>{scheduleLabel(job.schedule.cron, t)}</span>
-          </span>
-        </Tooltip>
-      ),
+      title: "调度方式",
+      key: "dispatch_state",
+      width: 130,
+      render: (_, job) => MODE_LABELS[job.dispatch_state],
     },
+    ...(
+      [
+        ["created_at", "创建时间"],
+        ["updated_at", "更新时间"],
+      ] as const
+    ).map(([key, title]) => ({
+      title,
+      key,
+      dataIndex: key,
+      width: 168,
+      sorter: (a: ManagedJob, b: ManagedJob) =>
+        (managedTimeValue(a[key]) ?? 0) - (managedTimeValue(b[key]) ?? 0),
+      render: (value?: string | null) => (
+        <span className={layout.dateRange}>{beijingRunTime(value)}</span>
+      ),
+    })),
     {
       title: (
         <span>
@@ -324,12 +342,6 @@ export function createManagedColumns({
       ),
     },
     {
-      title: "调度方式",
-      key: "dispatch_state",
-      width: 130,
-      render: (_, job) => MODE_LABELS[job.dispatch_state],
-    },
-    {
       title: "管理状态",
       key: "management_status",
       width: 130,
@@ -351,22 +363,6 @@ export function createManagedColumns({
       width: 130,
       render: (_, job) => <ExecutionResult job={job} />,
     },
-    ...(
-      [
-        ["created_at", "创建时间"],
-        ["updated_at", "更新时间"],
-      ] as const
-    ).map(([key, title]) => ({
-      title,
-      key,
-      dataIndex: key,
-      width: 168,
-      sorter: (a: ManagedJob, b: ManagedJob) =>
-        (managedTimeValue(a[key]) ?? 0) - (managedTimeValue(b[key]) ?? 0),
-      render: (value?: string | null) => (
-        <span className={layout.dateRange}>{beijingRunTime(value)}</span>
-      ),
-    })),
     actions,
   ];
 }

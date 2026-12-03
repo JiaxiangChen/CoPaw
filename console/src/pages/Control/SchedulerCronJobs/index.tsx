@@ -265,7 +265,7 @@ function SchedulerCronWorkspace({
           rowKey={(job) =>
             JSON.stringify([job.tenant_id, job.source_id, job.agent_id, job.id])
           }
-          scroll={{ x: 1771 }}
+          scroll={{ x: 1621 }}
           locale={
             hasFilters
               ? {
