@@ -733,7 +733,8 @@ class InboxProjector:
             async with self.connection.transaction() as session:
                 return await session.execute(
                     "UPDATE swe_agentobs_inbox SET processing_state=2, "
-                    "processed_at=UTC_TIMESTAMP(6), reason_code=%s, payload_text=NULL "
+                    "processed_at=UTC_TIMESTAMP(6), reason_code=%s, "
+                    "payload_text=NULL, pending_run_id=NULL "
                     "WHERE ingest_id=%s AND processing_state=0",
                     (f"projection_sql_error:{exc.errno}", exc.ingest_id),
                 )
@@ -799,10 +800,6 @@ class InboxProjector:
                     exc_info=True,
                 )
             state, event = 2, None
-            await session.execute(
-                "UPDATE swe_agentobs_inbox SET payload_text = NULL WHERE ingest_id = %s",
-                (ingest_id,),
-            )
         else:
             assert event is not None
             await session.execute("SAVEPOINT agentobs_row")
@@ -845,7 +842,8 @@ class InboxProjector:
             reason = "event_not_inserted"
         await session.execute(
             "UPDATE swe_agentobs_inbox SET processing_state = %s, processed_at = UTC_TIMESTAMP(6), "
-            "reason_code = %s, event_id = %s, payload_text = NULL WHERE ingest_id = %s",
+            "reason_code = %s, event_id = %s, payload_text = NULL, pending_run_id = NULL "
+            "WHERE ingest_id = %s",
             (
                 state,
                 reason,

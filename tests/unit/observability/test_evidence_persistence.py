@@ -18,20 +18,12 @@ from swe.observability.instrumentation import (
     attach_evidence_capture,
     bind_tool_span,
 )
-from swe.observability.outbox import verify_event
 
 
 @pytest.mark.asyncio
 async def test_default_memory_persists_evidence_without_archive(
     tmp_path,
-    monkeypatch,
 ):
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
-    monkeypatch.setattr(
-        "swe.observability.outbox_recovery.scope_registered",
-        lambda *_: True,
-    )
     memory = InMemoryMemory()
     attach_evidence_capture(memory)
     attach_evidence_capture(memory)
@@ -58,25 +50,21 @@ async def test_default_memory_persists_evidence_without_archive(
         )
     root = await session.get_persisted_session_state_dict("session", "user")
     raw = root["agent"]["memory"]["content"][0][0]
-    event = verify_event(raw["metadata"]["agent_observability_outbox"])
-    assert event["message_id"] == message.id
+    assert (
+        raw["metadata"]["agent_observability_evidence_ref"]
+        == message.metadata["agent_observability_evidence_ref"]
+    )
     emitter.close()
     assert stream.getvalue().count('"event_type":"evidence.pending"') == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("schema_version", [2, 3])
-async def test_signed_tool_occurrence_survives_session_and_compaction(
+async def test_tool_evidence_reference_survives_session_and_compaction(
     tmp_path,
     monkeypatch,
     schema_version,
 ):
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
-    monkeypatch.setattr(
-        "swe.observability.outbox_recovery.scope_registered",
-        lambda *_: True,
-    )
     if schema_version == 3:
         monkeypatch.setenv("SWE_SESSION_V3_TENANTS", "tenant")
         monkeypatch.setattr(
@@ -105,7 +93,7 @@ async def test_signed_tool_occurrence_survives_session_and_compaction(
         span = Observability(emitter).span("tool", "call")
         with bind_tool_span(span):
             await memory.add(message)
-    event = verify_event(message.metadata["agent_observability_outbox"])
+    reference_id = message.metadata["agent_observability_evidence_ref"]
     async with session.execution("session", "user") as execution:
         await execution.commit_state(
             {"agent": {"memory": memory.state_dict()}},
@@ -117,7 +105,7 @@ async def test_signed_tool_occurrence_survives_session_and_compaction(
     assert persisted["schema_version"] == schema_version
     saved = persisted["agent"]["memory"]["content"][0][0]
     assert (
-        verify_event(saved["metadata"]["agent_observability_outbox"]) == event
+        saved["metadata"]["agent_observability_evidence_ref"] == reference_id
     )
     await memory.archive_compacted_messages([message])
     async with session.execution("session", "user") as execution:
@@ -128,15 +116,13 @@ async def test_signed_tool_occurrence_survives_session_and_compaction(
         tmp_path / "dialog",
     ).read_evidence_occurrence(
         chat_id,
-        event["reference_id"],
+        reference_id,
         message.id,
         max_bytes=1024 * 1024,
     )
     assert archived["status"] == "available"
     assert (
-        verify_event(
-            archived["message"].metadata["agent_observability_outbox"],
-        )
-        == event
+        archived["message"].metadata["agent_observability_evidence_ref"]
+        == reference_id
     )
     emitter.close()

@@ -105,7 +105,8 @@ class _FakeCoordinator:
     async def start_or_attach(self, chat_id, payload, producer, **kwargs):
         if (
             kwargs.get("attach_current")
-            and getattr(self.tracker, "status_value", None) == TurnStatus.STOPPING
+            and getattr(self.tracker, "status_value", None)
+            == TurnStatus.STOPPING
         ):
             raise console_router.TurnStoppingError("Chat is stopping")
         if getattr(self.tracker, "is_new", True):
@@ -344,7 +345,9 @@ async def test_start_new_chat_propagates_created_chat_id_to_compaction_sse():
         "session-1",
         native_payload,
     )
-    events = [event async for event in console_channel.stream_one(tracker.payload)]
+    events = [
+        event async for event in console_channel.stream_one(tracker.payload)
+    ]
 
     assert chat_id == "chat-created-by-router"
     assert tracker.payload["meta"]["chat_id"] == chat_id
@@ -1133,7 +1136,9 @@ def test_file_manager_recycle_restores_only_original_path_and_purges(
     purged = client.delete(f"/console/file-manager/recycle/{second}")
     assert purged.status_code == 200
     assert (
-        client.get("/console/file-manager/directories?root=recycle").json()["items"]
+        client.get("/console/file-manager/directories?root=recycle").json()[
+            "items"
+        ]
         == []
     )
 
@@ -1155,7 +1160,9 @@ def test_file_manager_download_rejects_symbolic_links(
     assert response.status_code == 403
 
 
-def test_file_manager_download_response_closes_if_response_start_fails() -> None:
+def test_file_manager_download_response_closes_if_response_start_fails() -> (
+    None
+):
     read_fd, write_fd = os.pipe()
     os.close(write_fd)
     stream = console_router._FileManagerDownloadStream(read_fd, 1)
@@ -1187,7 +1194,9 @@ def test_file_manager_download_response_closes_if_response_start_fails() -> None
         os.fstat(read_fd)
 
 
-def test_file_manager_download_response_closes_if_response_start_is_cancelled() -> None:
+def test_file_manager_download_response_closes_if_response_start_is_cancelled() -> (
+    None
+):
     read_fd, write_fd = os.pipe()
     os.close(write_fd)
     response = console_router._FileManagerDownloadResponse(
@@ -1320,7 +1329,8 @@ async def test_console_upload_numbers_identical_names_and_preserves_bytes(
         preview = "/files/preview/" + quote(str(stored).lstrip("/"))
         assert (await client.get(preview)).content == content
         assert (
-            "filename*=" in (await client.head(preview)).headers["content-disposition"]
+            "filename*="
+            in (await client.head(preview)).headers["content-disposition"]
         )
         return stored.name
 
@@ -1911,7 +1921,8 @@ def test_attachment_reference_keeps_selected_skill_within_runner_limit(
             {
                 "type": "file",
                 "file_url": (
-                    "http://testserver/files/preview" f"{uploaded_file.as_posix()}"
+                    "http://testserver/files/preview"
+                    f"{uploaded_file.as_posix()}"
                 ),
             },
         ],
@@ -2178,11 +2189,16 @@ def test_generated_files_hides_uploaded_uuid_prefix(
 
 
 def test_console_upload_signs_authenticated_owner(tmp_path, monkeypatch):
-    from unittest.mock import AsyncMock
-    from swe.app.chat_uploads import read_owned_upload
+    from importlib import import_module
 
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
+    monkeypatch.setattr(
+        import_module("src.swe.agents.memory.conversation_archive"),
+        "_load_or_create_cursor_secret",
+        lambda: b"s" * 32,
+    )
+    from unittest.mock import AsyncMock
+    from src.swe.app.chat_uploads import read_owned_upload
+
     workspace = SimpleNamespace(
         workspace_dir=str(tmp_path),
         agent_id="agent",
@@ -2190,12 +2206,14 @@ def test_console_upload_signs_authenticated_owner(tmp_path, monkeypatch):
         source_id="source",
         channel_manager=SimpleNamespace(
             get_channel=AsyncMock(
-                return_value=SimpleNamespace(media_dir=tmp_path / "media")
+                return_value=SimpleNamespace(media_dir=tmp_path / "media"),
             ),
         ),
     )
     monkeypatch.setattr(
-        console_router, "get_agent_for_request", AsyncMock(return_value=workspace)
+        console_router,
+        "get_agent_for_request",
+        AsyncMock(return_value=workspace),
     )
     app = FastAPI()
 

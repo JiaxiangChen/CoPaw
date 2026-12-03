@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hmac
+import json
 import os
 import re
 import shutil
@@ -66,7 +68,9 @@ def iter_other_media_paths(media_dir: Path) -> Iterator[Path]:
     for directory, subdirs, files in os.walk(media_dir):
         parent = Path(directory)
         if parent == uploads_root:
-            subdirs[:] = [name for name in subdirs if not name.startswith(".upload-")]
+            subdirs[:] = [
+                name for name in subdirs if not name.startswith(".upload-")
+            ]
             files = [name for name in files if name != LEGACY_CHAT_UPLOAD_LOCK]
         if parent.parent == uploads_root and _UPLOAD_ID.fullmatch(parent.name):
             subdirs[:] = [name for name in subdirs if name != ".upload-owner"]
@@ -192,12 +196,22 @@ def _save_chat_upload(
         raise
 
 
+def _upload_owner_mac(owner: dict) -> str:
+    from ..agents.memory.conversation_archive import (
+        _load_or_create_cursor_secret,
+    )
+
+    payload = json.dumps(owner, sort_keys=True, separators=(",", ":")).encode()
+    return hmac.digest(
+        _load_or_create_cursor_secret(),
+        b"swe-chat-upload-owner-v1\x00" + payload,
+        "sha256",
+    ).hex()
+
+
 def sign_upload_owner(path: Path, workspace, user_id: str) -> None:
     """Record an authenticated uploader for a newly published attachment."""
-    import json
-
     from .conversation_storage.runtime import resolved_scope
-    from ..observability.outbox import sign_event
     from ..observability.identity import service_unit_id
 
     scope = resolved_scope(workspace, service_unit_id=service_unit_id())
@@ -211,21 +225,22 @@ def sign_upload_owner(path: Path, workspace, user_id: str) -> None:
         "user": user_id,
         "path": str(path.resolve()),
     }
-    record = sign_event(event)
+    record = {"owner": event, "mac": _upload_owner_mac(event)}
     owner_dir = path.parent / ".upload-owner"
     owner_dir.mkdir(mode=0o700)
     marker = owner_dir / "record.json"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(marker, flags, 0o600), "w", encoding="utf-8") as stream:
+    with os.fdopen(
+        os.open(marker, flags, 0o600),
+        "w",
+        encoding="utf-8",
+    ) as stream:
         json.dump(record, stream)
 
 
 def read_owned_upload(path: Path, workspace, user_id: str) -> bytes | None:
     """Read an upload only after verifying its signed uploader association."""
-    import json
-
     from .conversation_storage.runtime import resolved_scope
-    from ..observability.outbox import verify_event
     from ..observability.identity import service_unit_id
 
     descriptors = []
@@ -233,7 +248,9 @@ def read_owned_upload(path: Path, workspace, user_id: str) -> bytes | None:
         workspace_dir = Path(workspace.workspace_dir).resolve()
         path = Path(os.path.abspath(path))
         relative = path.relative_to(workspace_dir / "media" / CHAT_UPLOADS_DIR)
-        if len(relative.parts) != 2 or not _UPLOAD_ID.fullmatch(relative.parts[0]):
+        if len(relative.parts) != 2 or not _UPLOAD_ID.fullmatch(
+            relative.parts[0],
+        ):
             return None
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_DIRECTORY
         directory = os.open(workspace_dir, flags)
@@ -243,11 +260,15 @@ def read_owned_upload(path: Path, workspace, user_id: str) -> bytes | None:
             descriptors.append(directory)
         owner_dir = os.open(".upload-owner", flags, dir_fd=directory)
         descriptors.append(owner_dir)
-        marker = os.open("record.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=owner_dir)
+        marker = os.open(
+            "record.json",
+            os.O_RDONLY | os.O_NOFOLLOW,
+            dir_fd=owner_dir,
+        )
         with os.fdopen(marker, encoding="utf-8") as stream:
             record = json.load(stream)
         scope = resolved_scope(workspace, service_unit_id=service_unit_id())
-        if verify_event(record) != {
+        expected_owner = {
             "kind": "chat_upload_owner",
             "workspace": str(workspace_dir),
             "service_unit": scope.service_unit_id,
@@ -256,9 +277,22 @@ def read_owned_upload(path: Path, workspace, user_id: str) -> bytes | None:
             "agent": scope.agent_id,
             "user": user_id,
             "path": str(path),
-        }:
+        }
+        if (
+            not isinstance(record, dict)
+            or record.get("owner") != expected_owner
+            or not isinstance(record.get("mac"), str)
+            or not hmac.compare_digest(
+                record["mac"],
+                _upload_owner_mac(expected_owner),
+            )
+        ):
             return None
-        fd = os.open(relative.parts[1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+        fd = os.open(
+            relative.parts[1],
+            os.O_RDONLY | os.O_NOFOLLOW,
+            dir_fd=directory,
+        )
         with os.fdopen(fd, "rb") as stream:
             metadata = os.fstat(stream.fileno())
             if (
