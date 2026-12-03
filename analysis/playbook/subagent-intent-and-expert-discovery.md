@@ -28,7 +28,7 @@
 ## 昵称控制、等待与错误
 
 - Main 使用 `start_subagent(expert_name, objective, background="")` 选择目录中的专家，使用返回的 `nickname` 调用 get/cancel；不再传 `name`、`instruction` 或内部 `run_id`。选中专家只缩小目录，不强制启动、等待或接管本轮回复。协议入口为 [subagent_background.py](../../src/swe/agents/tools/subagent_background.py)，回归为 [test_background_tools.py](../../tests/unit/subagents/test_background_tools.py)。
-- 昵称在当前 Chat 的保留记录范围内唯一，同名依次分配 `研究员`、`研究员-2` 等，终态记录仍占用昵称。查不到昵称时先核对 tenant/Profile、逻辑 session、Chat ID 与保留记录；跨 Chat 或重复匹配均不解析。分配与跨进程预留入口为 [nicknames.py](../../src/swe/app/subagents/nicknames.py)、[supervisor.py](../../src/swe/app/subagents/supervisor.py)，归属解析为 [run_access.py](../../src/swe/app/subagents/run_access.py)。
+- 昵称在当前 Chat 的保留记录范围内唯一；`assign_subagent_nickname()` 从内置英文名（如 `Aristotle`、`Nash`）中随机选择，冲突时由 `allocate_subagent_nickname()` 追加 `-2`、`-3` 后缀，终态记录仍占用昵称。查不到昵称时先核对 tenant/Profile、逻辑 session、Chat ID 与保留记录；跨 Chat 或重复匹配均不解析。分配与跨进程预留入口为 [nicknames.py](../../src/swe/app/subagents/nicknames.py)、[supervisor.py](../../src/swe/app/subagents/supervisor.py)，归属解析为 [run_access.py](../../src/swe/app/subagents/run_access.py)。
 - `wait_subagent(nicknames=[...], timeout_ms=...)` 等待指定组全部终态；其他运行完成不会提前结束。超时返回最新状态及 `timed_out: true`，不会取消运行。省略 nicknames 使用 Chat 级监控；空数组为 `invalid_request`，未知昵称在等待前返回 `not_found`。回归入口为 [test_chat_runtime_access.py](../../tests/unit/subagents/test_chat_runtime_access.py)。
 - 模型侧失败只返回通用错误，不能依赖原始异常文本；终态失败记录的通用消息为 `SubAgent execution failed.`。排查原始原因请查内部运行日志与 worker stderr，勿将内部 ID 或异常重新拼进工具响应。存储及错误投影入口为 [run_store.py](../../src/swe/app/subagents/run_store.py)、[runtime.py](../../src/swe/app/subagents/runtime.py) 与工具适配器。
 

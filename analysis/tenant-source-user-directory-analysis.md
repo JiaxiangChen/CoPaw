@@ -1,5 +1,8 @@
 # 租户、应用、来源、管理员关系及目录层级深度分析报告
 
+> **状态：部分过时**。`default_{source}` 在 storage/bootstrap 语义下仍作为目录使用，`get_users_with_stats` 已改名。目录语义以 `src/swe/config/context.py` 与 `config/utils.py` 为准。
+
+
 **调查日期**: 2026-05-04
 **最近更新**: 2026-05-17（已按 `scope_id` 统一运行时隔离语义修订）
 **调查方式**: 基于实际代码文件分析（禁止猜测和假设）
@@ -40,7 +43,7 @@ current_source_id: ContextVar[str | None] = ContextVar("current_source_id", defa
 - 通过 HTTP Header `X-Source-Id` 传递
 - **对所有租户统一生效**：当 `tenant_id` 与 `source_id` 同时存在时，
   运行时目录、Provider、本地缓存和临时状态都会进入独立 `scope_id`
-- `default_{source_id}` 仅保留为模板目录命名语义，不再代表运行时 tenant 目录
+- `default_{source_id}` 既是 source 模板目录，也在 storage/bootstrap 语义下作为 default 租户的默认运行时目录（`resolve_storage_tenant_id` 对 `default + source` 返回 `default_{source}`，见 `src/swe/config/context.py`）。不要一概视为仅模板。
 
 ### 1.3 来源到租户的转换机制（iframe 嵌入场景）
 
@@ -136,7 +139,7 @@ headers: new Headers({
 
 ### 2.1 分发租户列表获取
 
-**前端调用**（来源：`console/src/pages/Market/MCPDistributeModal.tsx:43-54`）：
+**前端调用**（来源：`console/src/pages/Market/MarketSkills.tsx:43-54`）：
 
 ```typescript
 void api.listMCPDistributionTenants().then((result) => {
@@ -226,8 +229,7 @@ async def distribute_mcp(item_id, req, request, x_source_id, x_manager, x_user_i
 │   │   ├── agent.json, chats.json, jobs.json
 │   │   ├── sessions/, memory/, skills/
 │   └── skill_pool/
-├── default_ruice/                          # source 模板目录（初始化模板，不是 runtime tenant）
-├── <default>.<ruice>/                      # default + ruice 的运行时目录
+├── default_ruice/                          # source 模板目录，同时是 default 租户的 storage 运行时目录
 └── <sapId>.<ruice>/                        # iframe 用户 + ruice 的运行时目录
 
 ~/.swe.secret/                              # SECRET_DIR
@@ -241,7 +243,7 @@ async def distribute_mcp(item_id, req, request, x_source_id, x_manager, x_user_i
 | tenant_id | source_id | effective_tenant_id | 工作目录 |
 |-----------|-----------|---------------------|----------|
 | `default` | `None` | `default` | `~/.swe/default/` |
-| `default` | `ruice` | `<default>.<ruice>` | `~/.swe/<default>.<ruice>/` |
+| `default` | `ruice` | `default_ruice` | `~/.swe/default_ruice/` |
 | `{sapId}` | `ruice` | `<sapId>.<ruice>` | `~/.swe/<sapId>.<ruice>/` |
 
 **关键规则**：只要请求进入 tenant-scoped runtime，`source_id` 就会参与运行时 scope 计算；非默认租户也不再复用裸 `tenant_id` 目录。
@@ -314,7 +316,7 @@ python scripts/decode_scope_ids.py \
 **来源**：`src/swe/tracing/store.py:780-878`
 
 ```python
-async def get_users_with_stats(source_id, page, page_size, user_id, ...):
+async def get_users(source_id, page, page_size, user_id, ...):
     where_clauses = ["source_id = %s"]
     where_clauses.append("user_id != 'default'")  # 排除测试用户
     query = "SELECT DISTINCT user_id FROM swe_tracing_traces WHERE ..."
@@ -372,7 +374,7 @@ resolve_runtime_tenant_id(tenant_id, source_id)
 | 分发逻辑查询 | `src/swe/config/utils.py` | 866-879 |
 | 后端管理员验证 | `market/src/market/app/routers/mcp_market.py` | 29-32 |
 | 分发 API | `market/src/market/app/routers/mcp_market.py` | 194-231 |
-| 前端分发弹窗 | `console/src/pages/Market/MCPDistributeModal.tsx` | 43-128 |
+| 前端分发弹窗 | `console/src/pages/Market/MarketSkills.tsx` | 43-128 |
 | 用户列表查询 | `src/swe/tracing/store.py` | 780-878 |
 
 ---

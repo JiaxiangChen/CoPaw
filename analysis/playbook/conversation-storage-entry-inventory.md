@@ -1,6 +1,7 @@
+# 会话存储入口审计
+
 > 历史文档：bundle 协议及其命令已移除；现行步骤见 [会话元数据迁移](conversation-metadata-migration.md)。
 
-# 会话存储入口审计
 
 2026-11-06 最新[SQL 契约与实施拆解](../../docs/superpowers/specs/2026-11-06-conversation-sql-contract-review.md)给出单来源表 CREATE 草案与列矩阵：Chat 不增加重复 checkpoint source head；publication 的 archive/checkpoint/event 分角色定位，GC 明确区分 bundle/legacy_index。Chat 状态投影需覆盖 reserve/Stop/reject/settling，保留原终态/历史 updated_at 行为。合成 16,385 文件描述约 4.56 MB，仅证明清单增长，不是业务规模或延迟验收；DDL 未执行。
 2026-11-06 用户要求减少关联、允许反规范化后，最新[单来源表方案](../../docs/superpowers/specs/2026-11-06-conversation-denormalized-schema-design.md)替代 objects/views/parts 三表优先建议：旧内容使用 legacy_sources 和内联无正文 manifest，新 bundle 继续现有 Publication/pins/GC；Chat 冗余外部 Session ID、轻量 meta 及同事务展示状态，避免摘要关联。复杂 manifest 容量、状态 writer 全覆盖及混合恢复仍需验收；未建表、未改 runtime。

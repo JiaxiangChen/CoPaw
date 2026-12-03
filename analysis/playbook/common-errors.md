@@ -1,19 +1,14 @@
-> 会话 bundle 相关旧排查记录仅供历史参考；现行迁移步骤见 [会话元数据迁移](conversation-metadata-migration.md)。
-
 # 常见报错
+
+> 本文只保留当前代码仍可能出现的报错。已随 bundle 存储协议删除的迁移类条目已移除；现行迁移步骤见 [会话元数据迁移](conversation-metadata-migration.md)。
+
 
 ## SQL 会话已 completed 但 answer_turn 只有问题
 
-- 先比较同一 scope/Session 的完整恢复根、current history 与 answer_turn；如果前两者
-  都含回答，且 Turn 为 completed，应检查 `conversation_storage/history.py` 的
-  `_turn_snapshot()`，不要重新执行模型或修改已提交的终态。
-- admission anchor 和 recovery memory 可能各有同一 question 的 occurrence。
-  已关联持久 Turn 的问题应在原 Session/Chat 可见性约束下按 Turn 取消息；
-  若仍按下一条 user occurrence 截断，会把重复问题当作下一轮并漏掉回答。
-  legacy／未关联问题继续使用原区间，不能移除 scope、归档可见性或读取后重验。
-- 回归入口：`tests/integrated/conversation_storage/test_execution_mysql.py` 的
-  `test_answer_turn_includes_response_after_admission_projects_question`，覆盖无后续
-  Turn、同 Chat 后续 Turn 和另一 Chat 后续 Turn；使用完整 `Msg.to_dict()` 夹具。
+- 先比较同一 scope/Session 的完整恢复根、current history 与 answer_turn；如果前两者都含回答且 Turn 为 completed，检查 `src/swe/app/runner/api.py` 的 `_slice_answer_turn()` / `_select_history_turns()`，不要重新执行模型或修改已提交的终态。
+- answer turn 以“下一条 user 消息”为边界。admission anchor 和 recovery memory 可能各有同一 question 的 occurrence，应按 Turn 取消息，不要按 occurrence 截断，否则会把重复问题当作下一轮并漏掉回答。
+- 找不到目标 turn 时接口返回 404 `Answer turn not found`，这是正常边界，不是存储故障。
+- 回归入口：`tests/unit/app/test_stop_append_integration.py` 及 answer-turn/history 相关测试；旧的 `tests/integrated/conversation_storage/test_execution_mysql.py` 已不存在。
 
 ## 新会话切换多智能体模式后出现 409
 
@@ -32,19 +27,15 @@
 - `Cannot attach to an unconfirmed trace lifecycle` 表示本地 owner 或待重试快照仍存在，但 writer 确认状态已失败/缺失；不能通过重新 attach 为该 owner 建立健康状态，否则会掩盖已丢失的 span。正常 attachment 只共享该 owner 已有的健康状态。
 - flush 超时或最终 UPDATE 失败/取消时，完整聚合保留到有数量和字节预算的待完成快照，供显式 `end_trace()` 重试；永久 span 丢失则无需保留快照。快照淘汰或超预算时必须同时标记 trace 不可确认，不能回退 MySQL 初始行完成。数据库仅有 running 行且本地聚合已不存在时也拒绝完成；数据库已是终态时重复结束不覆盖数据。完整方案与恢复边界见 [Tracing 生命周期设计](../../docs/superpowers/specs/2026-11-12-tracing-finalization-lifecycle.md)。
 - trace 的新增和更新，以及 span 的单条新增、批量新增和更新，在落库前将 error 限制为 4096 UTF-8 字节，包含截断标记。该限制不解决其他永久性写入错误或已运行进程中的旧队列积压。
-- 排查入口：`src/swe/tracing/store.py`、`src/swe/tracing/writer.py`；回归入口：`tests/unit/tracing/test_store.py`。
+- 排查入口：`src/swe/tracing/store.py`、`src/swe/tracing/writer.py`；回归入口：`tests/unit/tracing/test_store.py` 与 `tests/unit/tracing/test_writer_lifecycle.py`。
 
-## 选择专家后提示无法启动
+## 选择专家后无法启动或被拒绝
 
-- **现象**：提示 `The selected expert could not be started`，但这条兜底提示本身不能区分启动拒绝与结果解析失败。
-- **排查**：检查 `start_subagent` 的工具结果及 `src/swe/agents/tool_guard_mixin.py` 的 `_selected_expert_tool_response`。AgentScope 将工具输出保存为文本块列表；其中 JSON 里的 `accepted`、`run_id` 和失败原因才能反映启动结果。等待和查询工具也使用相同格式。
-- **等待语义**：selected expert 只等待本次启动返回的 run ID；旧 run 的终态不会结束本次等待。只有读取到当前 run 的可信终态才汇总结果；身份或状态无法确认时不会改由 Main Agent 执行。等待触发 Hook 审批时，审批记录绑定原 run 和 session/chat，批准后恢复等待，不重新启动。
-- **状态无法确认**：检查当前 tenant/agent 的 `subagent_runs/<run_id>.json`、session/chat 归属、专家 worker 进程与对应 `swe.log`。若超时或停止后仍无法取得终态，先按 run ID 核实 worker 状态；不要把“未确认”当成已取消或已完成。
-- **大结果被误判或中断流**：`wait_selected_expert` 的完整控制响应须在输出预算压缩前单独缓存，并按 tool call ID 解析终态；展示和 memory 仍遵循输出预算，原文通过 artifact 恢复。不要跳过压缩：超过 1 MiB 的单个 SSE 事件会触发 `Stream frame exceeds replay capacity`，使后续回答无法提交。回归入口为 `tests/unit/agents/test_tool_output_budget_mixin.py`，覆盖 1,000 与 50,000 字节预算、完整终态解析及大结果后的 Console/replay 回答事件。
-- **迭代耗尽后汇总遗漏证据或超限**：`ReActAgent._summarizing()` 不提供工具，不能依赖 `read_file` 提示，也不能直接注入无界原文。校验 run ID 和终态后，复用主会话的 `get_swe_token_counter()`，按 UTF-8 字节数除以配置的 `token_count_estimate_divisor` 并四舍五入估算 token，结构化内容使用 `ensure_ascii=False`；按 `max_input_length` 扣除当前上下文及预留空间，超预算证据分块滚动归纳，再注入有界摘要。归纳调用不进入展示或 memory，预算不足时明确报告未完整汇总。`memory.add()` 须在清理 `finally` 内，覆盖 archive 写入异常和取消。回归入口为 `test_tool_free_summary_receives_complete_selected_expert_evidence` 与 `tests/unit/agents/utils/test_selected_expert_summary.py`。
-- **回归入口**：`tests/unit/subagents/test_react_agent_and_guard_integration.py` 的 `test_selected_expert_reads_actual_tool_result_blocks`。
-
-本文档只收录仓库中已经出现过、且有明确入口可追的高频报错。
+- 当前入口是“专家主执行准入”，不再有选择专家专用的启动工具。409 的 `detail.code` 区分 `expert_main_disabled`、`expert_unavailable`、`expert_binding_changed`，见 `src/swe/app/runner/expert_main_admission.py`。
+- 准备阶段失败抛 `ExpertMainPreparationError`（`src/swe/app/runner/expert_main.py`）；检查响应原因、当前 Chat 的 expert-binding revision，以及 Source 是否开启 `expert_as_main_enabled` / `subagent_expert_discovery_enabled`。
+- `start_subagent` 的 `accepted=true` 只代表创建了 Run；启动是否成功继续看 `status` 与 run JSON 的 errors，不能只看 accepted。
+- `Stream frame exceeds replay capacity` 是单个 SSE 事件超过 1 MiB 的独立问题，不要归因到专家准入。
+- 回归入口：`tests/unit/app/test_expert_main_preparation.py`、`tests/unit/app/test_expert_main_binding.py`、`tests/unit/routers/test_console_chat_expert_main.py`。
 
 ## 移除财富规划时提示 plan not found
 
@@ -83,11 +74,11 @@
 
 ## 财富规划看板在旧内核浏览器点击刷新不发请求
 
-- 排查入口：`Board/index.tsx` → `useBoardRefresh.ts` → `requestTimeout.ts` 的 `withBoardRequestTimeout()` → `store.ts` 的 `refreshPlans()`。
+- 排查入口：`console/src/pages/WealthWorkbench/Board/index.tsx` → `Board/useBoardRefresh.ts` → `Board/requestTimeout.ts` 的 `withBoardRequestTimeout()` → `console/src/pages/WealthWorkbench/store.ts` 的 `refreshPlans()`。
 - 已验证的兼容性缺陷：`requestTimeout.ts` 在调用请求回调前执行 `signal?.throwIfAborted()`；可选链只判断 signal 是否存在，不检查方法是否存在。缺少该方法时抛出 `TypeError: signal?.throwIfAborted is not a function`，请求回调调用次数为 0。该方法从 Chromium 100 开始支持，`vite.config.ts` 的 `target: "chrome80"` 不会为原生 Web API 补 polyfill。
 - 页面没有明显提示的原因：`useBoardRefresh()` 捕获异常并返回失败状态，但 Board 未使用其 `failed` 状态；刷新失败也不会触发后续统计强制更新。
 - 现场确认：在问题浏览器控制台执行 `typeof AbortSignal.prototype.throwIfAborted`，若为 `"undefined"` 则符合此缺陷；仍需核实现场版本与部署代码，不能仅凭 360 品牌认定内核版本。
-- 修复：`abortSignal.ts` 的 `throwIfRequestAborted()` 使用 `signal.aborted` 检查并抛出 `signal.reason ?? new DOMException("请求已取消", "AbortError")`，统一替换 `requestTimeout.ts`、`api.ts` 的 `requestPlan()` 请求前后及 `store.ts` 请求完成后的四处原生方法调用。回归覆盖方法缺失时正常刷新、已取消不发请求、缺少 reason 时的 AbortError 兜底及取消后的晚响应不覆盖规划。
+- 修复：`console/src/pages/WealthWorkbench/abortSignal.ts` 的 `throwIfRequestAborted()` 使用 `signal.aborted` 检查并抛出 `signal.reason ?? new DOMException("请求已取消", "AbortError")`，统一替换 `requestTimeout.ts`、`api.ts` 的 `requestPlan()` 请求前后及 `store.ts` 请求完成后的四处原生方法调用。回归覆盖方法缺失时正常刷新、已取消不发请求、缺少 reason 时的 AbortError 兜底及取消后的晚响应不覆盖规划。
 
 ## 财富规划看板“全部”混入不适用岗位的关注来源
 
@@ -147,7 +138,7 @@
 
 - [src/swe/app/crons/executor.py](../../src/swe/app/crons/executor.py)
 - [src/swe/app/runner/query_attempt.py](../../src/swe/app/runner/query_attempt.py)
-- [src/swe/app/crons/manager.py](../../src/swe/app/crons/manager.py)
+- 当前成功条件同时要求 `_has_agent_completed_output()`、`session_state_committed`、`persisted_assistant_message_count > 0` 与 `stream_returned`（`executor.py` 约 `:1833`）；只看 `assistant_message_count > 0` 会误判。
 
 ### 排查顺序
 
@@ -231,65 +222,19 @@
 
 ## submit_proposed_plan 报 items must not be empty
 
-### 症状
-
-- 模型调用 `submit_proposed_plan` 时工具执行失败
-- 常见报错为：
-  - `1 validation error for ProposedPlanCreate`
-  - `steps Value error, items must not be empty`
-- 入参中的 `steps`、`risks` 或 `verification` 使用空字符串分隔段落，例如 `["阶段一", "...", "", "阶段二"]`
-
-### 典型原因
-
-- 模型把 Markdown/文本计划里的空行保留成列表中的 `""` 或空白字符串
-- `ProposedPlanCreate` 会校验计划列表字段，历史实现曾把任意空白列表项视为硬错误
-- 这类空项通常只是展示分隔符，不代表一条真实计划步骤
-
-### 第一落点
-
-- [src/swe/app/plans/models.py](../../src/swe/app/plans/models.py)
-- 重点看 `ProposedPlanCreate._non_empty_text_list()` 是否先清理空白项，再校验剩余有效项
-- 对应回归测试：
-  - [tests/unit/app/plans/test_models.py](../../tests/unit/app/plans/test_models.py)
-
-### 第一阶段处理
-
-- 工具调用侧不要主动传入空字符串作为分隔符，阶段标题可以作为普通步骤保留
-- 后端模型层可以清理空白列表项，但清理后列表为空时仍必须报 `must not be empty`
-- 不要放宽 `title`、`summary` 或未知字段校验，避免前端/模型注入未声明语义
-
+- 先确认报错对象：当前 `submit_proposed_plan` 的签名是 `objective, completion_criteria, constraints, autonomy_boundary`（`src/swe/agents/tools/planning.py`），不再接收 `steps/risks/verification`。
+- 如果错误仍是 `ProposedPlanCreate` 的 `steps Value error, items must not be empty`，说明调用的是旧计划 API 或旧前端；`ProposedPlanCreate._non_empty_text_list()` 仍位于 `src/swe/app/plans/models.py`。
+- 当前工具对应的模型是 `GoalProposal`：检查 `completion_criteria` 是否为空，以及 `constraints` 是否为合法对象或 JSON 字符串。
+- 回归入口：`tests/unit/agents/tools/test_planning.py`、`tests/unit/app/plans/test_models.py`。
 ## submit_proposed_plan 报 Input should be a valid list
 
-### 症状
-
-- 模型调用 `submit_proposed_plan` 时工具执行失败
-- 常见报错为：
-  - `1 validation error for ProposedPlanCreate`
-  - `steps Input should be a valid list`
-- 入参中的 `steps`、`risks` 或 `verification` 是 JSON 字符串数组，例如 `"\n[\"阶段一\", \"阶段二\"]\n"`
-
-### 典型原因
-
-- 模型把工具参数里的数组再次序列化为 JSON 字符串
-- 工具 schema 如果只声明 `array`，部分模型仍可能把数组作为文本传入
-- `ProposedPlanCreate` 的领域字段仍是 `list[str]`，未做入口归一化时会在 Pydantic 列表类型校验处失败
-
-### 第一落点
-
-- [src/swe/agents/tools/planning.py](../../src/swe/agents/tools/planning.py)
-- 重点看 `submit_proposed_plan()` 的 `steps`、`risks`、`verification` 工具签名是否接受数组或 JSON 字符串数组
-- [src/swe/app/plans/models.py](../../src/swe/app/plans/models.py)
-- 重点看 `ProposedPlanCreate` 是否先把 JSON 字符串数组解码，再执行空白项清理和非空校验
-- 对应回归测试：
-  - [tests/unit/agents/tools/test_planning.py](../../tests/unit/agents/tools/test_planning.py)
-  - [tests/unit/app/plans/test_models.py](../../tests/unit/app/plans/test_models.py)
-
-### 第一阶段处理
-
-- 只兼容可解析为数组的 JSON 字符串，不把普通段落或 Markdown 文本自动拆成步骤
-- 解码后继续复用 `ProposedPlanCreate._non_empty_text_list()` 清理空白项，清理后为空仍报错
-- 不要把 `PlanReviewCard` 或持久化模型字段改成字符串，前端和存储协议仍统一使用 `list[str]`
-
+- 同上，先区分当前 `GoalProposal` 工具与旧 `ProposedPlanCreate` API。
+- 当前工具对 `completion_criteria` 调用 `_coerce_json_array`，对 `constraints` 字符串执行 `json.loads`；因此该错误更可能来自：
+  - `completion_criteria` 传入了无法解析为数组的普通文本；
+  - `constraints` 传入了非法 JSON；
+  - 旧计划 API 的 `steps/risks/verification` 字段。
+- 处理：让模型传数组或可解析的 JSON 字符串数组，不要把普通段落自动拆成步骤；`PlanReviewCard` 与持久化字段仍统一使用 `list[str]`。
+- 回归入口：`tests/unit/agents/tools/test_planning.py`、`tests/unit/app/plans/test_models.py`。
 ## ask_plan_clarification 报 str object has no attribute get
 
 ### 症状
@@ -463,19 +408,19 @@
 - 外层 `/console/chat` SSE 在长时间无事件期间没有发送心跳帧
 - 代理、Ingress 或客户端对 10 到 15 秒静默连接执行 idle timeout
 - 即使后端任务未失败，HTTP 流也会先被外层网络链路掐断
-- `streamable_http` MCP 如果走到默认 `httpx` timeout，可能在读阶段约 5 秒无新字节时先超时或触发中断链路
+- `streamable_http` MCP 的超时已在 `stateful_client.py` 显式配置；仍要核对是否小于外层代理的 idle timeout
 
 ### 第一落点
 
-- [src/swe/app/routers/console.py](/Users/shixiangyi/code/Swe/src/swe/app/routers/console.py)
+- [src/swe/app/routers/console.py](../../src/swe/app/routers/console.py)
 - 重点看 `post_console_chat()` 和 `_stream_with_keepalive()`
-- [src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
+- [src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
 - 重点看 `_create_mcp_client_with_headers()` 是否给 `streamable_http` MCP 显式配置 `httpx.Timeout`
 
 ### 第一阶段处理
 
 - 在 `/console/chat` 的 SSE 输出层补 comment 心跳，例如 `: keep-alive\n\n`
-- 心跳周期要小于最短代理 idle timeout，当前实现默认 5 秒
+- 心跳周期要小于最短代理 idle timeout，当前 `_CONSOLE_SSE_HEARTBEAT_SECONDS` 默认 15 秒
 - 响应头显式加 `X-Accel-Buffering: no`，避免代理缓冲导致心跳帧无法及时刷出
 
 ### 边界说明
@@ -493,17 +438,17 @@
 
 ### 典型原因
 
-- Console 请求经 `_resolve_raw_console_request_data()` 回读原始 JSON 后，`content_parts` 仍是 dict
+- Console 请求经 `_extract_content_parts_from_mapping()` 回读原始 JSON 后，`content_parts` 仍是 dict
 - `BaseChannel._apply_no_text_debounce()` 如果只按对象属性读取 `type/text`，会把 `{"type":"text","text":"..."}` 误判为无文本消息
 - 误判后消息被缓存到 `_pending_content_by_session`，`ConsoleChannel.stream_one()` 直接返回，`TaskTracker` producer 不会调用模型
 
 ### 第一落点
 
-- [src/swe/app/routers/console.py](/Users/shixiangyi/code/Swe/src/swe/app/routers/console.py)
-- 重点看 `_extract_session_and_payload()` 是否把前端 JSON content 传入 `native_payload["content_parts"]`
-- [src/swe/app/channels/base.py](/Users/shixiangyi/code/Swe/src/swe/app/channels/base.py)
+- [src/swe/app/routers/console.py](../../src/swe/app/routers/console.py)
+- 重点看 `_extract_session_and_payload()` / `_extract_content_parts_from_mapping()` 是否把前端 JSON content 传入 `native_payload["content_parts"]`
+- [src/swe/app/channels/base.py](../../src/swe/app/channels/base.py)
 - 重点看 `_content_has_text()`、`_content_has_audio()` 和 `_apply_no_text_debounce()` 是否同时兼容 runtime Content 对象与 dict
-- [src/swe/app/channels/console/channel.py](/Users/shixiangyi/code/Swe/src/swe/app/channels/console/channel.py)
+- [src/swe/app/channels/console/channel.py](../../src/swe/app/channels/console/channel.py)
 - 重点看 `stream_one()` 是否在 debounce 后继续构造 `AgentRequest`
 
 ### 第一阶段处理
@@ -536,20 +481,20 @@
 
 ### 第一落点
 
-- [src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
+- [src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
 - 重点看 `_emit_stop_hook_if_needed()` 写入 STOP hook additionalContext 时是否继续保留 `role="system"`
-- [src/swe/agents/model_factory.py](/Users/shixiangyi/code/Swe/src/swe/agents/model_factory.py)
+- [src/swe/agents/model_factory.py](../../src/swe/agents/model_factory.py)
 - 重点看 OpenAI / Anthropic formatter 是否保留 hook 前缀 `system`，并保持 accepted plan tool exchange 配对
-- [src/swe/providers/openai_chat_model_compat.py](/Users/shixiangyi/code/Swe/src/swe/providers/openai_chat_model_compat.py)
+- [src/swe/providers/openai_chat_model_compat.py](../../src/swe/providers/openai_chat_model_compat.py)
 - 重点看 Provider 层是否还保留 `developer -> user` 降级重试
-- [src/swe/agents/tool_guard_mixin.py](/Users/shixiangyi/code/Swe/src/swe/agents/tool_guard_mixin.py)
+- [src/swe/agents/tool_guard_mixin.py](../../src/swe/agents/tool_guard_mixin.py)
 - 重点看 `_record_tool_hook_result()` 是否同样写入 `role="system"` 的 hook additionalContext
-- [src/swe/agents/react_agent.py](/Users/shixiangyi/code/Swe/src/swe/agents/react_agent.py)
+- [src/swe/agents/react_agent.py](../../src/swe/agents/react_agent.py)
 - 重点看 `_build_accepted_plan_tool_exchange()` 和 `_reasoning()` 是否把 accepted plan 作为内部 tool exchange 注入当前轮次
 - 对应测试：
-  - [tests/unit/app/test_runner_hook_runtime.py](/Users/shixiangyi/code/Swe/tests/unit/app/test_runner_hook_runtime.py)
-  - [tests/unit/agents/test_model_factory_tenant.py](/Users/shixiangyi/code/Swe/tests/unit/agents/test_model_factory_tenant.py)
-  - [tests/unit/providers/test_openai_stream_toolcall_compat.py](/Users/shixiangyi/code/Swe/tests/unit/providers/test_openai_stream_toolcall_compat.py)
+  - [tests/unit/app/test_runner_hook_runtime.py](../../tests/unit/app/test_runner_hook_runtime.py)
+  - [tests/unit/agents/test_model_factory_tenant.py](../../tests/unit/agents/test_model_factory_tenant.py)
+  - [tests/unit/providers/test_openai_stream_toolcall_compat.py](../../tests/unit/providers/test_openai_stream_toolcall_compat.py)
 
 ### 第一阶段处理
 
@@ -579,13 +524,13 @@
 
 ### 第一落点
 
-- [src/swe/app/runner/session.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/session.py)
+- [src/swe/app/runner/session.py](../../src/swe/app/runner/session.py)
 - 重点看 `load_session_state()` 是否在调用底层 `load_state_dict()` 前把 legacy `developer` 单向迁移成 `system`
-- [src/swe/agents/hook_runtime/messages.py](/Users/shixiangyi/code/Swe/src/swe/agents/hook_runtime/messages.py)
+- [src/swe/agents/hook_runtime/messages.py](../../src/swe/agents/hook_runtime/messages.py)
 - 重点看 hook 附加上下文是否仍通过 helper 生成标准 `system` 消息
 - 对应回归测试：
-  - [tests/unit/app/test_session.py](/Users/shixiangyi/code/Swe/tests/unit/app/test_session.py)
-  - [tests/unit/app/test_runner_hook_runtime.py](/Users/shixiangyi/code/Swe/tests/unit/app/test_runner_hook_runtime.py)
+  - [tests/unit/app/test_session.py](../../tests/unit/app/test_session.py)
+  - [tests/unit/app/test_runner_hook_runtime.py](../../tests/unit/app/test_runner_hook_runtime.py)
 
 ### 第一阶段处理
 
@@ -613,13 +558,13 @@
 
 ### 第一落点
 
-- [src/swe/app/runner/api.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/api.py)
+- [src/swe/app/runner/api.py](../../src/swe/app/runner/api.py)
 - 重点看 `_messages_from_memory_state()` 是否在 `load_state_dict()` 前调用 session 的 role 兼容逻辑
-- [src/swe/app/runner/utils.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/utils.py)
+- [src/swe/app/runner/utils.py](../../src/swe/app/runner/utils.py)
 - 重点看 `agentscope_msg_to_message()` 是否最终只暴露 `system/user/assistant/tool`
 - 对应回归测试：
-  - [tests/unit/app/test_chat_api_message_timestamp.py](/Users/shixiangyi/code/Swe/tests/unit/app/test_chat_api_message_timestamp.py)
-  - [tests/unit/routers/test_tracing_chats_api.py](/Users/shixiangyi/code/Swe/tests/unit/routers/test_tracing_chats_api.py)
+  - [tests/unit/app/test_chat_api_message_timestamp.py](../../tests/unit/app/test_chat_api_message_timestamp.py)
+  - [tests/unit/routers/test_tracing_chats_api.py](../../tests/unit/routers/test_tracing_chats_api.py)
 
 ### 第一阶段处理
 
@@ -646,13 +591,13 @@
 
 ### 第一落点
 
-- [src/swe/agents/react_agent.py](/Users/shixiangyi/code/Swe/src/swe/agents/react_agent.py)
+- [src/swe/agents/react_agent.py](../../src/swe/agents/react_agent.py)
 - 重点看 `_build_accepted_plan_tool_exchange()` 是否校验 `accepted_plan_source`、`plan_mode_enabled` 并生成稳定 call id
-- [src/swe/agents/model_factory.py](/Users/shixiangyi/code/Swe/src/swe/agents/model_factory.py)
+- [src/swe/agents/model_factory.py](../../src/swe/agents/model_factory.py)
 - 重点看 OpenAI / Anthropic formatter 是否保留该内部 exchange 的顺序和关联 id
 - 对应回归测试：
-  - [tests/unit/app/test_task_progress_switch.py](/Users/shixiangyi/code/Swe/tests/unit/app/test_task_progress_switch.py)
-  - [tests/unit/agents/test_model_factory_tenant.py](/Users/shixiangyi/code/Swe/tests/unit/agents/test_model_factory_tenant.py)
+  - [tests/unit/app/test_task_progress_switch.py](../../tests/unit/app/test_task_progress_switch.py)
+  - [tests/unit/agents/test_model_factory_tenant.py](../../tests/unit/agents/test_model_factory_tenant.py)
 
 ### 第一阶段处理
 
@@ -676,11 +621,11 @@
 
 ### 第一落点
 
-- [src/swe/app/routers/console.py](/Users/shixiangyi/code/Swe/src/swe/app/routers/console.py)
+- [src/swe/app/routers/console.py](../../src/swe/app/routers/console.py)
 - 重点看 `_attach_reconnect_queue()` 对 `session_id`、`chat.id` 和 `TaskTracker.attach()` 的处理
-- [src/swe/app/runner/task_tracker.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/task_tracker.py)
+- [src/swe/app/runner/task_tracker.py](../../src/swe/app/runner/task_tracker.py)
 - 重点看 run_key 是否使用 `ChatSpec.id`
-- [console/src/pages/Chat/sessionApi/index.ts](/Users/shixiangyi/code/Swe/console/src/pages/Chat/sessionApi/index.ts)
+- [console/src/pages/Chat/sessionApi/index.ts](../../console/src/pages/Chat/sessionApi/index.ts)
 - 重点看本地时间戳 session 与真实 `chat.id` 的映射
 
 ### 第一阶段处理
@@ -701,18 +646,18 @@
 
 - 前端流式请求存在客户端侧绝对超时，超时后 abort fetch，外层 agent 可能把它解释为用户中断
 - 前端 abort 没有区分 `detach`、`stop` 和 `timeout`，切换会话等纯断流动作可能与停止任务混淆
-- `TaskTracker.get_status()` 只看 producer task 是否 `done()`，当 stop/timeout 已发出但 producer 仍在 `finally` 清理时会继续返回 `running`
+- Chat 状态当前来自 `workspace.answer_turn_coordinator`（`src/swe/app/runner/api.py` 读取），`task_tracker.py` 已无 `get_status()` / `request_stop()` / `mark_stopping()`；stop/timeout 发出后 coordinator 仍可能报告 running
 - 旧 producer 的 `finally` 如果无条件删除 `_runs[chat_id]`，可能误删同一 chat 后续新 run 的状态
 
 ### 第一落点
 
-- [console/src/pages/Chat/index.tsx](/Users/shixiangyi/code/Swe/console/src/pages/Chat/index.tsx)
+- [console/src/pages/Chat/index.tsx](../../console/src/pages/Chat/index.tsx)
 - 重点看 `/console/chat` fetch、`createTimedAbortSignal()` 和 stop 调用
-- [console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx](/Users/shixiangyi/code/Swe/console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx)
+- [console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx](../../console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx)
 - 重点看 `cancelActiveRequest()` 是否传递真实 `chat_id`
-- [src/swe/app/runner/task_tracker.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/task_tracker.py)
-- 重点看 `request_stop()`、`mark_stopping()`、`get_status()` 和 producer `finally`
-- [src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
+- [src/swe/app/runner/task_tracker.py](../../src/swe/app/runner/task_tracker.py)
+- 重点看 producer `finally` 与 `turn_lifecycle.py` 的终止收口
+- [src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
 - 重点看 `_enforce_query_timeout()` 是否在 interrupt 前把 run 标为 `stopping`
 
 ### 第一阶段处理
@@ -746,8 +691,8 @@
 
 ### 第一落点
 
-- [src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
-- 重点看 `_stream_completion_lifecycle()` 的 Stop 预算耗尽分支，以及 `_save_regular_session_state()` 保存前 memory 中是否包含同一条提示
+- [src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
+- 重点看 `_stream_completion_lifecycle()`（`runner.py`）与其委托的 `src/swe/app/runner/turn_lifecycle.py` 中 Stop 预算耗尽分支（约 `:738` / `:780`），以及保存前 memory 是否包含同一条提示
 
 ### 第一阶段处理
 
@@ -770,15 +715,15 @@
 
 ### 第一落点
 
-- [console/src/api/authHeaders.ts](/Users/shixiangyi/code/Swe/console/src/api/authHeaders.ts)
+- [console/src/api/authHeaders.ts](../../console/src/api/authHeaders.ts)
 - 重点看 `isSuperManager -> admin`、`manager -> manager` 的头映射是否存在
-- [console/src/pages/SystemConfigPage/index.tsx](/Users/shixiangyi/code/Swe/console/src/pages/SystemConfigPage/index.tsx)
+- [console/src/pages/SystemConfigPage/index.tsx](../../console/src/pages/SystemConfigPage/index.tsx)
 - 重点看保存/删除成功后是否调用 `loadEffectiveConfig(activeSourceId)`
-- [src/swe/app/source_system_config/router.py](/Users/shixiangyi/code/Swe/src/swe/app/source_system_config/router.py)
+- [src/swe/app/source_system_config/router.py](../../src/swe/app/source_system_config/router.py)
 - 重点看 `/api/source-system-config/current` 是否只从 `request.state.source_id` 取目标 source，且仍要求 manager/admin
-- [src/swe/agents/react_agent.py](/Users/shixiangyi/code/Swe/src/swe/agents/react_agent.py)
-- [src/swe/agents/tools/update_task_progress.py](/Users/shixiangyi/code/Swe/src/swe/agents/tools/update_task_progress.py)
-- [src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
+- [src/swe/agents/react_agent.py](../../src/swe/agents/react_agent.py)
+- [src/swe/agents/tools/update_task_progress.py](../../src/swe/agents/tools/update_task_progress.py)
+- [src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
 - 重点看 prompt、tool、stream 三段是否都走了 `chat_task_progress_enabled` 判定
 
 ### 第一阶段处理
@@ -806,9 +751,9 @@
 
 ### 第一落点
 
-- [src/swe/app/workspace/tenant_initializer.py](/Users/shixiangyi/code/Swe/src/swe/app/workspace/tenant_initializer.py)
+- [src/swe/app/workspace/tenant_initializer.py](../../src/swe/app/workspace/tenant_initializer.py)
 - 重点看 `ensure_default_workspace_scaffold()` 是否遵循“优先复制模板，没有模板再按 tenant root config 合成 fallback agent.json”
-- [src/swe/app/migration.py](/Users/shixiangyi/code/Swe/src/swe/app/migration.py)
+- [src/swe/app/migration.py](../../src/swe/app/migration.py)
 - 重点看 `ensure_default_agent_exists()` / `_do_ensure_default_agent()` 只负责最小 bootstrap，不要误以为它会补齐 workspace 级 `agent.json`
 
 ### 第一阶段处理
@@ -834,7 +779,7 @@
 
 ### 第一落点
 
-- [monitor/src/monitor/app/services/subtask/query_service.py](/Users/shixiangyi/code/Swe/monitor/src/monitor/app/services/subtask/query_service.py)
+- [monitor/src/monitor/app/services/subtask/query_service.py](../../monitor/src/monitor/app/services/subtask/query_service.py)
 - 重点看成功子任务查询是否按 `trace_id + task_type`（`list`）及 `trace_id + custuid`（`plan`）去重，并优先保留最新子任务
 
 ## Cron 模型失败但执行记录显示成功
@@ -852,6 +797,7 @@
 - `not-allowed`：检查浏览器站点麦克风权限及宿主 Permissions Policy；`audio-capture`：检查麦克风连接/占用；`network`：检查浏览器识别服务网络，不要修改录音白名单或录音服务配置来修复短听写。
 - 语音识别跟随界面语言，不能使用当前仍为 `en` 的 HTML 根语言推断中文识别参数。实时结果只作预览，停止后追加草稿且不发送；取消或识别失败保留原草稿。
 - 本地回归：`cd console && npm run test:run -- src/components/agentscope-chat/Sender/useSpeech.test.tsx`。浏览器 QA 的合成音频/模拟识别验证 UI 与生命周期，不能替代目标浏览器和部署网络上的真实语音服务联调。
+
 ## 分享工具栏空状态错位
 
 - 入口：`console/src/pages/Chat/components/ChatActionGroup/index.tsx` 和同目录 `index.module.less`。
@@ -896,17 +842,16 @@
 
 - **现象**：表头文字换行到不同列，推送客户数、排序和删除按钮掉到下一行，任务周期与执行频率重叠。
 - **典型来源**：`console/src/pages/WealthWorkbench/index.module.less` 的表头和数据行曾使用 `grid-template-columns: subgrid`；Chromium 从 117 才支持该值，客户常用的 108 内核也不支持。忽略该声明后会暴露之前的六列布局。
-- **处理**：移除 subgrid，表头和各行使用普通 Grid。当前布局为场景/方向、执行周期、督办策略、客户数、操作五列；组内各配置行的控件横向排列，任务周期的日期范围与按钮同排，执行频率的附加控件在按钮下一行，督办策略内控件保持横向排列；超宽时只滚动对应配置行，不撑宽整表；窄屏切换分组布局。拖动、上移和下移入口已移除；不要恢复旧的整表 nowrap 和固定最小表宽。新字段存储规则见 [监控配置维护记录](wealth-scene-monitoring.md)。
+- **处理**：移除 subgrid，表头和各行使用普通 Grid。当前布局为场景/方向、执行周期、督办策略、客户数、操作五列；组内各配置行的控件横向排列，任务周期的日期范围与按钮同排，执行频率的附加控件在按钮下一行，督办策略内控件保持横向排列；超宽时只滚动对应配置行，不撑宽整表；窄屏切换分组布局。拖动、上移和下移入口已移除；不要恢复旧的整表 nowrap 和固定最小表宽。新字段存储规则见 `console/src/pages/WealthWorkbench/COMPATIBILITY.md`。
 - **周期自定义后遮挡频率列**：App 的 ConfigProvider 使用 `prefixCls="swe"`，只匹配 `.ant-picker` 的日期框尺寸规则在正式页面不会生效，日期框会越过周期列边界。通过 `.taskDatePicker` 自有类名控制宽度、高度和输入字体，避免依赖组件前缀；验证同时覆盖 `swe` 与 `ant`，并使用正式 ConfigProvider、主题和全局样式。只挂裸页面的模拟验证不能代表正式尺寸。
 - **其他检查**：顶栏和 Toast 的 inset 改用常规定位；焦点提示改用 :focus；min-inline-size 和 border-block-color 改用常规宽度及上下边框。`clamp()`、普通 Grid 已兼容 Chromium 80，保留；Flex gap 在 80–83 不支持，按用户确认暂不整改。Popover 和请求取消 API 已有能力检测或兼容处理。
 - **验证**：普通/自定义周期、多条不同排程、长场景名、客户数、排序、删除、空状态，及 1280、1440、1920 宽度与头部隐藏场景。真实内核版本和极速/兼容模式仍需在目标环境确认；仅修改 User-Agent 不能模拟 CSS 支持能力。完整边界见 [财富工作台兼容性记录](../../console/src/pages/WealthWorkbench/COMPATIBILITY.md)。
 
-## MySQL 会话 publication 结果未知后 Session 长时间 busy
+## Conversation commit outcome is unknown
 
-- `UnknownCommit` 不代表事务回滚，也不能通过 lease 过期断言旧 Pod 已死亡。始终保留原 `operation_key`、publication 行和 NAS 正文。
-- 本进程请求已结束且 source、续约任务和 NAS worker 已收敛时，Runner 用原 operation 对账：durable prepared 复用完整提交校验；已提交 admission/语义边界从完整恢复根提交 interrupted；未发布准入用原 key 的 aborted tombstone 拒绝并清理 reserved 槽。
-- 预留行缺失时，仅当保留原 `PublicationRequest` 元数据或原准入参数，才参与同 key 的唯一键竞争。缺少原身份/CAS 基线、主库不可达、正文损坏或跨进程 owner 退出证据不足时保持 unavailable/busy，不猜 revision/epoch、不重跑模型或工具。
-- 排查入口：`conversation_storage/runner_integration.py:IndexedQuery`、`execution.py`、`publications.py:reconcile`；回归入口：`tests/integrated/conversation_storage/test_runner_integration_mysql.py`。恢复根必须保留未知顶层模块与 managed cron receipts。
+- `Conversation commit outcome is unknown`（`src/swe/app/conversation_storage/errors.py`）表示提交结果未知，不代表事务已回滚；不要通过 lease 过期断言旧 Pod 已死亡，也不要直接重试成新写入。
+- 保留原 `operation_key` 与 `pending_operation`（`src/swe/app/runner/query_attempt.py`），先按原 operation 对账，再决定继续或终止。
+- 旧 `publication.py` / `runner_integration.py` 的 reconcile 叙述与当前代码不符；当前元数据写入见 `src/swe/app/conversation_storage/metadata_repository.py`。
 
 ## 客户名单调整列顺序后，右侧固定列互相遮挡
 
@@ -917,8 +862,8 @@
 
 ## 客户指标取消百分比列宽后，指标挤成单列
 
-- **原因**：`customerMetrics` 曾使用 `contain: inline-size`，阻止指标内容参与表格的自动列宽计算；单独把26%改为auto会让多指标和单指标使用相同的最小尺寸提示。
-- **处理**：客户指标列使用auto列宽，保留84px的最低可读宽度；取消区域的inline-size隔离，内部改为可换行Flex，指标块保持125px，区域上限395px。内容数量参与表格的固有尺寸计算，长文字仍在指标块内省略并通过Tooltip显示。
+- **当前规则**：`.customerMetrics` 为 `min-width: 260px; max-width: 395px`，`.metricsCol` 为 `min-width: 286px`（`console/src/pages/WealthWorkbench/index.module.less`）；仓库中已无 `contain: inline-size`，也没有 84px 最低可读宽度。
+- **处理**：客户指标列使用 auto 列宽，内部改为可换行 Flex，指标块保持 125px；内容数量参与表格固有尺寸计算，长文字在指标块内省略并通过 Tooltip 显示。
 - **验证**：检查空指标、1项、6项、超过6项、超长标签与数值；覆盖今日、待触达、已完成及1920/1440/1280宽度，确认展开收起可用、指标不超出单元格、经营方案与执行操作不重叠。
 
 
@@ -930,66 +875,28 @@
 - **前端**：工作台只上报洞察 `insight`、电访 `phone`，不传 `file_url`；客户 ID 使用 `custUid`，来源为 `WP_AGENT_WORKSPACE_TASK_LIST` / `WP`，运行时 API 补齐操作者与机构信息。
 - **回归入口**：`tests/unit/app/test_html_preview_clicks.py`、`console/src/pages/WealthWorkbench/Tasks/groupTables.test.tsx`、`console/src/api/modules/htmlPreviewEvents.test.ts`。先部署允许省略字段的后端，再部署工作台前端。
 
-## 会话迁移全局审计发现的恢复与规模边界（尚未修复）
-
-- `restore requires an empty metadata target`：当前 backup 按单 workspace scope 捕获，但 restore 要求七表整体为空；首个 scope 恢复后不能继续恢复第二个 scope。不要删除已恢复数据重试，也不要直接去掉空表保护；需要完整的多 scope 聚合恢复能力。
-- `publication pins require bounded positive integer IDs`：先检查去重后的 publication 引用数是否超过 4096。`projection_publication._existing` 和 `projection_references.snapshot_projection` 当前没有对整个集合分批 pin，长期 Session/Cron 历史可能触发；不是数据库连接错误，不应删历史规避。
-- `conversation-storage export --apply` 在旧冻结源路径报 ENOENT：当前 CLI 在导出前仍重扫原 inventory，即使一致性 backup 自足也会被阻断。保留备份和原源，不以空目录或修改成功标记绕过核验。
-- 这三项是 `858fc4d65` 基线的已确认问题，本次仅记录审计，未修复。复现、修复方向及验收范围见[全局审计](../../docs/superpowers/reports/2026-11-01-conversation-global-review.md)。
-
-
 ## MySQL/NAS 会话有归档，但运营看板没有加载入口
 
-- **原因**：旧 Tracing SQL 路由调用 `HistoryStore.tracing_view`，只取 memory/task，缺少 error/anchor、Chat metadata 和归档 boundary，导致详情 `archive.has_more=false`。
-- **处理**：SQL 详情改为目标 workspace 的 `current`，归档显式调用 `archive_page`；两者共享 chat/user/source/agent 对象校验回调。首次 metadata hydrate 也经过存储错误包装，故障明确返回 503，不回退文件历史。
-- **排查入口**：`src/swe/app/routers/tracing.py`，先检查详情的 `chat`、`archive.has_more/boundaries`，再检查 history 请求及其 cursor；页级 `has_more` 与详情归档可用性含义不同。
-- **回归入口**：`tests/unit/routers/test_tracing_chat_history_parity.py`、`tests/integrated/conversation_storage/test_api_mysql.py` 和 `ReadOnlySessionChat.archive.test.tsx`。本地替身测试不能替代真实 SQL/NAS 验收，见[修复报告](../../docs/superpowers/reports/2026-11-04-tracing-history-parity-fix.md)。
-
-
-### 共享 Session reset 与并发删除授权
-
-历史正文 pin 只保护物理数据，在线历史返回前还须核对 Session.context_epoch；仅核对发起读取的 Chat 版本会漏掉另一 Chat 的 reset。删除授权时读取的归属必须传到持有 Chat 行锁的 tombstone 事务内重验，候选查询后的 Session 关联检查不能覆盖授权到候选查询之间的合法所有权转移。参见 `docs/superpowers/reports/2026-11-11-conversation-storage-fix-and-crud-review.md`。
-
-
-## 会话迁移验证在合法 8MiB 源文件上报 multi-read exceeds byte budget
-
-- 现象：原始保留文件正好 8MiB，inventory 与 publication 成功，验证合读 artifact metadata 和正文时失败。
-- 原因：单 extent 的 8MiB 限制被误用为 metadata 加正文的合计限制。
-- 处理：`migration/verify.py` 的 `_read_extents()` 最多合读两个 extent，预算取自当前 bundle reader 的单 extent 上限；共享 IO、单次打开/索引及文件状态复查仍有效。
-- 回归：`test_migration_verify_extents.py` 覆盖直接、共享 IO 和预取证据路径的正文加 metadata，以及超过两个 extent 的数量限制。
-
-## 会话迁移报 one message exceeds the message block byte limit
-
-- 现象：旧 Session 或归档中存在超过 8MiB 的合法单条消息，`migrate --apply` 在消息分块阶段失败。
-- 原因：8MiB 曾被同时用作常规打包目标、单消息硬上限和线上正文读取上限；一个消息没有可继续拆分的位置，因此不能被普通批次切分器拆开。
-- 当前规则：8MiB 只作为批次目标。超限消息单独形成一个消息块，`sessions/` 与 `dialog/` 源文件按 bundle 容器上限 256MiB 读取；线上 bundle reader 和 fast verify 也按实际 extent 字节读取。旧 artifact 保留、原地身份证据、share 单文件和 bounded runtime prefetch 不再保留 8MiB 门禁；`chats.json` registry 仍使用独立 reader 限制。
-- 回归：`test_message_bundle.py::test_single_message_larger_than_target_is_kept_as_a_singleton`、`test_bundle.py::test_online_store_reads_a_large_single_message_block`，以及使用 9MiB Session 消息跑通 import/resume/verify/finalize 的 `test_v3_migration_mysql.py`。
+- **排查入口**：`src/swe/app/routers/tracing.py`。当前使用 `_archive_page` 与 `_build_chat_history`，不再调用已删除的 `HistoryStore.tracing_view`。
+- **顺序**：先检查详情的 `chat`、`archive.has_more/boundaries`，再检查 history 请求及其 cursor；页级 `has_more` 与详情归档可用性含义不同。
+- **回归入口**：`tests/unit/routers/test_tracing_chat_history_parity.py` 与 `ReadOnlySessionChat.archive.test.tsx`；旧的 `tests/integrated/conversation_storage/test_api_mysql.py` 已不存在。
+- 本地替身测试不能替代真实 SQL/NAS 验收。
 
 ## 会话迁移输入范围与容量限制
 
-- 输入范围采用明确包含规则：`chats.json`、`sessions/`、`dialog/`（或清单明确配置的对应入口），以及审核过的 `session_paths` 文件和对应 generation ledger。附件、代码、技能目录不递归枚举、不计入 `inventoried_source_bytes`；分享按记录指定路径读取。
-- v3 扫描不再为每个 workspace 另设内存额度，也不再以 `memory allowance / 16` 预先拒绝大 workspace。`CS_RESOURCES` 仍提供全局解析与 IO 预算；文件类型、符号链接、bundle 大小和越界检查保持不变。
-- `sessions/`、`dialog/` 中承载消息的文件使用 bundle 的 256MiB 容器上限；`chats.json` 等 registry 文件继续使用 8MiB reader 限制。单个超过 8MiB 的消息独占消息块，不会静默截断或要求人工拆 Session。
-- share 的单文件 8MiB 门禁已删除。旧冻结模式仍对所有 share snapshot 的合计大小执行 `memory_bytes / 64` 的解析预算，并限制数量为 `memory_bytes / 16384`；`manifest-v1` 源隔离流程跳过这项聚合预检。
-- 排查 `MigrationCapacityError` 时先看实际文件类型、累计字节、条目和 spool 限制，不应只提高 workers 或内存参数。
-- 容量、文件清单、只读检查和源变化检查应使用同一范围；配置证据父目录仅浅检查。未映射的 Session/ledger/归档仍需阻断，不能通过删除数据或手改成功状态绕过。
-- 正常 v3 迁移只解析 registered workspace 一次，不再生成或复核 whole-source fingerprint，也不在完成前重跑完整 inventory。已有 `freshness_protocol` 的 `chats.json` mtime 检查和明确 source 边界的正常解析校验仍保留。
-- 入口：`migration/source_inputs.py`、`inventory_parallel.spool_workspaces`、`inventory._source_files`、`inventory_v3.inventory_discovery`；操作说明见[并行迁移补充](../../docs/superpowers/plans/2026-11-12-conversation-parallel-migration-operations.md)。
+- 输入范围采用明确包含规则：`chats.json`、`sessions/`、`dialog/` 及审核过的 `session_paths` 文件和对应 generation ledger；附件、代码、技能目录不递归枚举、不计入 `inventoried_source_bytes`。
+- 触发 `MigrationCapacityError` 时先看实际文件类型、累计字节、条目和 spool 限制，不要只提高 workers 或内存参数（`conversation_storage/migration/source_inputs.py`）。
+- 未映射的 Session/ledger/归档仍须阻断，不能通过删除数据或手改成功状态绕过。
+- 旧 `inventory_parallel` / `inventory_v3` / bundle 256MiB 规则已删除；迁移步骤见 [conversation-metadata-migration.md](conversation-metadata-migration.md)。
 
 ## MySQL 单次操作超过 30 秒会报错
 
 - `tests/integrated/conversation_storage/conftest.py` 把集成 fixture 的 `read_timeout`、`write_timeout` 设为 30 秒；这不是生产默认值。
 - 生产 `DatabaseConfig` 默认两者均为 600 秒，可分别用 `SWE_DB_READ_TIMEOUT`、`SWE_DB_WRITE_TIMEOUT` 调整。单次 database facade 操作超过期限会抛 `TimeoutError("Database operation timed out")`。
-- 写事务超时只说明当前等待被客户端终止，最终提交结果可能未知。保留原 `operation_key` 和 prepared publication，先对账再续跑，不能把超时直接重试成新写入。
+- 写事务超时只说明当前等待被客户端终止，最终提交结果可能未知。保留原 `operation_key` 与未决写入记录，先对账再续跑，不能把超时直接重试成新写入。
 - 远端 MySQL 返回 `InterfaceError 2013` 或握手重置时属于连接中断，不等于 SQL timeout；先确认 `SELECT 1` 和连接池恢复，再评估是否在同一 manifest 重跑。
 
 ## Agent 报 session execution is not active
 
 - 若堆栈指向 `stream_admission` 的 `terminal_turn_status`，检查会话提交后提前关闭、观测收尾再读取状态的顺序；会话内容可能已经保存，但定时任务会因收尾异常显示失败。
 - 当前实现关闭事务时保留 turn 状态供收尾使用。核对实际业务操作与通知结果后再决定是否重跑，避免重复执行。
-
-## 会话迁移 fast verify 报消息批次或正文证据不匹配
-
-- fast verify 按 manifest 中的 Session 身份核对消息 publication 归属、连续范围、恢复目录、`history_high` 和恢复 publication 中的 `message_body_hashes`；artifact 或 Turn 路径中的 `/messages:` 不作为消息批次。
-- 缺少尾批、跨 Session 引用、正文被替换或恢复证据缺失都会阻止 fast verify。保留原始 manifest 和 bundle，先检查 Session 归属、恢复 publication 与源快照，不能手改校验状态。
-- 在引入正文摘要前生成的恢复 publication 不含该证据，无法通过新版 fast verify；应基于保留的源快照重新导入，或按现有完整验证及迁移操作流程处理。
