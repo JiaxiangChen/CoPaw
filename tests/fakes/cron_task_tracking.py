@@ -8,7 +8,7 @@ from tests.unit.scheduler.test_managed_cron_queries import QueryDatabase
 
 class TrackingDatabase(QueryDatabase):
     def __init__(self):
-        super().__init__()
+        super().__init__(include_execution_runs=False)
         self.conn.create_function("JSON_UNQUOTE", 1, lambda value: value)
         self.conn.create_function(
             "CONCAT",

@@ -182,6 +182,23 @@ it("失败悬浮同时包含北京时间和完整错误", async () => {
   expect(tip).toHaveTextContent("workflow sapId does not match target user");
 });
 
+it("较新的依赖跳过显示原因和北京时间，运行中仍优先展示", async () => {
+  const record = {
+    ...job("ordinary", false),
+    dependency_skipped_at: "2026-11-03T01:03:00+00:00",
+    state: { last_status: "success", last_run_at: "2026-11-03T01:02:00" },
+  } as ManagedJob;
+  const result = column("last_status");
+  const { rerender } = render(<>{result.render?.(null, record, 0)}</>);
+  fireEvent.mouseEnter(screen.getByText("已跳过"));
+  const tooltip = await screen.findByRole("tooltip");
+  expect(tooltip).toHaveTextContent("跳过时间：2026-11-03 09:03:00");
+  expect(tooltip).toHaveTextContent("跳过原因：任务依赖未就绪");
+  const running = { ...record, task: { is_running: true } } as ManagedJob;
+  rerender(<>{result.render?.(null, running, 0)}</>);
+  expect(screen.getByText("运行中")).toBeVisible();
+});
+
 it("同一列展示可执行日期和执行时间，未配置日期时显示不限日期段", () => {
   const record = {
     ...job("ordinary", false),

@@ -14,7 +14,7 @@ from tests.unit.scheduler.test_managed_cron_queries import QueryDatabase
 
 class ManagementDatabase(QueryDatabase):
     def __init__(self):
-        super().__init__()
+        super().__init__(include_execution_runs=False)
         self.conn.isolation_level = None
         self.lock = asyncio.Lock()
         for table, columns in {
