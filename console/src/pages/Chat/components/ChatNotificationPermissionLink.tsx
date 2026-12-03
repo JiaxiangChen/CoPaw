@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "antd";
+import { Bell } from "lucide-react";
 import { useHref } from "react-router-dom";
 import {
   CHAT_NOTIFICATION_PERMISSION_PATH,
@@ -26,13 +27,14 @@ export default function ChatNotificationPermissionLink() {
     <Button
       type="link"
       size="small"
+      icon={<Bell size={14} strokeWidth={1.75} aria-hidden="true" />}
       href={href}
       target="_blank"
       rel="noopener noreferrer"
     >
       {permission === "denied" && window.self === window.top
         ? "查看通知设置"
-        : "允许浏览器通知"}
+        : "开启回复提醒"}
     </Button>
   );
 }

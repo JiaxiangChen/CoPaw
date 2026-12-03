@@ -40,7 +40,7 @@ export default function CollapsedToolbar({
         <div className="collapsed-toolbar-icons">
           {/* New Chat */}
           <Tooltip
-            title="新建聊天"
+            title="新建会话"
             placement="right"
             mouseEnterDelay={0.3}
             overlayStyle={{ pointerEvents: "none" }}
@@ -49,7 +49,7 @@ export default function CollapsedToolbar({
               className="collapsed-toolbar-icon-btn"
               onClick={handleNewChat}
               type="button"
-              aria-label="新建聊天"
+              aria-label="新建会话"
             >
               <NewChatIcon active={false} />
             </button>
