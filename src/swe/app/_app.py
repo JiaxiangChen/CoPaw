@@ -334,7 +334,7 @@ async def _initialize_database_connection() -> Any | None:
 
 
 async def _initialize_agent_observability_storage(app: FastAPI) -> None:
-    """Connect the separately configured observability database if available."""
+    """Start the observability pool using the application database settings."""
     from ..observability.db_config import get_observability_database_config
     from ..observability.store import ObservabilityStore
 
@@ -844,7 +844,7 @@ async def _shutdown_lifespan_resources_impl(
     transient_cleanup = await _stop_lifespan_background_services(app)
 
     await _stop_lifespan_tracing_and_heartbeat()
-    await _stop_lifespan_evidence_recovery(app)
+    await _stop_lifespan_observability_start(app)
     manager_stopped = await _stop_multi_agent_manager(app)
     pool_stopped = await _stop_tenant_workspace_pool(app)
     await _stop_lifespan_subagents_and_emitter()
@@ -971,27 +971,15 @@ async def _stop_lifespan_tracing_and_heartbeat() -> None:
         logger.warning("Error stopping service heartbeat: %s", e)
 
 
-async def _stop_lifespan_evidence_recovery(app: FastAPI) -> None:
-    recovery_start = getattr(
+async def _stop_lifespan_observability_start(app: FastAPI) -> None:
+    observability_start = getattr(
         app.state,
-        "agent_observability_recovery_start",
+        "agent_observability_start",
         None,
     )
-    if recovery_start is not None:
-        recovery_start.cancel()
-        await asyncio.gather(recovery_start, return_exceptions=True)
-    try:
-        from ..observability.outbox_runtime import stop_recovery
-
-        await stop_recovery(
-            app,
-            getattr(app.state, "multi_agent_manager", None),
-        )
-    except Exception as exc:
-        logger.warning(
-            "Error stopping evidence recovery: %s",
-            type(exc).__name__,
-        )
+    if observability_start is not None:
+        observability_start.cancel()
+        await asyncio.gather(observability_start, return_exceptions=True)
 
 
 async def _stop_lifespan_subagents_and_emitter() -> None:
@@ -1068,9 +1056,8 @@ async def _close_lifespan_observability(app: FastAPI) -> None:
             logger.warning("Error closing Agent observability database: %s", e)
 
 
-async def _supervise_evidence_recovery(app, manager, db_connection):
-    """Retry recovery initialization without delaying conversation startup."""
-    from ..observability.outbox_runtime import start_recovery
+async def _start_observability_projector(app):
+    """Retry projector initialization without delaying conversation startup."""
     from ..observability.store import ObservabilityStore
     from ..observability.projector import InboxProjector
 
@@ -1099,13 +1086,16 @@ async def _supervise_evidence_recovery(app, manager, db_connection):
                     await projector.start()
                     app.state.agent_observability_store = store
                     app.state.agent_observability_projector = projector
-            if await start_recovery(app, manager, db_connection):
+            if (
+                getattr(app.state, "agent_observability_store", None)
+                is not None
+            ):
                 return
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.warning(
-                "Evidence recovery unavailable: %s",
+                "Agent observability projector unavailable: %s",
                 type(exc).__name__,
             )
         await asyncio.sleep(5)
@@ -1195,12 +1185,8 @@ async def lifespan(
         from .conversation_storage.runtime import configure_runtime
 
         await configure_runtime(db_connection)
-        app.state.agent_observability_recovery_start = asyncio.create_task(
-            _supervise_evidence_recovery(
-                app,
-                multi_agent_manager,
-                db_connection,
-            ),
+        app.state.agent_observability_start = asyncio.create_task(
+            _start_observability_projector(app),
         )
         await _initialize_tracing_manager(db_connection)
         logger.info("Instance module initialized")

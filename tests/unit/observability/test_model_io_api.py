@@ -42,9 +42,7 @@ async def api(monkeypatch):
     obs = ObservabilityStore.__new__(ObservabilityStore)
 
     async def get_run(**kwargs):
-        if (
-            kwargs["source_ids"] != ["source"]
-        ):
+        if kwargs["source_ids"] != ["source"]:
             return None
         return run
 
@@ -99,7 +97,10 @@ async def api(monkeypatch):
             "tenant",
         )
         request.state.user_id = request.headers.get("x-user", "user")
-        with tenant_context(tenant_id=request.state.effective_tenant_id, source_id=request.state.source_id):
+        with tenant_context(
+            tenant_id=request.state.effective_tenant_id,
+            source_id=request.state.source_id,
+        ):
             return await call_next(request)
 
     app.include_router(router)
@@ -132,14 +133,15 @@ async def test_model_io_public_authorization_and_deleted_chat(api):
     assert document.run_id == api.span["run_id"]
     assert document.attempt_id == api.span["attempt_id"]
     assert (await get(api.path)).status_code == 403
-    for headers in (
-        {"x-source": "other"},
-    ):
+    for headers in ({"x-source": "other"},):
         assert (
             await get(api.path, headers={"X-User-Role": "manager", **headers})
         ).status_code == 404
     for headers in ({"x-tenant": "other"}, {"x-user": "other"}):
-        allowed = await get(api.path, headers={"X-User-Role": "manager", **headers})
+        allowed = await get(
+            api.path,
+            headers={"X-User-Role": "manager", **headers},
+        )
         assert allowed.status_code == 200
         assert allowed.json()["payload"]["messages"] == ["secret"]
     chat = api.chat_manager.get_chat.return_value
@@ -249,9 +251,14 @@ async def test_media_read_rechecks_chat_and_limits_reference(
     # Legacy snapshots do not establish attachment ownership.
     assert response.status_code == 404
     from swe.app.chat_uploads import sign_upload_owner
+    from importlib import import_module
 
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
+    monkeypatch.setattr(
+        import_module("swe.agents.memory.conversation_archive"),
+        "_load_or_create_cursor_secret",
+        lambda: b"s" * 32,
+    )
+
     sign_upload_owner(image, api.workspace, "user")
     chat = api.chat_manager.get_chat.return_value
     renamed = SimpleNamespace(**vars(chat), name="附件读取期间改名")
@@ -317,13 +324,17 @@ async def test_media_read_rechecks_chat_and_limits_reference(
 
 
 @pytest.mark.asyncio
-async def test_model_io_direction_missing_does_not_inherit_other_direction_state(api):
+async def test_model_io_direction_missing_does_not_inherit_other_direction_state(
+    api,
+):
     api.content_store.read_model.return_value = None
-    api.span.update({
-        "ended_at": api.now - timedelta(minutes=3),
-        "model_io_input_state": "dropped",
-        "model_io_state": "dropped",
-    })
+    api.span.update(
+        {
+            "ended_at": api.now - timedelta(minutes=3),
+            "model_io_input_state": "dropped",
+            "model_io_state": "dropped",
+        },
+    )
     response = await api.client.get(
         api.path.replace("direction=input", "direction=output"),
         headers={"X-User-Role": "manager"},
@@ -332,9 +343,16 @@ async def test_model_io_direction_missing_does_not_inherit_other_direction_state
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stored_kind", ["logical", "runtime", "legacy", "default", "foreign"])
+@pytest.mark.parametrize(
+    "stored_kind",
+    ["logical", "runtime", "legacy", "default", "foreign"],
+)
 @pytest.mark.parametrize("request_tenant", ["target", "operator"])
-async def test_model_io_binds_logical_workspace_scope(api, stored_kind, request_tenant):
+async def test_model_io_binds_logical_workspace_scope(
+    api,
+    stored_kind,
+    request_tenant,
+):
     from swe.config.context import (
         encode_scope_id,
         get_current_scope_id,
@@ -361,16 +379,27 @@ async def test_model_io_binds_logical_workspace_scope(api, stored_kind, request_
         return original_chat
 
     api.chat_manager.get_chat.side_effect = get_chat
-    response = await api.client.get(api.path, headers={
-        "X-User-Role": "manager", "x-tenant": request_tenant, "x-user": "operator",
-    })
+    response = await api.client.get(
+        api.path,
+        headers={
+            "X-User-Role": "manager",
+            "x-tenant": request_tenant,
+            "x-user": "operator",
+        },
+    )
     if stored_kind == "foreign":
         assert response.status_code == 404
         api.content_store.read_model.assert_not_awaited()
         return
     assert response.status_code == 200, response.text
     if target != request_tenant:
-        api.agent_manager.get_agent.assert_awaited_once_with("agent", tenant_id=runtime)
+        api.agent_manager.get_agent.assert_awaited_once_with(
+            "agent",
+            tenant_id=runtime,
+        )
     else:
         api.agent_manager.get_agent.assert_not_awaited()
-    assert api.content_store.read_model.await_args.args[0].scope.tenant_id == stored
+    assert (
+        api.content_store.read_model.await_args.args[0].scope.tenant_id
+        == stored
+    )

@@ -6,9 +6,7 @@ including lazy loading, lifecycle management, and hot reloading.
 """
 
 import asyncio
-import weakref
 from contextlib import nullcontext
-from contextvars import Context
 import logging
 import os
 import time
@@ -129,65 +127,7 @@ class MultiAgentManager:
         self._source_system_config_service = source_system_config_service
         self._workflow_config_store = workflow_config_store
         self._continuous_governance_service = continuous_governance_service
-        self._outbox_register = None
-        self._outbox_tasks = {}
-        self._outbox_registered = {}
         logger.debug("MultiAgentManager initialized")
-
-    def set_outbox_register(self, register) -> None:
-        for task in self._outbox_tasks.values():
-            task.cancel()
-        self._outbox_tasks.clear()
-        self._outbox_registered.clear()
-        self._outbox_register = register
-        if register is not None:
-            for key, workspace in self.agents.items():
-                self._schedule_outbox_registration(key, workspace)
-
-    def _schedule_outbox_registration(self, key, workspace):
-        if self._outbox_register is None:
-            return
-        previous = self._outbox_registered.get(key)
-        if previous is not None and previous() is workspace:
-            return
-        pending = self._outbox_tasks.get(key)
-        if pending is not None and not pending.done():
-            if getattr(pending, "_outbox_workspace", None) is workspace:
-                return
-            pending.cancel()
-        register = self._outbox_register
-
-        async def run():
-            while (
-                self._outbox_register is register
-                and self.agents.get(key) is workspace
-            ):
-                try:
-                    await register(workspace)
-                    if (
-                        self._outbox_register is register
-                        and self.agents.get(key) is workspace
-                    ):
-                        self._outbox_registered[key] = weakref.ref(workspace)
-                    return
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    logger.warning(
-                        "Evidence recovery registration failed: %s",
-                        type(exc).__name__,
-                    )
-                    await asyncio.sleep(5)
-
-        task = Context().run(asyncio.create_task, run())
-        task._outbox_workspace = workspace
-        self._outbox_tasks[key] = task
-
-        def done(completed):
-            if self._outbox_tasks.get(key) is completed:
-                self._outbox_tasks.pop(key, None)
-
-        task.add_done_callback(done)
 
     def set_source_system_config_service(
         self,
@@ -286,7 +226,6 @@ class MultiAgentManager:
                 self._agent_cache_entries.pop(cache_key, None)
                 instance = None
             if instance is not None:
-                self._schedule_outbox_registration(cache_key, instance)
                 self._touch_cache_entry(cache_key, instance)
                 duration_ms = int((time.perf_counter() - started_at) * 1000)
                 logger.debug(
@@ -406,7 +345,6 @@ class MultiAgentManager:
                 await duplicate_to_stop.stop()
 
             if instance_cached:
-                self._schedule_outbox_registration(cache_key, instance)
                 await self._evict_workspace_cache(protected_keys={cache_key})
 
             logger.info(f"Workspace created and started: {cache_key}")
@@ -1041,7 +979,6 @@ class MultiAgentManager:
                 # Swap instances atomically
                 old_instance = self.agents[cache_key]
                 self.agents[cache_key] = new_instance
-                self._schedule_outbox_registration(cache_key, new_instance)
                 new_instance_swapped = True
                 self._touch_cache_entry(cache_key, new_instance)
                 logger.info(f"Workspace instance replaced: {cache_key}")
@@ -1130,10 +1067,6 @@ class MultiAgentManager:
         """
         logger.info(f"Stopping all agents ({len(self.agents)} running)...")
 
-        outbox_tasks = list(self._outbox_tasks.values())
-        self.set_outbox_register(None)
-        if outbox_tasks:
-            await asyncio.gather(*outbox_tasks, return_exceptions=True)
         await self.stop_workspace_cleanup_loop()
         await self._cancel_start_tasks()
 

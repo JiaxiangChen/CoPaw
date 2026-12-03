@@ -18,7 +18,6 @@ from agentscope.model._model_usage import ChatUsage
 from fastapi import FastAPI, Request
 
 from swe.app.answer_turn.models import TurnIdentity
-from swe.app.conversation_storage.identity import WorkspaceScope
 from swe.app.runner.manager import ChatManager
 from swe.app.runner.models import ChatSpec
 from swe.app.runner.repo.json_repo import JsonChatRepository
@@ -28,13 +27,6 @@ from swe.database import DatabaseConnection
 from swe.observability import runner_lifecycle
 from swe.observability.emitter import JsonlEmitter
 from swe.observability.instrumentation import Observability
-from swe.observability.outbox_recovery import (
-    OutboxRecoveryStore,
-    OutboxRecoveryScheduler,
-    clear_registered_scopes,
-    enable_registered_scopes,
-    scope_digest,
-)
 from swe.observability.projector import InboxProjector
 from swe.observability.query import router
 from swe.observability.store import ObservabilityStore
@@ -50,38 +42,6 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-async def run_full_recovery_cycle(worker, expected_refs):
-    """Finish a cycle after verifying the specific committed occurrences."""
-    seen = set()
-    original = worker.scanner.verified_event
-
-    async def track(record):
-        event = await original(record)
-        if event is not None:
-            seen.add(event.get("reference_id"))
-        return event
-
-    worker.scanner.verified_event = track
-    try:
-        for _ in range(32):
-            await worker.run_once()
-            row = await worker.store.connection.fetch_one(
-                "SELECT scan_cursor FROM swe_agentobs_outbox_recovery WHERE scope_key=%s",
-                (worker.store.scope_key,),
-            )
-            if (
-                row is not None
-                and row["scan_cursor"] is None
-                and expected_refs <= seen
-            ):
-                return
-        raise AssertionError(
-            "recovery did not revisit all expected references",
-        )
-    finally:
-        worker.scanner.verified_event = original
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [None, "memory_add", "session_commit"])
 async def test_runner_tool_answer_and_question_evidence_mysql(
@@ -89,13 +49,11 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
     monkeypatch,
     failure,
 ):
-    # Preserve the end-to-end Runner, recovery, and authorization scenario.
+    # Preserve the end-to-end Runner and authorization scenario.
     # pylint: disable=too-many-statements
     monkeypatch.setenv("SWE_ALLOW_MISSING_TRACE_SDK", "true")
     monkeypatch.setenv("SWE_AGENTOBS_ENABLED", "true")
     monkeypatch.setenv("CMB_CAAS_SERVICEUNITID", "swe")
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
     content_store = None
     if os.getenv("SWE_TEST_MODEL_IO_ES"):
         from swe.content.store import start_content_store
@@ -105,6 +63,11 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
             "SWE_CONTENT_ELASTICSEARCH_URL",
             os.environ["SWE_TEST_MODEL_IO_ES"],
         )
+        if template := os.getenv("SWE_TEST_CONTENT_ES_INDEX_TEMPLATE"):
+            monkeypatch.setenv(
+                "SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE",
+                template,
+            )
         content_store = await start_content_store()
         assert content_store is not None
     workspace_dir = _create_agent_workspace(tmp_path, monkeypatch)
@@ -196,24 +159,7 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
     )
     db = DatabaseConnection(_test_db_config())
     await db.connect()
-    clear_registered_scopes()
-    enable_registered_scopes()
     try:
-        registered_scope = WorkspaceScope(
-            "default",
-            "runner-integration",
-            "critical-agent",
-            service_unit_id="swe",
-        )
-        recovery_store = OutboxRecoveryStore(
-            db,
-            scope_digest(registered_scope),
-        )
-        await recovery_store.register_scope(
-            registered_scope,
-            str(workspace_dir),
-            "legacy",
-        )
         injected_refs = set()
         injection_hits = []
         if failure == "memory_add":
@@ -377,26 +323,6 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
                     and ref["saved_state"] == "pending"
                     for ref in refs
                 )
-            from swe.observability import outbox_runtime
-
-            monkeypatch.setattr(
-                outbox_runtime,
-                "get_tenant_storage_config_path",
-                lambda _: tmp_path / "config.json",
-            )
-            recovery_sink = StringIO()
-            recovery_emitter = JsonlEmitter(stream=recovery_sink)
-            worker = await outbox_runtime.recovery_worker_for_scope(
-                registered_scope,
-                metadata_db=None,
-                observability_db=db,
-                emitter=recovery_emitter,
-                expected_root=str(workspace_dir),
-                expected_authority="legacy",
-            )
-            await worker.run_once()
-            assert recovery_emitter.close(timeout=2) == 0
-            assert recovery_sink.getvalue() == ""
             return
         assert outputs and len(model.calls) >= 2
         assert emitter.close(timeout=2) == 0
@@ -431,85 +357,6 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
         projector = InboxProjector(store, poll_seconds=0.01)
         while await projector.project_batch():
             pass
-        from swe.observability import outbox_runtime
-
-        monkeypatch.setattr(
-            outbox_runtime,
-            "get_tenant_storage_config_path",
-            lambda _: tmp_path / "config.json",
-        )
-        recovery_sink = StringIO()
-        recovery_emitter = JsonlEmitter(stream=recovery_sink)
-
-        async def resolve_worker(scope, root, authority):
-            return await outbox_runtime.recovery_worker_for_scope(
-                scope,
-                metadata_db=None,
-                observability_db=db,
-                emitter=recovery_emitter,
-                expected_root=root,
-                expected_authority=authority,
-            )
-
-        await resolve_worker(registered_scope, str(workspace_dir), "legacy")
-        scheduler = OutboxRecoveryScheduler(
-            recovery_store,
-            "swe",
-            resolve_worker,
-        )
-        # Simulate a dead worker holding the lease after the Runner committed.
-        crashed_owner = str(uuid4())
-        assert await recovery_store.claim(crashed_owner, 30) is None
-        assert await scheduler.run_once() == 1
-        await db.execute(
-            "UPDATE swe_agentobs_outbox_recovery SET lease_until=TIMESTAMPADD(SECOND,-1,UTC_TIMESTAMP(6)) WHERE scope_key=%s",
-            (recovery_store.scope_key,),
-        )
-        assert await scheduler.run_once() == 1
-        assert recovery_emitter.close(timeout=2) == 0
-        recovered = [
-            json.loads(line) for line in recovery_sink.getvalue().splitlines()
-        ]
-        assert {event.get("content_type") for event in recovered} == {
-            "tool_output",
-            "assistant_answer",
-        }
-        expected_refs = {event["reference_id"] for event in recovered}
-        unacked_sink = StringIO()
-        unacked_emitter = JsonlEmitter(stream=unacked_sink)
-        recovery_emitter = unacked_emitter
-        worker = await resolve_worker(
-            registered_scope,
-            str(workspace_dir),
-            "legacy",
-        )
-        await run_full_recovery_cycle(worker, expected_refs)
-        assert unacked_emitter.close(timeout=2) == 0
-        assert {
-            event["reference_id"]
-            for event in map(json.loads, unacked_sink.getvalue().splitlines())
-        } == expected_refs
-        async with db.transaction() as sql:
-            for event in recovered:
-                await sql.insert(
-                    "INSERT INTO swe_agentobs_inbox (payload_text) VALUES (%s)",
-                    (json.dumps(event),),
-                )
-        while await projector.project_batch():
-            pass
-        for event in recovered:
-            assert await recovery_store.acknowledged(event["event_id"])
-        replay_sink = StringIO()
-        replay_emitter = JsonlEmitter(stream=replay_sink)
-        recovery_emitter = replay_emitter
-        worker = await resolve_worker(
-            registered_scope,
-            str(workspace_dir),
-            "legacy",
-        )
-        await run_full_recovery_cycle(worker, expected_refs)
-        assert replay_emitter.close(timeout=2) == 0
-        assert replay_sink.getvalue() == ""
         app = FastAPI()
         app.state.agent_observability_store = store
         app.state.multi_agent_manager = SimpleNamespace(
@@ -629,21 +476,12 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
                 )
                 assert other_source.status_code == 404
     finally:
-        clear_registered_scopes()
         if content_store:
             from swe.content.store import stop_content_store
 
             await stop_content_store(content_store)
         emitter.close(timeout=2)
         await runner.stop()
-        await db.execute(
-            "DELETE FROM swe_agentobs_outbox_recovery WHERE scope_key=%s",
-            (recovery_store.scope_key,),
-        )
-        await db.execute(
-            "DELETE FROM swe_agentobs_outbox_scopes WHERE scope_key=%s",
-            (recovery_store.scope_key,),
-        )
         await db.close()
 
 

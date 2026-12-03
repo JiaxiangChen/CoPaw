@@ -8,7 +8,6 @@ from swe.__version__ import __version__
 from swe.observability.config import EmitterConfig
 from swe.observability.emitter import JsonlEmitter
 from swe.observability.models import MetadataEvent, ObservabilityContext, Scope
-from swe.observability.outbox import sign_event, verify_event
 from swe.observability.projector import _semantic_json, _validate_payload
 
 
@@ -108,25 +107,3 @@ def test_resource_yields_to_event_byte_budget(budget):
     finally:
         assert emitter.close() == 0
     assert json.loads(stream.getvalue()) == historical
-
-
-def test_outbox_preserves_signed_resource_and_legacy_absence(monkeypatch):
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "active")
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "a" * 32)
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_VERIFY_KEYS", "{}")
-    monkeypatch.setenv("SWE_ENV", "dev")
-    event = _run_event().to_dict()
-    historical = {k: v for k, v in event.items() if k != "resource"}
-    signed = sign_event(event)
-    old_signature = sign_event(historical)
-
-    monkeypatch.setenv("SWE_ENV", "prd")
-    assert verify_event(signed)["resource"]["deployment_environment"] == "dev"
-    assert verify_event(old_signature) == historical
-
-    signed["event"]["resource"]["deployment_environment"] = "prd"
-    with pytest.raises(
-        ValueError,
-        match="Invalid observability outbox signature",
-    ):
-        verify_event(signed)

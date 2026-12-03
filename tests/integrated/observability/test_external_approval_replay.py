@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Exercise an external approval through the Guard and signed tool output."""
 
-import json
 from io import StringIO
 from types import SimpleNamespace
 
@@ -37,7 +36,6 @@ from swe.observability import (
 )
 from swe.observability.emitter import JsonlEmitter
 from swe.observability.instrumentation import attach_evidence_capture
-from swe.observability.outbox import verify_event
 from swe.observability.projector import _validate_payload
 from swe.security.tool_guard.engine import ToolGuardEngine
 from swe.security.tool_guard.guardians import BaseToolGuardian
@@ -167,9 +165,6 @@ async def test_external_approval_restores_guarded_tool_and_persists_evidence(
 ):
     monkeypatch.setenv("SWE_TOOL_GUARD_TOOLS", "read_file")
     monkeypatch.setenv("SWE_TOOL_GUARD_DENIED_TOOLS", "unrelated_tool")
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
-    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_VERIFY_KEYS", "{}")
     engine = ToolGuardEngine([_RequireApproval("test-guardian")], enabled=True)
     monkeypatch.setattr(
         "swe.security.tool_guard.engine._engine_instance",
@@ -220,13 +215,6 @@ async def _exercise_external_approval(
     chat = await chats.get_or_create_chat(_SESSION, _USER, "console")
     agent = _GuardedAgent(workspace, chat, tenant)
     channel = _ApprovalChannel(runner, agent)
-    binding = runner_lifecycle._trusted_workspace_binding(runner)
-    assert binding is not None
-    monkeypatch.setattr(
-        "swe.observability.outbox_recovery.scope_registered",
-        lambda scope, actual: scope["source_id"] == _SOURCE
-        and actual == binding,
-    )
     coordinator = AnswerTurnCoordinator(
         stream=tracker,
         execution=InMemoryExecution(),
@@ -314,10 +302,10 @@ async def _exercise_external_approval(
 
     assert (await service.get_request(pending.request_id)).status == "approved"
     assert agent.executed == [tool_call]
-    await _assert_saved_evidence(runner, context.obs_run_id)
+    await _assert_saved_evidence(runner)
 
 
-async def _assert_saved_evidence(runner, run_id):
+async def _assert_saved_evidence(runner):
     state = await runner.session.get_persisted_session_state_dict(
         _SESSION,
         _USER,
@@ -327,14 +315,9 @@ async def _assert_saved_evidence(runner, run_id):
     saved = next(
         message
         for message in messages
-        if "agent_observability_outbox" in (message.get("metadata") or {})
+        if "agent_observability_evidence_ref"
+        in (message.get("metadata") or {})
     )
-    evidence = verify_event(saved["metadata"]["agent_observability_outbox"])
-    assert evidence["saved_state"] == "available"
-    assert evidence["event_type"] == "evidence.linked"
-    assert evidence["obs_run_id"] == run_id
-    assert evidence["message_id"] == saved["id"]
-    assert evidence["content_type"] == "tool_output"
     assert saved["content"][0]["output"][0]["text"] == _TOOL_OUTPUT
 
 

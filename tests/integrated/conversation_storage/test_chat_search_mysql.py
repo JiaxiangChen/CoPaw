@@ -101,7 +101,7 @@ async def test_title_search_scopes_paginates_and_tracks_mutations(
 
 
 @pytest.mark.asyncio
-async def test_search_combines_live_mysql_and_elasticsearch(
+async def test_search_combines_live_mysql_and_elasticsearch(  # pylint: disable=too-many-statements
     conversation_test_database,
     tmp_path,
     monkeypatch,
@@ -120,7 +120,7 @@ async def test_search_combines_live_mysql_and_elasticsearch(
     url = environ.get("SWE_TEST_CONTENT_ES_URL")
     if not url:
         pytest.skip(
-            "Set SWE_TEST_CONTENT_ES_URL to an isolated ES 6.6 instance"
+            "Set SWE_TEST_CONTENT_ES_URL to an isolated ES platform endpoint",
         )
     await apply_sql_script(
         conversation_test_database,
@@ -141,7 +141,7 @@ async def test_search_combines_live_mysql_and_elasticsearch(
             user_id="alice",
             source_id="source",
             agent_id="agent",
-        )
+        ),
     )
     scope = ContentScope(service, "source", "tenant", "agent")
     try:
@@ -168,22 +168,47 @@ async def test_search_combines_live_mysql_and_elasticsearch(
         for chat in (title, body, bob):
             await repo.upsert_chat(chat)
         now = datetime.now(timezone.utc)
+        template = environ.get(
+            "SWE_TEST_CONTENT_ES_INDEX_TEMPLATE",
+            store.DEFAULT_INDEX_TEMPLATE,
+        )
         async with httpx.AsyncClient(base_url=url) as client:
-            async with ContentStore(client) as content:
+            async with ContentStore(
+                client,
+                index_template=template,
+            ) as content:
                 monkeypatch.setattr(store, "_content_store", content)
+
+                async def wait_for_search(query, expected_ids):
+                    for _ in range(50):
+                        hits, _ = await content.search_messages(
+                            scope,
+                            "alice",
+                            query,
+                            0,
+                            10,
+                        )
+                        ids = {chat_id for chat_id, _ in hits}
+                        if ids == expected_ids:
+                            return
+                        await asyncio.sleep(0.1)
+                    assert ids == expected_ids
+
                 for chat in (title, body, bob):
                     doc = ChatDocument(
-                        scope, chat.id, chat.user_id, "message", "user", now
+                        scope,
+                        chat.id,
+                        chat.user_id,
+                        "message",
+                        "user",
+                        now,
                     )
                     reservation = content.reserve(doc)
                     assert reservation.submit(
-                        {"text": "😀 alpha beta & <example>"}
+                        {"text": "😀 alpha beta & <example>"},
                     )
                 await asyncio.wait_for(content.join(), 3)
-                result = await client.post(
-                    f"/{store.index_for_day(now)}/_refresh"
-                )
-                result.raise_for_status()
+                await wait_for_search("alpha beta", {title.id, body.id})
                 first = await search_chats(
                     request,
                     ChatSearchRequest(query="alpha beta", limit=1),
@@ -194,7 +219,8 @@ async def test_search_combines_live_mysql_and_elasticsearch(
                 second = await search_chats(
                     request,
                     ChatSearchRequest(
-                        query="alpha beta", cursor=first.next_cursor
+                        query="alpha beta",
+                        cursor=first.next_cursor,
                     ),
                     mgr,
                     workspace,
@@ -222,18 +248,27 @@ async def test_search_combines_live_mysql_and_elasticsearch(
                     original,
                     occurred_at=now + timedelta(days=1),
                     initial_occurred_at=now,
-                    revision=2,
+                    revision=3,
                 )
-                assert revision.path == original.path
+                assert revision.document_id == original.document_id
                 for document, text in (
                     (revision, "replacement phrase"),
+                    (replace(revision, revision=2), "stale revision"),
                     (original, "alpha beta"),
                 ):
                     assert content.reserve(document).submit({"text": text})
                 await asyncio.wait_for(content.join(), 3)
-                (
-                    await client.post(f"/{store.index_for_day(now)}/_refresh")
-                ).raise_for_status()
+                await wait_for_search("replacement phrase", {body.id})
+                result = await client.post(
+                    f"/{template}/_doc/_search",
+                    json={
+                        "query": {"ids": {"values": [original.document_id]}},
+                    },
+                )
+                hits = result.raise_for_status().json()["hits"]["hits"]
+                assert [hit["_source"]["text"] for hit in hits] == [
+                    "replacement phrase",
+                ]
                 updated = await search_chats(
                     request,
                     ChatSearchRequest(query="replacement phrase"),
