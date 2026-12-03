@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS swe_cron_job_states (
   ordinary_external_job_id VARCHAR(128) DEFAULT NULL COMMENT '普通入口平台绑定标识',
   batch_external_job_id VARCHAR(128) DEFAULT NULL COMMENT '源任务组批入口平台绑定标识',
   dispatch_state VARCHAR(32) DEFAULT NULL COMMENT '对象实际生效方式：ordinary、batch_enabled或batch_paused',
+  batch_worker_ratio TINYINT UNSIGNED NOT NULL DEFAULT 100 COMMENT '父任务最大 Worker 占用比例',
+  batch_worker_ratio_updated_at DATETIME(6) DEFAULT NULL COMMENT '比例实际变更时间，UTC',
+  batch_worker_ratio_updated_by VARCHAR(128) DEFAULT NULL COMMENT '比例实际变更操作人',
   pause_reason VARCHAR(64) DEFAULT NULL COMMENT '单任务暂停原因',
   date_window_paused TINYINT(1) NOT NULL DEFAULT 0 COMMENT '日期区间暂停标记，不覆盖人工或其他暂停原因',
   date_window_sync_required TINYINT(1) NOT NULL DEFAULT 0 COMMENT '日期配置变更或平台同步失败后仍需同步的标记',
@@ -81,13 +84,15 @@ CREATE TABLE IF NOT EXISTS swe_cron_job_states (
   management_status VARCHAR(32) NOT NULL DEFAULT 'imported' COMMENT '管理准备进度，导入快照不自动接管',
   management_version BIGINT NOT NULL DEFAULT 1 COMMENT '管理状态并发版本',
   queue_invalidation_version BIGINT NOT NULL DEFAULT 0 COMMENT '未开始队列失效水位，恢复与三态切换不清零',
+  temp_queue_invalidation_version BIGINT NOT NULL DEFAULT 0 COMMENT '临时任务失效水位',
   management_updated_at DATETIME(6) DEFAULT NULL COMMENT '管理字段更新时间，UTC',
   runtime_updated_at DATETIME(6) DEFAULT NULL COMMENT '执行运行字段更新时间，UTC',
   created_at DATETIME(6) NOT NULL COMMENT '状态记录创建时间，UTC',
   updated_at DATETIME(6) NOT NULL COMMENT '状态记录更新时间，UTC',
   PRIMARY KEY (tenant_id, source_id, agent_id, job_id),
   KEY idx_managed_state_ordinary_binding (ordinary_external_job_id),
-  KEY idx_managed_state_batch_binding (batch_external_job_id)
+  KEY idx_managed_state_batch_binding (batch_external_job_id),
+  KEY idx_managed_state_worker_ratio (source_id, batch_worker_ratio)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
 COMMENT='定时任务管理及运行状态表，管理与执行分字段写入';
 
@@ -120,6 +125,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_registration_journal (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='定时任务管理及外部调度平台注册操作日志表';
 
 CREATE TABLE IF NOT EXISTS swe_cron_execution_runs (
+  temp_queue_generation BIGINT UNSIGNED DEFAULT NULL COMMENT '临时尝试进入待领时的清空代号',
   execution_id VARCHAR(64) NOT NULL COMMENT '执行登记ID，同次执行保持不变',
   execution_key CHAR(64) NOT NULL COMMENT '完整任务身份及逻辑执行期去重摘要',
   queue_order BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '入队单调序号，优先级相同时稳定排序，不依赖墙钟',
@@ -170,6 +176,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_execution_runs (
   UNIQUE KEY uk_managed_queue_order (queue_order),
   KEY idx_managed_execution_job (tenant_id, source_id, agent_id, job_id, status, created_at),
   KEY idx_managed_execution_dispatch (status, dispatch_lease_until, not_before_at, updated_at),
+  KEY idx_managed_run_temp_clear (source_id, status, temp_queue_generation, queue_order),
   KEY idx_managed_execution_running (status, run_lease_until),
   KEY idx_managed_execution_pool (source_id, provider_id, model_id, status),
   KEY idx_managed_execution_history (history_execution_id),
@@ -270,6 +277,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_managed_mode_items (
 COMMENT='Scheduler新版调度方式逐对象切换进度表';
 
 CREATE TABLE IF NOT EXISTS swe_cron_managed_trigger_receipts (
+  origin VARCHAR(16) NOT NULL DEFAULT 'cron' COMMENT '正常批与临时队列来源',
   batch_paused TINYINT(1) NOT NULL DEFAULT 0 COMMENT '仅暂停当前批次',
   receipt_id VARCHAR(64) NOT NULL COMMENT '触发回执ID，固定任务入口及逻辑执行期',
   callback_key CHAR(64) DEFAULT NULL COMMENT '平台稳定日志标识的幂等摘要，没有日志标识时为空',
@@ -292,6 +300,53 @@ CREATE TABLE IF NOT EXISTS swe_cron_managed_trigger_receipts (
   UNIQUE KEY uk_managed_trigger_callback (callback_key),
   KEY idx_managed_trigger_job (tenant_id, source_id, agent_id, job_id, logical_fire_at),
   KEY idx_managed_trigger_batch (batch_id),
-  KEY idx_managed_trigger_received (source_id, kind, status, created_at, batch_id)
+  KEY idx_managed_trigger_received (source_id, kind, status, created_at, batch_id),
+  KEY idx_managed_receipt_origin (source_id, origin, logical_fire_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
 COMMENT='Scheduler新版普通批入口的持久触发回执表';
+
+CREATE TABLE IF NOT EXISTS swe_cron_temp_queue_control (
+  source_id VARCHAR(128) NOT NULL PRIMARY KEY COMMENT '渠道标识，空值保留给清空代号发号行',
+  paused TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否暂停临时领取',
+  generation BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '已提交的清空代号',
+  cleared_by VARCHAR(128) DEFAULT NULL COMMENT '清空操作者',
+  cleared_at DATETIME(6) DEFAULT NULL COMMENT '清空提交时间'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+INSERT IGNORE INTO swe_cron_temp_queue_control (source_id) VALUES ('');
+
+CREATE TABLE IF NOT EXISTS swe_cron_temp_queue_requests (
+  request_pk CHAR(64) NOT NULL PRIMARY KEY COMMENT '请求内部幂等键',
+  request_id VARCHAR(128) NOT NULL COMMENT '调用方请求号',
+  request_scope CHAR(64) NOT NULL COMMENT '调用入口及身份范围',
+  request_hash CHAR(64) NOT NULL COMMENT '有序请求内容摘要',
+  entry_point VARCHAR(16) NOT NULL COMMENT '外部批量或内部单条入口',
+  actor_id VARCHAR(128) NOT NULL COMMENT '原请求操作者',
+  remote_ip VARCHAR(64) DEFAULT NULL COMMENT '调用来源地址',
+  accepted_generation BIGINT UNSIGNED NOT NULL COMMENT '受理时的清空代号',
+  accepted_at DATETIME(6) NOT NULL COMMENT '持久受理时间',
+  item_count INT UNSIGNED NOT NULL COMMENT '输入项数',
+  next_item_index INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '下一待处理项',
+  status VARCHAR(16) NOT NULL COMMENT '处理状态',
+  lease_owner VARCHAR(64) NOT NULL DEFAULT '' COMMENT '当前处理租约持有者',
+  lease_until DATETIME(6) DEFAULT NULL COMMENT '处理租约到期时间',
+  UNIQUE KEY uk_temp_request (request_scope, request_id),
+  KEY idx_temp_recovery (entry_point, status, lease_until, accepted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS swe_cron_temp_queue_request_items (
+  request_pk CHAR(64) NOT NULL COMMENT '请求内部幂等键',
+  item_index INT UNSIGNED NOT NULL COMMENT '输入项顺位',
+  tenant_id VARCHAR(128) NOT NULL COMMENT '目标租户',
+  source_id VARCHAR(128) NOT NULL COMMENT '目标来源',
+  agent_id VARCHAR(128) NOT NULL COMMENT '目标智能体',
+  job_id VARCHAR(128) NOT NULL COMMENT '目标任务',
+  outcome VARCHAR(16) NOT NULL DEFAULT 'pending' COMMENT '处理结果',
+  reason VARCHAR(64) DEFAULT NULL COMMENT '结果原因',
+  batch_id VARCHAR(64) DEFAULT NULL COMMENT '关联批次',
+  execution_id VARCHAR(64) DEFAULT NULL COMMENT '关联执行',
+  execution_status VARCHAR(32) DEFAULT NULL COMMENT '处理时的执行状态',
+  attempt INT UNSIGNED DEFAULT NULL COMMENT '处理时的尝试次数',
+  processed_at DATETIME(6) DEFAULT NULL COMMENT '结果提交时间',
+  PRIMARY KEY (request_pk, item_index)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

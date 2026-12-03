@@ -41,6 +41,7 @@ async def _queued_execution_ids(tx, key):
         f"JOIN {RECEIPTS} c ON c.batch_id=m.batch_id "
         "AND c.source_id=m.source_id "
         "AND c.kind='batch' AND c.status='accepted' "
+        "AND c.origin='cron' "
         "WHERE r.status IN ('queued','dispatch_failed') AND "
         f"{marks}",
         key,
@@ -66,6 +67,8 @@ async def _refresh_queued_level(tx, key, level):
 async def set_batch_follow_level(db, caller, batch_id, level):
     level = checked_follow_level(level)
     receipt = await read_batch(db, caller, batch_id)
+    if receipt.get("origin", "cron") != "cron":
+        raise ManagedCronNotFound("cron_batch_parent_not_found")
     key = tuple(receipt[name] for name in IDENTITY_FIELDS)
     async with transaction(db) as tx:
         parent = await tx.fetch_one(
@@ -153,6 +156,8 @@ async def read_batch_follow_level(tx, receipt):
 async def followed_batch_reason(tx, run, receipt):
     if receipt is None:
         return "cron_daily_retry_batch_relation_missing"
+    if receipt.get("origin", "cron") != "cron":
+        return "cron_daily_retry_batch_not_followed"
     # 调用方已持有父任务定义锁并校验过回执，这里只复核批次关系与等级。
     members = await tx.fetch_all(
         f"SELECT batch_id FROM {MEMBERS} WHERE current_execution_id=%s "

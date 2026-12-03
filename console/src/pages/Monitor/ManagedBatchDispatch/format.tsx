@@ -72,3 +72,18 @@ export function followLevelStars(level?: number | null) {
     </span>
   );
 }
+
+export function batchPriority(level?: number | null, ratio?: number | null) {
+  const stars = followLevelStars(level);
+  if (typeof ratio !== "number" || ratio === 100) return stars;
+  const label = `最大占用 Worker 比例 ${ratio}%`;
+  return (
+    <span className={styles.batchWorkerRatio}>
+      {stars}
+      {stars && <span aria-hidden="true"> | </span>}
+      <span role="img" aria-label={label} title={label}>
+        {ratio}%
+      </span>
+    </span>
+  );
+}

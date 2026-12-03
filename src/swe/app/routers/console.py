@@ -62,11 +62,6 @@ from ..context_references import (
     ContextReferencesResponse,
     context_reference_directory,
 )
-from ..document_annotations import (
-    DocumentAnnotationValidationError,
-    build_document_annotation_directive,
-    validate_document_annotation_request,
-)
 from ..file_manager import (
     FileManagerConflictError,
     FileManagerDirectoryListing,
@@ -338,7 +333,9 @@ def _file_manager_upload_audit_path(directory: str, filename: str) -> str:
     safe_parts = [
         part
         for part in directory.split("/")
-        if part not in {"", ".", ".."} and "\\" not in part and "\x00" not in part
+        if part not in {"", ".", ".."}
+        and "\\" not in part
+        and "\x00" not in part
     ]
     return "/".join([*safe_parts, safe_filename])
 
@@ -642,7 +639,8 @@ def _extract_payload_fields_from_request(
         getattr(request_data, "channel", None) or "console",
         request_data.user_id or "default",
         request_data.session_id or "default",
-        getattr(request_data, "user_name", None) or channel_meta.get("user_name"),
+        getattr(request_data, "user_name", None)
+        or channel_meta.get("user_name"),
         getattr(request_data, "bbk_id", None) or channel_meta.get("bbk_id"),
         getattr(request_data, "system_prompt_injections", None),
         getattr(request_data, "file_url_network", None),
@@ -811,25 +809,30 @@ async def _append_uploaded_attachment_references(
         )
 
     if attachment_references:
-        attachment_ids = {reference["id"] for reference in attachment_references}
+        attachment_ids = {
+            reference["id"] for reference in attachment_references
+        }
         existing_references = [
             reference
             for reference in existing_references
             if not (
-                isinstance(reference, dict) and reference.get("id") in attachment_ids
+                isinstance(reference, dict)
+                and reference.get("id") in attachment_ids
             )
         ]
         existing_references = [
             *[
                 reference
                 for reference in existing_references
-                if isinstance(reference, dict) and reference.get("type") == "skill"
+                if isinstance(reference, dict)
+                and reference.get("type") == "skill"
             ],
             *[
                 reference
                 for reference in existing_references
                 if not (
-                    isinstance(reference, dict) and reference.get("type") == "skill"
+                    isinstance(reference, dict)
+                    and reference.get("type") == "skill"
                 )
             ],
         ]
@@ -845,45 +848,6 @@ async def _append_uploaded_attachment_references(
         ]
 
 
-async def _append_document_annotation_context(
-    request_data: Union[AgentRequest, dict],
-    native_payload: dict[str, Any],
-    workspace: Any,
-) -> None:
-    """Validate optional annotation data and add server-owned turn context."""
-    if isinstance(request_data, AgentRequest):
-        raw_bundle = getattr(request_data, "document_annotations", None)
-    else:
-        raw_bundle = request_data.get("document_annotations")
-    if raw_bundle is None:
-        return
-
-    workspace_dir = getattr(workspace, "workspace_dir", None)
-    if not workspace_dir:
-        raise DocumentAnnotationValidationError(
-            "annotation workspace is not configured",
-        )
-    context = validate_document_annotation_request(
-        raw_bundle,
-        content_parts=native_payload.get("content_parts", []),
-        workspace_dir=Path(workspace_dir),
-    )
-    meta = native_payload.setdefault("meta", {})
-    existing_injections = meta.get("system_prompt_injections") or []
-    if not isinstance(existing_injections, list):
-        raise DocumentAnnotationValidationError(
-            "system_prompt_injections must be a list",
-        )
-    meta["system_prompt_injections"] = [
-        *existing_injections,
-        build_document_annotation_directive(context),
-    ]
-    meta["_document_annotation_context"] = {
-        "source_path": str(context.source_path),
-        "expected_annotation_ids": list(context.expected_annotation_ids),
-    }
-
-
 def _extract_wplus_user_scope(
     request_data: Union[AgentRequest, dict],
 ) -> object | None:
@@ -896,7 +860,11 @@ def _extract_wplus_user_scope(
         direct = request_data.get("user_scope")
     if direct is not None:
         return direct
-    return channel_meta.get("user_scope") if isinstance(channel_meta, dict) else None
+    return (
+        channel_meta.get("user_scope")
+        if isinstance(channel_meta, dict)
+        else None
+    )
 
 
 def _extract_console_chat_id(request_data) -> str | None:
@@ -960,7 +928,9 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
     if requested_chat_id is not None:
         native_payload["chat_id"] = requested_chat_id
     if system_prompt_injections is not None:
-        native_payload["meta"]["system_prompt_injections"] = system_prompt_injections
+        native_payload["meta"][
+            "system_prompt_injections"
+        ] = system_prompt_injections
     if file_url_network is not None:
         native_payload["meta"]["file_url_network"] = file_url_network
     if selected_skill_names is not None:
@@ -1052,7 +1022,11 @@ def _extract_scenario_preset_id(
     value = mapping.get("scenario_preset_id")
     if value is None:
         return None
-    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 64:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value.strip()) > 64
+    ):
         raise ValueError("Invalid scenario_preset_id")
     return value.strip()
 
@@ -1285,7 +1259,9 @@ def _build_console_chat_meta(
     native_payload: dict[str, Any],
 ) -> dict[str, Any]:
     meta = (
-        {"agent_id": workspace.agent_id} if getattr(workspace, "agent_id", None) else {}
+        {"agent_id": workspace.agent_id}
+        if getattr(workspace, "agent_id", None)
+        else {}
     )
     source_id = native_payload["meta"].get("source_id")
     if source_id:
@@ -1362,13 +1338,15 @@ async def _get_or_create_console_chat(
         )
 
     try:
-        chat, created = await workspace.chat_manager.get_or_create_scenario_chat(
-            session_id,
-            native_payload["sender_id"],
-            native_payload["channel_id"],
-            _derive_chat_name(native_payload),
-            chat_meta,
-            snapshot_factory,
+        chat, created = (
+            await workspace.chat_manager.get_or_create_scenario_chat(
+                session_id,
+                native_payload["sender_id"],
+                native_payload["channel_id"],
+                _derive_chat_name(native_payload),
+                chat_meta,
+                snapshot_factory,
+            )
         )
     except ValueError as exc:
         raise HTTPException(
@@ -1569,14 +1547,6 @@ async def post_console_chat(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     await _append_uploaded_attachment_references(native_payload, workspace)
-    try:
-        await _append_document_annotation_context(
-            request_data,
-            native_payload,
-            workspace,
-        )
-    except DocumentAnnotationValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
 
     _inject_request_metadata(request, native_payload)
     identity = _resolve_console_identity(request, native_payload, workspace)
@@ -1589,7 +1559,9 @@ async def post_console_chat(
     logger.debug("Console chat: resolved session_id=%s", session_id)
 
     request_mapping = (
-        request_data if isinstance(request_data, dict) else request_data.model_dump()
+        request_data
+        if isinstance(request_data, dict)
+        else request_data.model_dump()
     )
     is_reconnect = request_mapping.get("reconnect") is True
     is_current_reconnect = request_mapping.get("reconnect_mode") == "current"
@@ -1839,7 +1811,10 @@ def _check_wplus_active_session_lock(
     )
     wplus_service = WPlusSopService(workspace=workspace, ownership=ownership)
     active_session = wplus_service.get_active_session()
-    if active_session is not None and active_session.projection.locks_chat_input:
+    if (
+        active_session is not None
+        and active_session.projection.locks_chat_input
+    ):
         raise HTTPException(
             status_code=409,
             detail=(
@@ -2245,13 +2220,15 @@ async def _dispatch_console_stream(
             requested_msgid if isinstance(requested_msgid, str) else None,
         )
     else:
-        queue, run_key, stream_identity, msgid = await _start_console_stream_target(
-            workspace=workspace,
-            tracker=tracker,
-            console_channel=console_channel,
-            session_id=session_id,
-            native_payload=native_payload,
-            suppression_ctx=suppression_ctx,
+        queue, run_key, stream_identity, msgid = (
+            await _start_console_stream_target(
+                workspace=workspace,
+                tracker=tracker,
+                console_channel=console_channel,
+                session_id=session_id,
+                native_payload=native_payload,
+                suppression_ctx=suppression_ctx,
+            )
         )
 
     from ..runner.sse_replay import ReplaySubscription, ReplayUnavailable
@@ -2305,7 +2282,8 @@ async def _dispatch_console_stream(
     stream_headers = _console_chat_stream_headers(
         chat_id=run_key,
         session_id=(
-            native_payload.get("meta", {}).get("resolved_session_id") or session_id
+            native_payload.get("meta", {}).get("resolved_session_id")
+            or session_id
         ),
         msgid=(
             stream_identity.msgid
@@ -2315,7 +2293,9 @@ async def _dispatch_console_stream(
     )
     if resumable:
         stream_headers["X-Swe-Stream-Protocol"] = "cursor-v1"
-    response_class = ReplayStreamingResponse if resumable else StreamingResponse
+    response_class = (
+        ReplayStreamingResponse if resumable else StreamingResponse
+    )
     response_options = {}
     if resumable:
 
@@ -2359,7 +2339,11 @@ async def _claim_console_stop(
         claim.accepted,
         claim.identity.chat_id if claim.identity else None,
         claim.identity.msgid if claim.identity else None,
-        (getattr(claim.status, "value", claim.status) if claim.status else "idle"),
+        (
+            getattr(claim.status, "value", claim.status)
+            if claim.status
+            else "idle"
+        ),
     )
 
 
@@ -2544,10 +2528,12 @@ async def post_console_chat_stop(
             target_chat_id,
         )
         return _console_stop_idle_response()
-    accepted, claimed_chat_id, claimed_msgid, status = await _claim_console_stop(
-        coordinator,
-        target_chat_id,
-        msgid,
+    accepted, claimed_chat_id, claimed_msgid, status = (
+        await _claim_console_stop(
+            coordinator,
+            target_chat_id,
+            msgid,
+        )
     )
     if not accepted:
         return _console_stop_idle_response()
@@ -2571,7 +2557,9 @@ async def post_console_upload(
     # Multipart filename parameters can encode quotes. The form field carries
     # the browser filename as text so literal percent sequences survive.
     filename = (
-        original_filename if original_filename is not None else (file.filename or "")
+        original_filename
+        if original_filename is not None
+        else (file.filename or "")
     )
     try:
         validate_chat_upload_name(filename)
@@ -2599,7 +2587,8 @@ async def post_console_upload(
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(
             status_code=400,
-            detail="File too large (max " f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB)",
+            detail="File too large (max "
+            f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB)",
         )
     workspace_dir_value = getattr(workspace, "workspace_dir", None)
     workspace_dir = Path(workspace_dir_value) if workspace_dir_value else None
@@ -2621,7 +2610,10 @@ async def post_console_upload(
     if isinstance(user_id, str) and user_id and workspace_dir is not None:
         try:
             await run_file_manager_mutation(
-                sign_upload_owner, context_path, workspace, user_id
+                sign_upload_owner,
+                context_path,
+                workspace,
+                user_id,
             )
         except (OSError, ValueError, TypeError, AttributeError):
             logger.warning("Unable to sign upload ownership", exc_info=True)
@@ -2858,7 +2850,9 @@ async def post_file_manager_upload(
         )
         raise HTTPException(
             status_code=400,
-            detail=(f"File too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)"),
+            detail=(
+                f"File too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)"
+            ),
         )
     service = await _get_file_manager_service_for_request(request)
     filename = file.filename or ""

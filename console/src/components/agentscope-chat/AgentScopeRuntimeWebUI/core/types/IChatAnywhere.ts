@@ -60,6 +60,8 @@ export interface IAgentScopeRuntimeWebUIAPIOptions {
     after_event_id?: string;
   }) => Promise<Response>;
 
+  onReplyCompleted?: (chatId: string, replyId: string) => void;
+
   /**
    * @description 是否在请求中携带历史消息
    * @descriptionEn Whether to include history messages in request

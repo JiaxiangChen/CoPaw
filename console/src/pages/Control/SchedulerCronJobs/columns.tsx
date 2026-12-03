@@ -9,7 +9,12 @@ import type { ExecutionModelOption } from "@/hooks/useExecutionModelOptions";
 import { isBroadcastChildJob } from "../CronJobs/components/columns";
 import { isBatchDispatchMode, MODE_LABELS, scheduleLabel } from "./helpers";
 import { dateRangeLabel, isDatePause } from "./dateRange";
-import { managementLabel, schedulingReasons } from "./presentation";
+import {
+  beijingRunTime,
+  managedTimeValue,
+  managementLabel,
+  schedulingReasons,
+} from "./presentation";
 import { ExecutionResult, TaskIdentity } from "./ManagedJobCells";
 import styles from "../CronJobs/index.module.less";
 import layout from "./management.module.less";
@@ -23,7 +28,8 @@ export type ManagedJobAction =
   | "remove"
   | "run"
   | "pause"
-  | "runBatch";
+  | "runBatch"
+  | "pushTemp";
 interface ColumnOptions {
   t: TFunction;
   models: { options: ExecutionModelOption[]; tenantDefaultLabel: string };
@@ -97,6 +103,24 @@ export function createManagedColumns({
               { type: "divider" as const },
             ]
           : []),
+        {
+          key: "pushTemp",
+          label: "推入临时队列",
+          disabled:
+            busy ||
+            job.deleted ||
+            !job.enabled ||
+            Boolean(job.task?.is_running || job.task?.is_paused),
+          onClick: () =>
+            Modal.confirm({
+              title: `把任务「${job.name}」推入临时队列？`,
+              content:
+                "后台会按批调度规则为它生成一次临时执行；同一任务在途期间重复推送会被去重。",
+              okText: "推入",
+              cancelText: t("cronJobs.cancelText"),
+              onOk: () => perform("pushTemp", job),
+            }),
+        },
         {
           key: "progress",
           label: "操作进度",
@@ -294,6 +318,22 @@ export function createManagedColumns({
       width: 130,
       render: (_, job) => <ExecutionResult job={job} />,
     },
+    ...(
+      [
+        ["created_at", "创建时间"],
+        ["updated_at", "更新时间"],
+      ] as const
+    ).map(([key, title]) => ({
+      title,
+      key,
+      dataIndex: key,
+      width: 168,
+      sorter: (a: ManagedJob, b: ManagedJob) =>
+        (managedTimeValue(a[key]) ?? 0) - (managedTimeValue(b[key]) ?? 0),
+      render: (value?: string | null) => (
+        <span className={layout.dateRange}>{beijingRunTime(value)}</span>
+      ),
+    })),
     actions,
   ];
 }

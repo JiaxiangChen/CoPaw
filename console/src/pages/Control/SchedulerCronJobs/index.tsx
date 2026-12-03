@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
-import { Alert, Space, Tabs } from "antd";
+import { Alert, DatePicker, Empty, Input, Select, Space, Tabs } from "antd";
+import dayjs from "dayjs";
 import { Button, Card, Table } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
 import type { ManagedCronContext, ManagedJob } from "@/api/types/schedulerCron";
@@ -22,7 +23,13 @@ import { ManagedBroadcastModal } from "./ManagedBroadcastModal";
 import { ManagedChildrenModal } from "./ManagedChildrenModal";
 import { ManagedProgressModal } from "./ManagedProgressModal";
 import { ManagedRechecksTable } from "./ManagedRechecksTable";
-import { failureMessage, RequestIdentity } from "./helpers";
+import { failureMessage, MODE_LABELS, RequestIdentity } from "./helpers";
+import {
+  beijingDay,
+  filterManagedJobs,
+  SCHEDULING_STATES,
+  type ManagedListFilters,
+} from "./presentation";
 import styles from "../CronJobs/index.module.less";
 import managementStyles from "./management.module.less";
 
@@ -32,11 +39,42 @@ type Panel =
   | { kind: "sync-progress"; job: ManagedJob; taskId: string }
   | null;
 
+const SCHEDULING_OPTIONS = [
+  {
+    label: "当前调度状态",
+    options: SCHEDULING_STATES.map((label) => ({ label, value: label })),
+  },
+  {
+    label: "调度方式",
+    options: Object.entries(MODE_LABELS).map(([mode, label]) => ({
+      label,
+      value: `mode:${mode}`,
+    })),
+  },
+];
+
 function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
   const [includeDeleted, setIncludeDeleted] = useState(false);
   const data = useManagedCronJobs(context, includeDeleted);
+  const [filters, setFilters] = useState<ManagedListFilters>({});
+  const [page, setPage] = useState(1);
+  const today = beijingDay();
+  const jobs = useMemo(
+    () => filterManagedJobs(data.jobs, filters, today),
+    [data.jobs, filters, today],
+  );
+  const hasFilters = Boolean(
+    filters.keyword?.trim() ||
+      filters.enabled ||
+      filters.scheduling ||
+      filters.created,
+  );
+  const changeFilters = (values: ManagedListFilters) => {
+    setFilters((current) => ({ ...current, ...values }));
+    setPage(1);
+  };
   const models = useExecutionModelOptions(true);
   const [panel, setPanel] = useState<Panel>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -51,6 +89,24 @@ function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
         message.success(
           `整批运行已受理，已登记 ${result.enqueued_intents} 条执行`,
         );
+      return;
+    }
+    if (kind === "pushTemp") {
+      const key = `pushTemp:${job.tenant_id}:${job.source_id}:${job.agent_id}:${job.id}`;
+      const identity = requests.current.get(key) ?? new RequestIdentity();
+      requests.current.set(key, identity);
+      const result = await data.pushTemp(job, identity.for({ job_id: job.id }));
+      if (!result) return;
+      identity.reset();
+      if (result.outcome === "enqueued") {
+        message.success(
+          result.batch_id
+            ? `已推入临时队列，批次 ${result.batch_id}`
+            : "已推入临时队列",
+        );
+      } else if (result.outcome === "dropped") {
+        message.warning("该任务已有在途执行，本次未重复入队");
+      }
       return;
     }
     const key = `${kind}:${job.tenant_id}:${job.source_id}:${job.agent_id}:${job.id}`;
@@ -90,6 +146,67 @@ function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
   return (
     <>
       <div className={managementStyles.listToolbar}>
+        <Space
+          className={managementStyles.listFilters}
+          role="group"
+          aria-label="定时任务筛选"
+          wrap
+        >
+          <Input
+            aria-label="搜索任务名称或 ID"
+            placeholder="搜索任务名称或 ID"
+            allowClear
+            className={managementStyles.filterSearch}
+            value={filters.keyword ?? ""}
+            onChange={(event) => changeFilters({ keyword: event.target.value })}
+          />
+          <Select
+            aria-label="任务开关"
+            placeholder="任务开关"
+            allowClear
+            className={managementStyles.filterSwitch}
+            value={filters.enabled}
+            options={[
+              { label: "已启用", value: "enabled" },
+              { label: "已停用", value: "disabled" },
+            ]}
+            onChange={(enabled) => changeFilters({ enabled })}
+          />
+          <Select
+            aria-label="调度状态"
+            placeholder="调度状态"
+            allowClear
+            virtual={false}
+            className={managementStyles.filterScheduling}
+            value={filters.scheduling}
+            options={SCHEDULING_OPTIONS}
+            onChange={(scheduling) => changeFilters({ scheduling })}
+          />
+          <div role="group" aria-label="创建时间范围">
+            <DatePicker.RangePicker
+              className={managementStyles.filterDate}
+              format="YYYY-MM-DD"
+              placeholder={["创建起始日期", "创建结束日期"]}
+              allowClear
+              value={
+                filters.created
+                  ? [dayjs(filters.created[0]), dayjs(filters.created[1])]
+                  : null
+              }
+              onChange={(dates) =>
+                changeFilters({
+                  created:
+                    dates?.[0] && dates[1]
+                      ? [
+                          dates[0].format("YYYY-MM-DD"),
+                          dates[1].format("YYYY-MM-DD"),
+                        ]
+                      : undefined,
+                })
+              }
+            />
+          </div>
+        </Space>
         <Space
           className={managementStyles.toolbarActions}
           role="group"
@@ -131,13 +248,37 @@ function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
       <Card className={styles.tableCard} bodyStyle={{ padding: 0 }}>
         <Table
           columns={columns}
-          dataSource={data.jobs}
+          dataSource={jobs}
           loading={data.loading}
           rowKey={(job) =>
             JSON.stringify([job.tenant_id, job.source_id, job.agent_id, job.id])
           }
-          scroll={{ x: 1435 }}
+          scroll={{ x: 1771 }}
+          locale={
+            hasFilters
+              ? {
+                  emptyText: (
+                    <Empty
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                      description="没有符合筛选条件的任务"
+                    >
+                      <Button
+                        type="link"
+                        onClick={() => {
+                          setFilters({});
+                          setPage(1);
+                        }}
+                      >
+                        清除筛选
+                      </Button>
+                    </Empty>
+                  ),
+                }
+              : undefined
+          }
           pagination={{
+            current: page,
+            onChange: setPage,
             defaultPageSize: 10,
             showSizeChanger: true,
             pageSizeOptions: ["10", "20", "50", "100"],

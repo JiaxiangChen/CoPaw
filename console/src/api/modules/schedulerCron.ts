@@ -17,6 +17,7 @@ import type {
   ManagedRunDateRange,
   ManagedRecheck,
   ManagedRecheckView,
+  ManagedTempPushResult,
 } from "../types/schedulerCron";
 
 const ROOT = "/scheduler/cron/jobs";
@@ -226,6 +227,19 @@ export const schedulerCronApi = {
       "POST",
       { jobId: id },
     ),
+  pushTemp: (context: ManagedCronContext, id: string, requestId: string) =>
+    write<ManagedTempPushResult>(
+      context,
+      "/scheduler/cron/temp-queue/items",
+      "POST",
+      {
+        request_id: requestId,
+        tenant_id: context.tenant_id,
+        source_id: context.source_id,
+        agent_id: context.agent_id,
+        job_id: id,
+      },
+    ),
   execution: (context: ManagedCronContext, id: string, executionId: string) =>
     call<ManagedExecution>(
       context,
@@ -306,6 +320,17 @@ export const schedulerCronApi = {
     ),
   dispatchState: (context: ManagedCronContext, id: string) =>
     call<ManagedDispatchState>(context, `${jobPath(id)}/dispatch-state`),
+  setBatchWorkerRatio: (
+    context: ManagedCronContext,
+    id: string,
+    ratio: number,
+  ) =>
+    write<{ batch_worker_ratio: number }>(
+      context,
+      `${jobPath(id)}/batch-dispatch/worker-ratio`,
+      "PUT",
+      { ratio },
+    ),
   setBatchFollowLevel: (
     context: ManagedCronContext,
     id: string,

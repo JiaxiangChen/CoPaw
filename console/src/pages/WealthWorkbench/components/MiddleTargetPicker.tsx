@@ -90,6 +90,7 @@ function InstitutionPicker({ root }: { root: Institution }) {
   });
   useEffect(() => () => session.dispose(), [session]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const editing = useWealthStore((state) => state.editingId !== null);
   const summaryRef = useRef<HTMLDivElement>(null);
   const summaryColumns = useCardColumns(summaryRef, 210);
   const [orgKeyword, setOrgKeyword] = useState("");
@@ -145,8 +146,8 @@ function InstitutionPicker({ root }: { root: Institution }) {
     current && session.isInstitutionSelected(current.mOrgCode),
   );
   const groups = useMemo(
-    () => groupSelection(session, snapshot),
-    [session, snapshot],
+    () => groupSelection(session, snapshot, editing),
+    [session, snapshot, editing],
   );
   const errors = [...snapshot.statuses].filter(
     ([, state]) => state === "error",
@@ -467,11 +468,21 @@ function InstitutionPicker({ root }: { root: Institution }) {
                 <button
                   type="button"
                   className={styles.link}
-                  onClick={() =>
-                    group.code === "unmatched"
-                      ? session.removeUnknown()
-                      : session.removeInstitution(group.code)
-                  }
+                  onClick={() => {
+                    if (group.code === "unmatched") {
+                      session.removeRecipients(group.users);
+                      return;
+                    }
+                    if (
+                      group.savedRecipients.length < group.users.length ||
+                      group.users.length === 0 ||
+                      group.complete
+                    ) {
+                      session.removeInstitution(group.code);
+                    }
+                    if (group.savedRecipients.length)
+                      session.removeRecipients(group.savedRecipients);
+                  }}
                 >
                   移除该机构
                 </button>
@@ -501,6 +512,7 @@ function statusLabel(status: string) {
 function groupSelection(
   session: DistributionSession,
   snapshot: DistributionSnapshot,
+  editing: boolean,
 ) {
   const anchors = snapshot.anchors.filter(
     (code) =>
@@ -508,6 +520,7 @@ function groupSelection(
       snapshot.selected.some((u) => session.isPersonSelectedIn(code, u)),
   );
   const groups = new Map<string, DistributeTarget[]>();
+  const savedRecipients = new Set<string>();
   for (const user of snapshot.selected) {
     const candidates = anchors.filter((code) =>
       session.isPersonSelectedIn(code, user),
@@ -518,8 +531,11 @@ function groupSelection(
           (other) => other !== code && session.index.contains(other, code),
         ),
     );
-    const code =
-      anchor ?? session.matchedInstitution(user.sapId) ?? "unmatched";
+    const matched = anchor ?? session.matchedInstitution(user.sapId);
+    const savedCode = user.bbkOrgId ?? "";
+    const savedMatch = editing && session.index.nodes.has(savedCode);
+    const code = matched ?? (savedMatch ? savedCode : "unmatched");
+    if (matched === undefined && savedMatch) savedRecipients.add(user.sapId);
     const list = groups.get(code) ?? [];
     list.push(user);
     groups.set(code, list);
@@ -544,6 +560,7 @@ function groupSelection(
       code,
       name: session.index.nodes.get(code)?.mOrgName ?? "未匹配机构",
       users,
+      savedRecipients: users.filter((user) => savedRecipients.has(user.sapId)),
       total: people?.length,
       complete: session.isInstitutionSelected(code),
     };

@@ -38,6 +38,7 @@ import ComposerQuickMenu, {
   ComposerQuickMenuItem,
 } from "@/components/agentscope-chat/ComposerQuickMenu";
 import quickMenuStyles from "@/components/agentscope-chat/ComposerQuickMenu/index.module.less";
+import { getClipboardFiles } from "../Attachments/util";
 import {
   appendChatInputText,
   CHAT_INPUT_APPEND_TEXT_EVENT,
@@ -403,6 +404,16 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
     [inputDisabled, setCurrentFileList, t],
   );
 
+  const handlePaste: React.ClipboardEventHandler<HTMLElement> = (event) => {
+    if (inputDisabled || isSubmittingRef.current) return;
+
+    const files = getClipboardFiles(event.clipboardData);
+    if (files.length === 0) return;
+
+    event.preventDefault();
+    files.forEach(handleBeforeUpload);
+  };
+
   const mergedQuickMenuItems = useMemo(() => {
     const externalItems =
       React.Children.toArray(quickMenuItems).filter(Boolean);
@@ -533,6 +544,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
                   mentionMenuContainer={mentionMenuContainer}
                   mentionMenuPlacement="bottom"
                   onKeyDown={dictating ? undefined : handleKeyDown}
+                  onPaste={handlePaste}
                   onValueChange={setCurrentInputValue}
                   placeholder={placeholder || randomPlaceholder}
                   skillMentions={effectiveSkillMentions}
@@ -544,6 +556,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
                   value={inputValue}
                   onChange={(event) => setCurrentInputValue(event.target.value)}
                   onKeyDown={dictating ? undefined : handleKeyDown}
+                  onPaste={handlePaste}
                   placeholder={placeholder || randomPlaceholder}
                   autoSize={{ minRows: 1, maxRows: 5 }}
                   bordered={false}

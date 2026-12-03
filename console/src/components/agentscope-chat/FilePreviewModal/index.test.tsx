@@ -12,8 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HtmlPreviewTrackingProvider } from "../HtmlPreviewTrackingContext";
 import FilePreviewDrawer from "../FilePreviewDrawer";
 import FilePreviewModal from "./index";
-import { HtmlAnnotationProvider } from "../HtmlAnnotations/context";
-import HtmlAnnotationComposerSummary from "../HtmlAnnotations/ComposerSummary";
 import { cronAccessKey, currentCronContext } from "@/api/cronTaskContext";
 
 type AttachHtmlPreviewClickTracker =
@@ -141,8 +139,8 @@ vi.mock("antd", () => ({
 
 vi.mock("@ant-design/icons", () => ({
   ArrowLeftOutlined: () => <span data-testid="back-icon" />,
-  CloseOutlined: () => <span data-testid="annotation-close-icon" />,
-  CommentOutlined: () => <span data-testid="annotation-comment-icon" />,
+  CloseOutlined: () => <span data-testid="close-icon" />,
+  CommentOutlined: () => <span data-testid="comment-icon" />,
   FullscreenOutlined: () => <span data-testid="fullscreen-icon" />,
 }));
 
@@ -383,11 +381,11 @@ describe("FilePreviewModal HTML preview recording", () => {
     }
   });
 
-  it("does not decode canonical HTML for previews that did not enable annotations", async () => {
+  it("does not decode the original HTML blob when previewing it", async () => {
     const previewBlob = new Blob(["<!doctype html><main>report</main>"], {
       type: "text/html",
     });
-    const readCanonicalText = vi.spyOn(previewBlob, "text");
+    const readPreviewText = vi.spyOn(previewBlob, "text");
     const createObjectURL = vi.fn<typeof URL.createObjectURL>(
       () => "blob:preview",
     );
@@ -418,7 +416,7 @@ describe("FilePreviewModal HTML preview recording", () => {
       );
 
       await waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce());
-      expect(readCanonicalText).not.toHaveBeenCalled();
+      expect(readPreviewText).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
       if (originalCreateObjectURL) {
@@ -542,359 +540,6 @@ describe("FilePreviewModal HTML preview recording", () => {
     }
   });
 
-  it("keeps the HTML drawer annotation-free with a writable composer", async () => {
-    render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewDrawer
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-      </HtmlAnnotationProvider>,
-    );
-
-    await waitFor(() => expect(renderTemplateMock).toHaveBeenCalled());
-    expect(document.querySelector("iframe")).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "添加批注" })).toBeNull();
-  });
-
-  it("shows annotation for an explicitly enabled HTML workspace preview", async () => {
-    render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewModal
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-          presentation="workspace"
-          enableAnnotations
-        />
-        <HtmlAnnotationComposerSummary />
-      </HtmlAnnotationProvider>,
-    );
-
-    fireEvent.click(await screen.findByRole("button", { name: "添加批注" }));
-    await screen.findByText("选择页面元素并描述修改；批注不会改变当前页面。");
-    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
-    iframe.contentDocument!.body.innerHTML =
-      '<button id="workspace-target" type="button">打开详情</button>';
-    fireEvent.click(
-      iframe.contentDocument!.querySelector("#workspace-target")!,
-    );
-    const editor = await screen.findByRole("textbox", { name: "批注内容" });
-    fireEvent.change(editor, { target: { value: "修改工作区按钮文字" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
-    fireEvent.click(screen.getByRole("button", { name: /完成批注/ }));
-
-    expect(await screen.findByText("1 条批注")).toBeVisible();
-  });
-
-  it("selects a DOM target without activating it and stages the saved comment", async () => {
-    render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewModal
-          presentation="drawer"
-          enableAnnotations
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-        <HtmlAnnotationComposerSummary />
-      </HtmlAnnotationProvider>,
-    );
-    const addButton = await screen.findByRole("button", { name: "添加批注" });
-    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
-    act(() => addButton.click());
-    await screen.findByText("选择页面元素并描述修改；批注不会改变当前页面。");
-    iframe.contentDocument!.body.innerHTML =
-      '<button id="target" type="button">打开详情</button>';
-    const target = iframe.contentDocument!.querySelector("#target")!;
-    let activated = false;
-    target.addEventListener("click", () => {
-      activated = true;
-    });
-
-    await waitFor(() => {
-      target.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
-      );
-      expect(screen.getByRole("textbox", { name: "批注内容" })).toBeVisible();
-    });
-    expect(activated).toBe(false);
-    const editor = screen.getByRole("textbox", { name: "批注内容" });
-    act(() => {
-      editor.dispatchEvent(
-        new InputEvent("input", { bubbles: true, data: "修改按钮文字" }),
-      );
-    });
-    // React's controlled textarea needs the testing-library change helper.
-    fireEvent.change(editor, { target: { value: "修改按钮文字" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
-    fireEvent.click(screen.getByRole("button", { name: /完成批注/ }));
-
-    expect(await screen.findByText("1 条批注")).toBeVisible();
-  });
-
-  it("suppresses pre-click target handlers while selecting an annotation", async () => {
-    render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewModal
-          presentation="drawer"
-          enableAnnotations
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-      </HtmlAnnotationProvider>,
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "添加批注" }));
-    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
-    iframe.contentDocument!.body.innerHTML =
-      '<button id="target" type="button">打开详情</button>';
-    const target = iframe.contentDocument!.querySelector("#target")!;
-    const onMouseDown = vi.fn();
-    target.addEventListener("mousedown", onMouseDown);
-
-    target.dispatchEvent(
-      new MouseEvent("mousedown", { bubbles: true, cancelable: true }),
-    );
-
-    expect(onMouseDown).not.toHaveBeenCalled();
-  });
-
-  it("rejects canvas content before resolving a meaningful ancestor", async () => {
-    render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewModal
-          presentation="drawer"
-          enableAnnotations
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-      </HtmlAnnotationProvider>,
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "添加批注" }));
-    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
-    iframe.contentDocument!.body.innerHTML =
-      '<main><section><canvas id="chart"></canvas></section></main>';
-
-    fireEvent.click(iframe.contentDocument!.querySelector("#chart")!);
-
-    expect(
-      await screen.findByText(
-        "该位置没有可寻址的 DOM 内容，无法创建可靠批注。",
-      ),
-    ).toBeVisible();
-    expect(
-      screen.queryByRole("textbox", { name: "批注内容" }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("does not record another preview view when annotation mode exits", async () => {
-    render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewModal
-          presentation="drawer"
-          enableAnnotations
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-      </HtmlAnnotationProvider>,
-    );
-    const addButton = await screen.findByRole("button", { name: "添加批注" });
-    const previewViewCount = () =>
-      recordClickMock.mock.calls.filter(
-        ([payload]) => payload?.event_type === "preview_view",
-      ).length;
-    await waitFor(() => expect(previewViewCount()).toBeGreaterThan(0));
-    const beforeToggle = previewViewCount();
-
-    fireEvent.click(addButton);
-    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
-    act(() => {
-      iframe.contentDocument!.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Escape",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-    await screen.findByRole("button", { name: "添加批注" });
-
-    expect(previewViewCount()).toBe(beforeToggle);
-  });
-
-  it("exits annotation mode when Escape is pressed in the comment editor", async () => {
-    render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewModal
-          presentation="drawer"
-          enableAnnotations
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-      </HtmlAnnotationProvider>,
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "添加批注" }));
-    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
-    iframe.contentDocument!.body.innerHTML =
-      '<button id="target" type="button">打开详情</button>';
-    const target = iframe.contentDocument!.querySelector("#target")!;
-    target.dispatchEvent(
-      new MouseEvent("click", { bubbles: true, cancelable: true }),
-    );
-    const editor = await screen.findByRole("textbox", { name: "批注内容" });
-
-    fireEvent.keyDown(editor, { key: "Escape" });
-
-    expect(screen.getByRole("button", { name: "添加批注" })).toBeVisible();
-    expect(screen.queryByRole("textbox", { name: "批注内容" })).toBeNull();
-  });
-
-  it("repositions a saved marker after iframe scrolling and DOM replacement", async () => {
-    render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewModal
-          presentation="drawer"
-          enableAnnotations
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-      </HtmlAnnotationProvider>,
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "添加批注" }));
-    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
-    iframe.contentDocument!.body.innerHTML =
-      '<button id="target" type="button">打开详情</button>';
-    const target = iframe.contentDocument!.querySelector("#target")!;
-    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
-      left: 10,
-      top: 20,
-      width: 100,
-      height: 30,
-    } as DOMRect);
-
-    await waitFor(() => {
-      target.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
-      );
-      expect(screen.getByRole("textbox", { name: "批注内容" })).toBeVisible();
-    });
-    fireEvent.change(screen.getByRole("textbox", { name: "批注内容" }), {
-      target: { value: "修改按钮" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
-    const marker = document.querySelector(
-      'button[aria-label="编辑批注 1"]',
-    ) as HTMLButtonElement;
-    expect(marker).toBeTruthy();
-    expect(marker).toHaveStyle({ left: "10px", top: "20px" });
-
-    target.remove();
-    const replacement = iframe.contentDocument!.createElement("button");
-    replacement.id = "target";
-    replacement.textContent = "打开详情";
-    vi.spyOn(replacement, "getBoundingClientRect").mockReturnValue({
-      left: 45,
-      top: 80,
-      width: 100,
-      height: 30,
-    } as DOMRect);
-    iframe.contentDocument!.body.append(replacement);
-    fireEvent.scroll(iframe.contentDocument!);
-
-    await waitFor(() => {
-      expect(marker).toHaveStyle({ left: "45px", top: "80px" });
-    });
-  });
-
-  it("keeps interactive annotation markers exposed to assistive technology", async () => {
-    render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewModal
-          presentation="drawer"
-          enableAnnotations
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-      </HtmlAnnotationProvider>,
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "添加批注" }));
-    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
-    iframe.contentDocument!.body.innerHTML =
-      '<button id="target" type="button">打开详情</button>';
-    const target = iframe.contentDocument!.querySelector("#target")!;
-
-    await waitFor(() => {
-      target.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
-      );
-      expect(screen.getByRole("textbox", { name: "批注内容" })).toBeVisible();
-    });
-    fireEvent.change(screen.getByRole("textbox", { name: "批注内容" }), {
-      target: { value: "修改按钮" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
-
-    const marker = document.querySelector(
-      'button[aria-label="编辑批注 1"]',
-    ) as HTMLButtonElement;
-    expect(marker).toBeTruthy();
-    expect(marker.closest('[aria-hidden="true"]')).toBeNull();
-  });
-
-  it("keeps modal, non-HTML and unavailable-composer previews annotation free", async () => {
-    const { rerender } = render(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable={false}>
-        <FilePreviewDrawer
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-      </HtmlAnnotationProvider>,
-    );
-    await waitFor(() => expect(renderTemplateMock).toHaveBeenCalled());
-    expect(screen.queryByRole("button", { name: "添加批注" })).toBeNull();
-
-    rerender(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewModal
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report[auto-preview].html?resultId=result-1&templateId=1"
-          fileName="report.html"
-        />
-      </HtmlAnnotationProvider>,
-    );
-    expect(screen.queryByRole("button", { name: "添加批注" })).toBeNull();
-
-    rerender(
-      <HtmlAnnotationProvider activeChatKey="chat-1" composerAvailable>
-        <FilePreviewDrawer
-          open
-          onClose={vi.fn()}
-          fileUrl="https://example.test/report.pdf"
-          fileName="report.pdf"
-        />
-      </HtmlAnnotationProvider>,
-    );
-    expect(screen.queryByRole("button", { name: "添加批注" })).toBeNull();
-  });
   it("renders a non-blocking right-side preview drawer with the file name", () => {
     render(
       <FilePreviewDrawer

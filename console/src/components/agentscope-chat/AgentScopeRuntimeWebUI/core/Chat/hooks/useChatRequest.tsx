@@ -2,12 +2,16 @@ import { sleep, Stream } from "@/components/agentscope-chat";
 import { useCallback, useRef, useEffect } from "react";
 import { useChatAnywhereOptions } from "../../Context/ChatAnywhereOptionsContext";
 import AgentScopeRuntimeResponseBuilder from "../../AgentScopeRuntime/Response/Builder";
+import { hasVisibleMessageContent } from "../../AgentScopeRuntime/Response/reasoningFallback";
 import {
   AgentScopeRuntimeRunStatus,
   AgentScopeRuntimeMessageType,
 } from "../../AgentScopeRuntime/types";
 import { IAgentScopeRuntimeWebUIMessage } from "@/components/agentscope-chat";
-import { IAgentScopeRuntimeWebUIInputData } from "../../types";
+import {
+  IAgentScopeRuntimeWebUIInputData,
+  type IAgentScopeRuntimeWebUIAPIOptions,
+} from "../../types";
 import { SESSION_TITLE_PATCH_EVENT } from "../../Context/ChatAnywhereSessionsContext";
 import { withResponseHeaderMeta } from "./headerMeta";
 import type { CurrentQARef } from "./currentQARef";
@@ -271,7 +275,11 @@ export default function useChatRequest(options: UseChatRequestOptions) {
   }, []);
 
   const processSSEResponse = useCallback(
-    async (response: Response, owner: ChatRequestOwner) => {
+    async (
+      response: Response,
+      owner: ChatRequestOwner,
+      onReplyCompleted?: IAgentScopeRuntimeWebUIAPIOptions["onReplyCompleted"],
+    ) => {
       const responseMsgid = response.headers?.get("X-Swe-Msgid");
       const responseChatId = response.headers?.get("X-Swe-Chatid");
       const responseSessionId = response.headers?.get("X-Swe-Sessionid");
@@ -683,6 +691,27 @@ export default function useChatRequest(options: UseChatRequestOptions) {
             isTerminalResponse &&
             (canUpdateLiveResponse || appendedMessages.length > 0)
           ) {
+            const replyId = owner.msgid || res.id;
+            if (
+              !didFinish &&
+              onReplyCompleted &&
+              onReplyCompleted === apiOptionsRef.current.onReplyCompleted &&
+              owner.chatId &&
+              replyId &&
+              chunkData?.object === "response" &&
+              chunkData.status === AgentScopeRuntimeRunStatus.Completed &&
+              !extractApprovalAction(chunkData) &&
+              !extractApprovalAction(res) &&
+              res.output?.some(
+                (message) =>
+                  message.role === "assistant" &&
+                  message.status !== AgentScopeRuntimeRunStatus.Failed &&
+                  hasVisibleMessageContent(message) &&
+                  !readStopAppendMetadata(message),
+              )
+            ) {
+              onReplyCompleted(owner.chatId, replyId);
+            }
             if (!canUpdateLiveResponse && appendedMessages.length > 0) {
               // Recovery history owns the body now; finish must not reinsert
               // the obsolete live response through the controller callback.
@@ -789,7 +818,11 @@ export default function useChatRequest(options: UseChatRequestOptions) {
       }
 
       if (response && response.body) {
-        await processSSEResponse(response, requestOwner);
+        await processSSEResponse(
+          response,
+          requestOwner,
+          currentApiOptions.onReplyCompleted,
+        );
       }
     },
     [currentQARef, failActiveResponse, getCurrentSessionId, processSSEResponse],

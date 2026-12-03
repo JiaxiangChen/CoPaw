@@ -2,6 +2,7 @@
 """只遍历已登记工作，按模型池轮转，不能从任务定义生成新触发。"""
 
 from .executions import RUN_TABLE
+from .batch_worker_ratio import BATCH_LINK, EXECUTION_LINK, PARENT_FIELDS
 from .operations import IDENTITY_FIELDS, utc_now
 from .run_accounting import (
     direct_dispatch_sql,
@@ -9,13 +10,18 @@ from .run_accounting import (
     standalone_direct_sql,
 )
 from .date_policy import BEIJING
+from .temp_queue_control import CLAIMABLE_SQL, GENERATION, WATERMARK
 from datetime import timezone
 
 SCOPE_FIELDS = ("source_id", "provider_id", "model_id")
+PARENT_PROJECTION = ",".join(
+    f"parent.{name} AS parent_{name}" for name in IDENTITY_FIELDS
+)
 INVALIDATED = (
     "(d.deleted_at IS NOT NULL OR d.enabled=0 OR s.pause_reason IS NOT NULL "
-    "OR r.enqueued_state_version<s.queue_invalidation_version "
-    "OR ((d.run_start_date IS NOT NULL OR d.run_end_date IS NOT NULL) AND "
+    f"OR r.enqueued_state_version<CASE WHEN r.{GENERATION} IS NULL "
+    f"THEN s.queue_invalidation_version ELSE s.{WATERMARK} END "
+    f"OR (r.{GENERATION} IS NULL AND (d.run_start_date IS NOT NULL OR d.run_end_date IS NOT NULL) AND "
     "(d.run_start_date IS NULL OR d.run_end_date IS NULL OR d.run_start_date>%s OR d.run_end_date<%s)))"
 )
 
@@ -57,15 +63,22 @@ def _occupied_for_job():
     )
 
 
-def _base(running, now=None, *, direct=False):
+def _base(running, now=None, *, direct=False, with_parent=False):
     status = (
         "('running')"
         if running
         else "('queued','dispatching','accepted','dispatch_failed')"
     )
+    parent_join = (
+        " LEFT JOIN swe_cron_managed_trigger_receipts parent ON parent.receipt_id=("
+        f"SELECT c.receipt_id FROM {BATCH_LINK} WHERE {EXECUTION_LINK} AND c.origin='cron' "
+        "ORDER BY c.batch_paused DESC,c.batch_id LIMIT 1)"
+        if with_parent
+        else ""
+    )
     sql = (
         f" FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {_identity_match('r', 'd')} "
-        f"JOIN swe_cron_job_states s ON {_identity_match('r', 's')} "
+        f"JOIN swe_cron_job_states s ON {_identity_match('r', 's')}{parent_join} "
         f"WHERE d.management_owner='scheduler' AND r.status IN {status} "
         "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1' "
         "AND (r.dispatch_lease_until IS NULL OR r.dispatch_lease_until<=%s)"
@@ -74,6 +87,7 @@ def _base(running, now=None, *, direct=False):
     timestamp = moment.replace(tzinfo=None).isoformat(" ")
     params = [timestamp]
     if not running:
+        sql += f" AND {CLAIMABLE_SQL}"
         direction = "" if direct else "NOT "
         sql += f" AND {direction}{direct_dispatch_sql('r')}"
         # 两条派发路径均须在分页前排除已暂停的批次。
@@ -90,8 +104,13 @@ def _base(running, now=None, *, direct=False):
         params.extend((timestamp, today, today))
         # 独立任务照常交由 SWE 判断重叠；批内文本仍遵守任务级并发限制。
         standalone = f"{standalone_direct_sql('r')} OR " if direct else ""
+        redelivery = (
+            "r.status='accepted'"
+            if direct
+            else "r.status IN ('accepted','dispatching')"
+        )
         sql += (
-            f" AND ({standalone}r.status='accepted' OR {INVALIDATED} OR "
+            f" AND ({standalone}{redelivery} OR {INVALIDATED} OR "
             f"{_occupied_for_job()} "
             "< CAST(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.runtime.max_concurrency')) AS UNSIGNED))"
         )
@@ -99,9 +118,9 @@ def _base(running, now=None, *, direct=False):
     return sql, params
 
 
-def priority_candidates(scope, now):
+def priority_candidates(scope, now, *, with_parent=False):
     """仅取需要新占容量的有效候选，不为清理失效队列或恢复受理请求留位。"""
-    sql, params = _base(False, now)
+    sql, params = _base(False, now, with_parent=with_parent)
     today = (
         now.replace(tzinfo=timezone.utc).astimezone(BEIJING).date().isoformat()
     )
@@ -111,6 +130,8 @@ def priority_candidates(scope, now):
         + " AND ".join(f"r.{name}=%s" for name in SCOPE_FIELDS)
     )
     fields = ",".join(f"r.{name}" for name in IDENTITY_FIELDS)
+    if with_parent:
+        fields += "," + PARENT_PROJECTION
     return (
         f"SELECT {fields}, {_occupied_for_job()} AS occupied_count, "
         "CAST(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.runtime.max_concurrency')) AS UNSIGNED) AS max_concurrency"
@@ -147,15 +168,66 @@ class ManagedWorkQuery:
             (*params, self.limit),
         )
 
-    async def rows(self, *, running, scope=None, direct=False):
-        sql, params = _base(running, direct=direct)
+    async def rows(
+        self,
+        *,
+        running,
+        scope=None,
+        direct=False,
+        full_parents=(),
+        attempted=(),
+        limit=None,
+        with_parent=False,
+    ):
+        now = utc_now()
+        sql, params = _base(
+            running,
+            now,
+            direct=direct,
+            with_parent=with_parent,
+        )
+        fields = "r.execution_id"
+        today = (
+            now.replace(tzinfo=timezone.utc)
+            .astimezone(BEIJING)
+            .date()
+            .isoformat()
+        )
+        if with_parent:
+            fields += (
+                f",{PARENT_PROJECTION}, CASE WHEN r.status IN ('queued','dispatch_failed') "
+                f"AND NOT {INVALIDATED} THEN 1 ELSE 0 END AS needs_worker"
+            )
+            params[:0] = (today, today)
         if scope is not None:
             sql += " AND " + " AND ".join(
                 f"r.{name}=%s" for name in SCOPE_FIELDS
             )
             params.extend(scope[name] for name in SCOPE_FIELDS)
+        if full_parents:
+            keys = ",".join("(%s,%s,%s,%s)" for _ in full_parents)
+            identity = ",".join(
+                f"{field} COLLATE utf8mb4_bin"
+                for field in PARENT_FIELDS.split(",")
+            )
+            sql += (
+                " AND (r.status NOT IN ('queued','dispatch_failed') OR "
+                f"{INVALIDATED} OR NOT EXISTS (SELECT 1 FROM {BATCH_LINK} "
+                f"WHERE {EXECUTION_LINK} AND c.origin='cron' AND ({identity}) IN ({keys})))"
+            )
+            params.extend(
+                (
+                    today,
+                    today,
+                    *(value for key in full_parents for value in key),
+                ),
+            )
+        if attempted:
+            marks = ",".join("%s" for _ in attempted)
+            sql += f" AND r.execution_id NOT IN ({marks})"
+            params.extend(attempted)
         return await self.db.fetch_all(
-            "SELECT r.execution_id"
+            f"SELECT {fields}"
             + sql
             + (
                 " ORDER BY r.updated_at,r.queue_order"
@@ -163,5 +235,5 @@ class ManagedWorkQuery:
                 else _batch_order(direct=direct)
             )
             + " LIMIT %s",
-            (*params, self.limit),
+            (*params, self.limit if limit is None else limit),
         )

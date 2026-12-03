@@ -63,6 +63,8 @@ export type ManagedCronSpec = Omit<CronJobSpecInput, "id" | "schedule"> & {
 };
 
 export interface ManagedJob extends CronJobSpecOutput {
+  created_at?: string | null;
+  updated_at?: string | null;
   has_distributed_children?: boolean;
   has_undeleted_children?: boolean;
   run_date_range?: ManagedRunDateRange | null;
@@ -118,6 +120,16 @@ export interface ManagedExecution {
   settled_status?: string | null;
   settled_at?: string | null;
   settled_error_code?: string | null;
+}
+
+/** 临时队列同步推送结果；dropped 表示已有在途执行，不算失败。 */
+export interface ManagedTempPushResult {
+  outcome: "enqueued" | "dropped" | "rejected";
+  reason: string | null;
+  batch_id: string | null;
+  execution_id: string | null;
+  execution_status: string | null;
+  attempt: number | null;
 }
 
 export interface ManagedPage<T> {
@@ -182,6 +194,7 @@ export interface ManagedDispatchState {
   job_id: string;
   state: ManagedDispatchMode;
   batch_follow_level?: number | null;
+  batch_worker_ratio?: number | null;
   version: number;
   effective_state: ManagedDispatchMode | "mixed";
   operation_id?: string | null;

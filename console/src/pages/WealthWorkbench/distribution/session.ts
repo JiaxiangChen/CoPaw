@@ -422,15 +422,6 @@ export class DistributionSession {
     }
     this.emit();
   }
-  removeUnknown() {
-    this.removeRecipients(
-      [...this.selected.values()].filter(
-        ({ sapId }) =>
-          !this.selectionScopes.has(sapId) &&
-          this.matchedInstitution(sapId) === undefined,
-      ),
-    );
-  }
   clear() {
     this.removeInstitution(this.index.root.mOrgCode);
   }

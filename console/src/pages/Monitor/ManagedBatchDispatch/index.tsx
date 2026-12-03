@@ -6,7 +6,9 @@ import {
   Dropdown,
   Empty,
   Input,
+  Modal,
   Pagination,
+  Popconfirm,
   Progress,
   Segmented,
   Select,
@@ -26,8 +28,9 @@ import { DEFAULT_SOURCE_ID } from "../../../constants/identity";
 import { getUserId } from "../../../utils/identity";
 import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import styles from "../CronBatchDispatch/index.module.less";
-import { followLevelStars, statusTag, timeText } from "./format";
+import { batchPriority, statusTag, timeText } from "./format";
 import { followLevelOptions } from "@/constants/batchFollow";
+import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
 import { useBoardResource } from "./useBoardResource";
 import BatchDetail from "./BatchDetail";
 import SharedWorkers from "./SharedWorkers";
@@ -67,6 +70,15 @@ function buildRange(key: string): [Dayjs, Dayjs] {
   ];
 }
 function Board({ source, actor }: { source: string; actor: string }) {
+  const [tab, setTab] = useState<"cron" | "temp_queue">("cron");
+  const temporary = tab === "temp_queue";
+  const [controlSaving, setControlSaving] = useState(false);
+  const [ratioEditor, setRatioEditor] = useState<{
+    batchId: string;
+    ratio: number;
+  } | null>(null);
+  const [ratioSaving, setRatioSaving] = useState(false);
+  const [menuBatch, setMenuBatch] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState("today");
   const [range, setRange] = useState<[Dayjs, Dayjs]>(() => buildRange("today"));
   const [status, setStatus] = useState("");
@@ -112,7 +124,10 @@ function Board({ source, actor }: { source: string; actor: string }) {
   const loadBatches = useCallback(
     (signal: AbortSignal) => {
       void refresh;
-      return managedBatchBoard.batches(
+      const queryBatches = temporary
+        ? managedBatchBoard.tempBatches
+        : managedBatchBoard.batches;
+      return queryBatches(
         source,
         {
           ...batchFilters,
@@ -122,9 +137,39 @@ function Board({ source, actor }: { source: string; actor: string }) {
         signal,
       );
     },
-    [source, batchFilters, page, refresh],
+    [source, batchFilters, page, refresh, temporary],
   );
   const batches = useBoardResource(loadBatches);
+  const loadControl = useCallback(
+    (signal: AbortSignal) => {
+      void refresh;
+      return temporary
+        ? managedBatchBoard.tempControl(source, signal)
+        : Promise.resolve(null);
+    },
+    [source, refresh, temporary],
+  );
+  const tempControl = useBoardResource(loadControl);
+  const changeTempQueue = async (action: "pause" | "clear") => {
+    if (controlSaving || !tempControl.value) return;
+    setControlSaving(true);
+    try {
+      if (action === "clear") {
+        await managedBatchBoard.clearTempQueue(source);
+        message.success("清空已受理");
+      } else {
+        await managedBatchBoard.pauseTempQueue(
+          source,
+          !tempControl.value.paused,
+        );
+      }
+      reload();
+    } catch {
+      message.error("临时队列操作失败，请重试");
+    } finally {
+      setControlSaving(false);
+    }
+  };
   const loadWorkers = useCallback(
     (signal: AbortSignal) => {
       void refresh;
@@ -178,6 +223,46 @@ function Board({ source, actor }: { source: string; actor: string }) {
           </Button>
         </Space>
       </header>
+      <Space wrap>
+        <Segmented
+          aria-label="批次来源"
+          value={tab}
+          options={[
+            { value: "cron", label: "正常批次" },
+            { value: "temp_queue", label: "临时任务" },
+          ]}
+          onChange={(value) => {
+            setTab(value === "temp_queue" ? value : "cron");
+            setSelected("");
+            setMenuBatch(null);
+            setStatus("");
+            setPage(1);
+          }}
+        />
+        {temporary && (
+          <>
+            {tempControl.error && (
+              <Alert type="error" message={tempControl.error} />
+            )}
+            <Button
+              disabled={!tempControl.value || controlSaving}
+              onClick={() => void changeTempQueue("pause")}
+            >
+              {tempControl.value?.paused ? "恢复临时队列" : "暂停临时队列"}
+            </Button>
+            <Popconfirm
+              title="清空之前受理的未开始临时任务？"
+              okText="确认清空"
+              cancelText="返回"
+              onConfirm={() => changeTempQueue("clear")}
+            >
+              <Button danger disabled={!tempControl.value || controlSaving}>
+                清空未开始任务
+              </Button>
+            </Popconfirm>
+          </>
+        )}
+      </Space>
       <section className={styles.toolbar}>
         <Segmented
           value={shortcut}
@@ -216,6 +301,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
             { value: "running", label: "运行中" },
             { value: "completed", label: "已完成" },
             { value: "failed", label: "失败" },
+            ...(temporary ? [{ value: "cancelled", label: "已取消" }] : []),
           ]}
           onChange={(value) => {
             setStatus(value);
@@ -330,22 +416,71 @@ function Board({ source, actor }: { source: string; actor: string }) {
                 <Dropdown
                   key={item.batch_id}
                   trigger={["contextMenu"]}
-                  disabled={typeof item.batch_follow_level !== "number"}
+                  autoFocus
+                  open={!temporary && menuBatch === item.batch_id}
+                  onOpenChange={(open) =>
+                    setMenuBatch((current) =>
+                      open
+                        ? item.batch_id
+                        : current === item.batch_id
+                        ? null
+                        : current,
+                    )
+                  }
+                  disabled={
+                    temporary ||
+                    (typeof item.batch_follow_level !== "number" &&
+                      !item.batch_worker_ratio_editable)
+                  }
                   menu={{
-                    items: followLevelOptions.map((option) => ({
-                      key: String(option.value),
-                      label: option.label,
-                    })),
+                    items: [
+                      ...(typeof item.batch_follow_level === "number"
+                        ? followLevelOptions.map((option) => ({
+                            key: String(option.value),
+                            label: option.label,
+                          }))
+                        : []),
+                      ...(item.batch_worker_ratio_editable &&
+                      typeof item.batch_worker_ratio === "number"
+                        ? [
+                            {
+                              key: "worker-ratio",
+                              label: "最大占用 Worker 比例…",
+                            },
+                          ]
+                        : []),
+                    ],
                     selectable: true,
                     selectedKeys: [String(item.batch_follow_level ?? 0)],
                     onClick: ({ key }: { key: string }) => {
-                      void setFollowLevel(item.batch_id, Number(key));
+                      setMenuBatch(null);
+                      if (
+                        key === "worker-ratio" &&
+                        typeof item.batch_worker_ratio === "number"
+                      ) {
+                        setRatioEditor({
+                          batchId: item.batch_id,
+                          ratio: item.batch_worker_ratio,
+                        });
+                      } else {
+                        void setFollowLevel(item.batch_id, Number(key));
+                      }
                     },
                   }}
                 >
                   <button
                     type="button"
                     onClick={() => setSelected(item.batch_id)}
+                    onKeyDown={(event) => {
+                      if (
+                        !temporary &&
+                        (event.key === "ContextMenu" ||
+                          (event.shiftKey && event.key === "F10"))
+                      ) {
+                        event.preventDefault();
+                        setMenuBatch(item.batch_id);
+                      }
+                    }}
                     className={`${styles.batchRow} ${
                       batch?.batch_id === item.batch_id
                         ? styles.batchRowSelected
@@ -354,7 +489,10 @@ function Board({ source, actor }: { source: string; actor: string }) {
                   >
                     <span className={styles.batchIdentity}>
                       <strong>{item.job_name || "未命名任务"}</strong>
-                      {followLevelStars(item.batch_follow_level)}
+                      {batchPriority(
+                        item.batch_follow_level,
+                        item.batch_worker_ratio,
+                      )}
                       <em title={item.batch_id}>{item.batch_id}</em>
                       <small>{item.job_id}</small>
                     </span>
@@ -406,7 +544,11 @@ function Board({ source, actor }: { source: string; actor: string }) {
                 </Dropdown>
               ))}
               {!batches.loading && !items.length && (
-                <Empty description="当前范围内暂无批次" />
+                <Empty
+                  description={
+                    temporary ? "当前范围内暂无临时任务" : "当前范围内暂无批次"
+                  }
+                />
               )}
             </div>
           </Spin>
@@ -439,6 +581,31 @@ function Board({ source, actor }: { source: string; actor: string }) {
           )}
         </article>
       </section>
+      {ratioEditor && (
+        <Modal
+          open
+          title="配置 Worker 比例"
+          footer={null}
+          closable={!ratioSaving}
+          maskClosable={!ratioSaving}
+          keyboard={!ratioSaving}
+          onCancel={() => setRatioEditor(null)}
+        >
+          <BatchWorkerRatioEditor
+            value={ratioEditor.ratio}
+            onSavingChange={setRatioSaving}
+            onSave={async (ratio) => {
+              await managedBatchBoard.setWorkerRatio(
+                source,
+                ratioEditor.batchId,
+                ratio,
+              );
+              reload();
+              setRatioEditor(null);
+            }}
+          />
+        </Modal>
+      )}
       <SharedWorkers
         scope={{ source, start, end, refresh }}
         value={workers.value}

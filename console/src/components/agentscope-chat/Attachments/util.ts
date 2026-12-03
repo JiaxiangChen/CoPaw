@@ -1,3 +1,13 @@
+export function getClipboardFiles(clipboardData: DataTransfer): File[] {
+  const files = Array.from(clipboardData?.files || []);
+  if (files.length > 0) return files;
+
+  return Array.from(clipboardData?.items || [])
+    .filter((item) => item.kind === "file")
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => file !== null);
+}
+
 // Follow code is copy from `antd/components/upload/utils.ts`:
 
 export const isImageFileType = (type: string): boolean =>

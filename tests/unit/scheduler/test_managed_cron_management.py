@@ -38,7 +38,8 @@ class ManagementDatabase(QueryDatabase):
         self.conn.executescript("""
             CREATE TABLE swe_cron_execution_runs (
                 execution_id TEXT PRIMARY KEY, tenant_id TEXT, source_id TEXT,
-                agent_id TEXT, job_id TEXT, status TEXT, settled_status TEXT
+                agent_id TEXT, job_id TEXT, status TEXT, settled_status TEXT,
+                temp_queue_generation INTEGER, dispatch_owner TEXT DEFAULT ''
             );
             CREATE TABLE swe_cron_managed_broadcast_tasks (
                 task_id TEXT PRIMARY KEY, active_key TEXT UNIQUE,
@@ -81,7 +82,10 @@ class ManagementDatabase(QueryDatabase):
 
     async def fetch_all(self, query, params=None):
         return await super().fetch_all(
-            query.replace(" FOR UPDATE", ""),
+            query.replace(" FOR UPDATE SKIP LOCKED", "").replace(
+                " FOR UPDATE",
+                "",
+            ),
             params,
         )
 
@@ -90,7 +94,13 @@ class ManagementDatabase(QueryDatabase):
             value.isoformat(" ") if isinstance(value, datetime) else value
             for value in (params or ())
         )
-        cursor = self.conn.execute(query.replace("%s", "?"), values)
+        cursor = self.conn.execute(
+            query.replace(
+                "ON DUPLICATE KEY UPDATE source_id=source_id",
+                "ON CONFLICT(source_id) DO NOTHING",
+            ).replace("%s", "?"),
+            values,
+        )
         return cursor.rowcount
 
 

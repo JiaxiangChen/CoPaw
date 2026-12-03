@@ -45,7 +45,7 @@ describe("FollowUpSubmitCoordinator", () => {
     expect(notifyFailure).not.toHaveBeenCalled();
   });
 
-  it("preserves the HTML annotation payload while stopping an active run", async () => {
+  it("preserves chat business parameters while stopping an active run", async () => {
     let generating = true;
     const submit = vi.fn(async () => {});
     const coordinator = new FollowUpSubmitCoordinator({
@@ -58,20 +58,17 @@ describe("FollowUpSubmitCoordinator", () => {
       notifyFailure: vi.fn(),
       sleepMs: vi.fn(async () => {}),
     });
-    const annotationSubmission = {
-      query: "处理页面批注",
+    const submission = {
+      query: "继续完善方案",
       fileList: [],
       biz_params: {
-        document_annotations: {
-          schema_version: 1,
-          source: { attachment_url: "/source.html" },
-        },
+        mode: "plan",
       },
     };
 
-    await coordinator.enqueue(annotationSubmission);
+    await coordinator.enqueue(submission);
 
-    expect(submit).toHaveBeenCalledWith(annotationSubmission);
+    expect(submit).toHaveBeenCalledWith(submission);
   });
 
   it("keeps only the latest pending follow-up message while stop is in progress", async () => {

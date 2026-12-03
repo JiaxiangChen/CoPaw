@@ -17,12 +17,10 @@
 - 未发布来源的准入拒绝：`src/swe/app/conversation_storage/tenant_admission.py`（`TenantNotPublished`）与 `src/swe/database/pool.py` 的连接租约。
 - 旧 `history.py`、`archive_reader.py`、`migration/source_state.py`、`verify_fast.py`、`install_records.py`、`importer.py` 均已删除，不要按这些路径排查。
 
-## HTML 批注入口隐藏与报告意见空壳
+## 会话文件预览与报告意见
 
-- 聊天 HTML 批注主体在 `console/src/components/agentscope-chat/HtmlAnnotations/` 和 `FilePreviewModal/index.tsx`；先检查 `pages/Chat/index.tsx` 的 `FileManager enableSessionAnnotations` 与 `FilePreviewDrawer/index.tsx` 的 `enableAnnotations`，当前均显式为 false。2026-10-09 的 `0e7c6a8c7`（hide annotations function）主动隐藏入口，代码保留不代表用户可见。
-- 请求链路为 Chat 上传原始 HTML、`/console/chat` 的 `_append_document_annotation_context`、`src/swe/app/document_annotations.py` 校验，再由请求级 `publish_annotated_html` 发布独立的新文件。进度清单见 `openspec/changes/add-html-drawer-annotations/tasks.md`，未勾选项应结合实际代码与测试复核，不能直接当作缺失实现。
-- `pages/ReportView/annotation/` 是另一套报告意见占位代码：Hook 仅返回模式状态，工具栏和列表为空，ReportView 未引用；`api/modules/reportAnnotation.ts` 的 `/report/note/rework` 声明不能证明该流程已经接通。
-- 回归入口：`tests/unit/app/test_document_annotations.py`、`tests/unit/agents/tools/test_publish_annotated_html.py`、前端 `HtmlAnnotations/*.test.*` 与 `FilePreviewModal/index.test.tsx`。2026-11-23 本地核查后端 29 项通过，前端上述范围 48 项中 46 项通过，失败项为 HTML URL 切换和原始字节保留（收到 `[object Blob]`）；尚未验证真实 Chromium 108、嵌入场景及模型端到端产物。
+- 普通会话文件从 `pages/Chat/components/FileManager/index.tsx` 进入 `FilePreviewModal`，后者也承载文件抽屉和报告预览。排查时区分 `workspace`、`drawer` 和 `modal` 展示方式，以及普通文件加载和动态报告渲染。
+- 旧聊天 HTML 元素批注及其 Agent 改写链路已移除。报告意见由 `pages/ReportView/annotation/` 提供，报告补充流程调用 `/report/note/rework`；相关入口在 `FilePreviewModal` 的 `supplementEnabled` 分支。
 
 ## 只暂停当前执行批次
 
@@ -46,6 +44,11 @@
 - 日期/年份/日历组合从 `scheduler/src/scheduler/app/services/cron/calendar_schedule.py`、`managed/calendar_views.py`、`managed/external_query.py` 查起；外部查询缓存键必须包含日期区间。SWE 的 `managed_models.py` 也要接受同样的新版年份与 W/LW，不能只修 Scheduler 后在 prepare 再报 422。
 - 新通知从 `managed_execution_api._source_config_scope` 的来源快照传到后台，再在 `ExecutionWriter.complete` 事务外查询原定通知日。`managed_history.notification_fields` 写 pending/not_required；Monitor 子任务汇总不重置该字段，领取必须仍为 pending。
 - 排查先区分手动执行（豁免）、来源开关关闭、任务根本未执行、日历 fallback，以及已有 pending 积压记录。发送 worker 不按实际发送日重新过滤，不能把工作日旧通知在周末发送误判为本轮判定失效。
+
+## 聊天回复浏览器通知
+
+- 先检查「系统特性配置 → 受控功能开关」中当前来源的 `feature_switches.chat_reply_browser_notifications_enabled`，默认关闭。浏览器权限属于 CoPaw 的域名，通过独立授权页申请，嵌入聊天页复用已授予的权限。
+- 通知由 [聊天请求流](../../console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx) 的交互成功终态触发，页面须留在后台标签页，且带有助手回复。定时任务执行和打开会话时的历史恢复不触发。跨域排查时先确认 iframe 在切换浏览器标签页后仍挂载，再验证权限和通知点击回跳。
 - 系统任务使用独立 `system.platform.system_platform_cron`，保留原五段平台规则，不走用户 W/LW 每日候选；不能将共享年份解析的放宽误传给不携带年字段的系统转换器。
 - 最新范围和预发检查见 `docs/deployment/cron_workday_system_port_20261104.md`；组合回归见 `test_managed_workday_year_dates.py` 和 `test_managed_notification_calendar_context.py`。
 
@@ -426,9 +429,9 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 人员查询成功不能重放已完成的全选意图：`pendingSelections` 只跟踪尚未完成的选择，纯查看结果仅更新缓存和已选人员信息，不扩大发布名单。上级响应只写入对应查询范围的缓存，下级保留自己的独立查询结果。
 - 人员查询按机构排队，每个请求只查一个机构及其完整子树，避免把多个机构的平铺响应混作当前名单。请求等待窗口为 500 毫秒，后续点击不延长已有请求的等待；同一时间只发一个人员请求，排队时间计入等待窗口。
 - 父子勾选联动覆盖零人子树：已查询的下级按自己的名单判断全选或半选，未独立查询的上级可根据已缓存子级名单中的已选人员显示半选，已确认的零人子级仍支持单独取消。主动取消已勾选的零人子级使祖先半选，补全父级可从缓存恢复。仅查看零人子级不会改变祖先的全选状态。非空子级重新选齐人员后，上级可以恢复全选。全选状态同时检查人员和零人后代，汇总在人数相同但机构未全选时显示“部分选择”。
-- 机构勾选、取消和汇总使用选择来源和各机构独立查询的人员 ID，不依据人员的归属字段。机构汇总只记录实际完成的选择，等待或失败的全选不合并已有支行卡片；取消待选保留原分组，逐人或按搜索结果清空机构后清理对应分组。未匹配历史人员独立展示，不维持已清空机构的分组记录。
+- 机构勾选和取消使用选择来源和各机构独立查询的人员 ID。机构汇总只记录实际完成的选择，等待或失败的全选不合并已有支行卡片；取消待选保留原分组，逐人或按搜索结果清空机构后清理对应分组。未匹配历史人员独立展示，不维持已清空机构的分组记录。
 - 选择和失败：未选或半选点击补全，全选点击清空；全选失败后的半选点击重新排队查询，保留原有已选人员。等待或加载期间再次点击取消待选，保留已有选择，取消待选不会被旧响应重新勾上。某批失败不阻塞后续批次，失败机构支持手动重试或取消待选操作，保留已有选择。`distributionBlocked` 同时约束创建页发布按钮和 store 发布入口：等待、查询中及未解决的全选失败都阻止发布，单纯查看失败不永久阻止发布。
-- 编辑回显：保留历史人员及机构编码；历史人员先归入“未匹配机构”，取得独立名单后才按其中的人员 ID 匹配并判断全部或部分选择。上级名单确认历史人员已经全选后，未查询的下级也可继承勾选，无需重新全选上级。未匹配人员只能由用户明确移除，移除按人员 ID 从整份规划的已选名单生效。
+- 编辑回显：保留历史人员及机构编码；编辑时可用历史人员的 `bbkOrgId` 匹配机构树的 `mOrgCode` 回显分组；已查询名单中的人员 ID 和本次选择来源优先。无法归组的历史人员显示为“未匹配机构”，勾选状态按人员名单判断。上级名单确认历史人员已经全选后，未查询的下级也可继承勾选，无需重新全选上级。未匹配人员只能由用户明确移除，移除按人员 ID 从整份规划的已选名单生效。
 - 旧的 `branchTreeInfo`、`fetchDistributeBranches` 及 Python 代理仅保留兼容，不用于新中台组件。部署网关需将两个新路径转发到原机构人员服务，服务端凭证和 Cookie 处理沿用既有部署约定。
 - 回归入口：`distribution/api.test.ts`、`distribution/session.test.ts`、`TargetPicker.branches.test.tsx`、`TargetPicker.edit.test.tsx`、`Create/draftLifecycle.test.tsx`、`operations.switching.test.tsx` 和 `store.test.ts`。完整设计约定见 [分发目标选择器设计](../../docs/superpowers/specs/2026-11-03-wealth-distribution-target-picker-design.md)。
 
