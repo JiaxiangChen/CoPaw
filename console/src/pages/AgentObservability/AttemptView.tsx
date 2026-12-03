@@ -205,7 +205,7 @@ export default function AttemptView({
   const [target, setTarget] = useState<string | null>(linkedSpan);
   const [invalid, setInvalid] = useState(false);
   const [locationError, setLocationError] = useState(false);
-  const [locationRetry, setLocationRetry] = useState(0);
+  const [locationRequest, setLocationRequest] = useState(0);
   const [copyStatus, setCopyStatus] = useState("");
   const [copyLink, setCopyLink] = useState("");
   const [query, setQuery] = useState("");
@@ -276,6 +276,7 @@ export default function AttemptView({
     setInvalid(false);
     setDrawerDismissed(false);
     setTarget(span.span_id);
+    setLocationRequest((request) => request + 1);
     if (span.attempt_id) setSelectedAttempt(span.attempt_id);
     updateLink(span.attempt_id, span.span_id);
   };
@@ -366,13 +367,13 @@ export default function AttemptView({
   }, [linkedAttempt, attemptIds]);
   useEffect(() => {
     resolvedLocation.current = null;
-  }, [runId, target, locationRetry]);
+  }, [runId, target, locationRequest]);
   useEffect(() => {
     const locationKey = JSON.stringify([
       runId,
       linkedAttempt,
       target,
-      locationRetry,
+      locationRequest,
     ]);
     if (
       !target ||
@@ -446,7 +447,7 @@ export default function AttemptView({
     linkedAttempt,
     selectedAttempt,
     loading,
-    locationRetry,
+    locationRequest,
   ]);
   useEffect(() => {
     if (!selected || selected !== target) return;
@@ -1038,7 +1039,7 @@ export default function AttemptView({
             <Button
               onClick={() => {
                 setLocationError(false);
-                setLocationRetry((n) => n + 1);
+                setLocationRequest((n) => n + 1);
               }}
             >
               重试定位

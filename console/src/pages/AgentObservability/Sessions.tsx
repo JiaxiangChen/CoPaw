@@ -305,19 +305,21 @@ function SessionListView({
             onChange={(e) => setTitle(e.target.value)}
           />
         </label>
-        <Checkbox
-          checked={onlyObserved}
-          onChange={(event) => {
-            const next = new URLSearchParams(location.search);
-            if (event.target.checked) next.set("only_observed", "true");
-            else next.delete("only_observed");
-            next.delete("cursor");
-            next.delete("previous");
-            updateQuery(next);
-          }}
-        >
-          仅看有观测记录
-        </Checkbox>
+        <div className={styles.observedFilter}>
+          <Checkbox
+            checked={onlyObserved}
+            onChange={(event) => {
+              const next = new URLSearchParams(location.search);
+              if (event.target.checked) next.set("only_observed", "true");
+              else next.delete("only_observed");
+              next.delete("cursor");
+              next.delete("previous");
+              updateQuery(next);
+            }}
+          >
+            仅看有观测记录
+          </Checkbox>
+        </div>
         <Button type="primary" htmlType="submit">
           查找
         </Button>

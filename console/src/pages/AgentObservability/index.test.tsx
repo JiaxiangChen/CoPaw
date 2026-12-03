@@ -51,7 +51,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("shows known partial model usage and leaves an unknown Run total empty", async () => {
+it("shows known partial model usage and marks an unknown Run total", async () => {
   request.mockImplementation((path: string) =>
     Promise.resolve(
       path.includes("capabilities")
@@ -80,7 +80,7 @@ it("shows known partial model usage and leaves an unknown Run total empty", asyn
   ).toHaveTextContent("已观测 20");
   expect(
     within(summary).getByText("输出 Tokens").nextElementSibling,
-  ).toBeEmptyDOMElement();
+  ).toHaveTextContent("未记录");
 });
 
 it("shows the Run data quality independently of its status", async () => {
@@ -870,6 +870,18 @@ it("locates an exception in an earlier Attempt with unloaded ancestors", async (
       "true",
     ),
   );
+  fireEvent.click(screen.getByRole("button", { name: "收起 parent" }));
+  expect(
+    screen.queryByRole("treeitem", { name: /failure/ }),
+  ).not.toBeInTheDocument();
+  const locateException = screen.getByRole("button", { name: /定位异常/ });
+  await waitFor(() =>
+    expect(locateException).not.toHaveClass("ant-btn-loading"),
+  );
+  fireEvent.click(locateException);
+  expect(
+    await screen.findByRole("treeitem", { name: /failure/ }),
+  ).toHaveAttribute("aria-selected", "true");
   const query = request.mock.calls
     .map(([p]) => p as string)
     .find((p) => p.includes("/spans/search"))!;

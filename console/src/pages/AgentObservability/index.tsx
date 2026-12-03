@@ -48,7 +48,7 @@ const tokens = (run: Run) =>
 const calls = (run: Run) =>
   `模型 ${value(run.llm_calls)} / 工具 ${value(run.tool_calls)}`;
 const observedTokens = (count: number | null) =>
-  count == null ? "" : `已观测 ${count.toLocaleString()}`;
+  count == null ? "未记录" : `已观测 ${count.toLocaleString()}`;
 const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
 const statuses = [
   "accepted",
