@@ -198,6 +198,64 @@ async def _zero_execute(sql, params=None):
     return 0
 
 
+async def test_dependency_probe_calls_the_swe_gateway_without_a_service_token(
+    monkeypatch,
+):
+    import httpx
+
+    from scheduler.app.services.cron.managed import dependency_gate
+
+    monkeypatch.setenv(
+        "SCHEDULER_SWE_API_BASE_URL",
+        "https://gateway.example/api",
+    )
+    monkeypatch.setenv(
+        "SCHEDULER_SWE_INTERNAL_API_BASE_URL",
+        "https://internal.example",
+    )
+    monkeypatch.setenv("SCHEDULER_SWE_SOURCE_ROUTES", "[]")
+    monkeypatch.setenv("SWE_INTERNAL_TOKEN", "unused")
+    requests = []
+
+    def check_request(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={"results": [{"dependency_id": "dep_1", "ready": True}]},
+        )
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        dependency_gate.httpx,
+        "AsyncClient",
+        lambda **options: client(
+            transport=httpx.MockTransport(check_request),
+            **options,
+        ),
+    )
+    results = await dependency_gate.probe_frozen_dependencies(
+        [
+            {
+                "dependency_id": "dep_1",
+                "version": 2,
+                "definition": {"timeout_ms": 100},
+            },
+        ],
+        caller=_caller(),
+        job_id="job-1",
+        business_date="2026-10-16",
+    )
+    assert results == [{"dependency_id": "dep_1", "ready": True}]
+    (request,) = requests
+    assert (
+        str(request.url)
+        == "https://gateway.example/api/internal/cron/dependencies/check"
+    )
+    assert request.headers["X-Tenant-Id"] == "t1"
+    assert request.headers["X-Source-Id"] == "s1"
+    assert "X-Internal-Token" not in request.headers
+
+
 async def test_waiting_batch_stays_blocked_until_frozen_probe_succeeds(
     callback_setup,
     monkeypatch,

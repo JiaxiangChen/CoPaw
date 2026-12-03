@@ -211,7 +211,7 @@ async def test_check_dependencies_empty():
     assert all_ready([]) is False
 
 
-async def test_internal_probe_requires_service_token_and_registered_definition(
+async def test_internal_probe_uses_gateway_identity_and_registered_definition(
     monkeypatch,
 ):
     from unittest.mock import AsyncMock
@@ -243,6 +243,12 @@ async def test_internal_probe_requires_service_token_and_registered_definition(
         ),
     )
     monkeypatch.setattr(dependency_api.CronDependencyStore, "get", store_get)
+    job_dependencies = AsyncMock(return_value=["dep_1"])
+    monkeypatch.setattr(
+        dependency_api.CronDependencyStore,
+        "job_dependency_ids",
+        job_dependencies,
+    )
     frozen = {
         "actor_id": "operator",
         "business_date": "2026-10-16",
@@ -271,7 +277,6 @@ async def test_internal_probe_requires_service_token_and_registered_definition(
         "X-Source-Id": "source",
         "X-Agent-Id": "default",
         "X-User-Id": "operator",
-        "X-Internal-Token": "Bearer test-token",
     }
     request = {
         "identity": {
@@ -289,16 +294,11 @@ async def test_internal_probe_requires_service_token_and_registered_definition(
         headers=headers,
     ) as client:
         url = "/api/internal/cron/dependencies/check"
-        monkeypatch.delenv("SWE_INTERNAL_TOKEN", raising=False)
+        # The global login policy still applies when it is enabled.
         assert (await client.post(url, json=request)).status_code == 401
-        monkeypatch.setenv("SWE_INTERNAL_TOKEN", "test-token")
-        assert (
-            await client.post(
-                url,
-                json=request,
-                headers={"X-Internal-Token": "Bearer wrong"},
-            )
-        ).status_code == 401
+        probe.assert_not_awaited()
+
+        monkeypatch.setattr(auth, "is_auth_enabled", lambda: False)
         assert (
             await client.post(
                 url,
@@ -306,8 +306,13 @@ async def test_internal_probe_requires_service_token_and_registered_definition(
                 headers={"X-Source-Id": "other"},
             )
         ).status_code == 403
+        job_dependencies.return_value = None
+        assert (await client.post(url, json=request)).status_code == 404
+        job_dependencies.return_value = ["another_dependency"]
+        assert (await client.post(url, json=request)).status_code == 409
         probe.assert_not_awaited()
 
+        job_dependencies.return_value = ["dep_1"]
         response = await client.post(url, json=request)
         assert response.status_code == 200, response.text
         store_get.assert_awaited_once_with(

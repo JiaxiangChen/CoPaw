@@ -13,9 +13,8 @@ from typing import Any
 
 import httpx
 
-from .....config.constant import SWE_INTERNAL_API_BASE_URL_ENV
-from ..swe_routing import swe_base_for_source
-from .identity import CallerIdentity
+from ..swe_routing import checked_base, swe_base_for_source
+from .identity import CallerIdentity, encode_scope
 
 logger = logging.getLogger(__name__)
 
@@ -184,15 +183,12 @@ async def _post(
         "X-Tenant-Id": caller.tenant_id,
         "X-Source-Id": caller.source_id,
         "X-Agent-Id": caller.agent_id,
+        "X-Scope-Id": encode_scope(caller.tenant_id, caller.source_id),
     }
-    token = os.environ.get("SWE_INTERNAL_TOKEN", "")
-    if token:
-        headers["X-Internal-Token"] = f"Bearer {token}"
     base = swe_base_for_source(
         caller.source_id,
-        swe_base,
-        internal=True,
-    ).rstrip("/")
+        checked_base(swe_base).removesuffix("/api"),
+    )
     async with httpx.AsyncClient(
         timeout=timeout,
         follow_redirects=False,
@@ -231,7 +227,7 @@ async def probe_frozen_dependencies(
     batch_id=None,
     receipt_id=None,
 ):
-    swe_base = os.environ.get(SWE_INTERNAL_API_BASE_URL_ENV, "").strip()
+    swe_base = os.environ.get("SCHEDULER_SWE_API_BASE_URL", "").strip()
     if swe_base and items:
         timeout = max(
             MIN_TIMEOUT_SECONDS,

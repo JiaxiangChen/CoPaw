@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import uuid
 from datetime import datetime, timezone
@@ -159,6 +160,32 @@ class CronDependencyStore:
         if not include_disabled and not record.enabled:
             return None
         return record
+
+    async def job_dependency_ids(
+        self,
+        identity: DependencyIdentity,
+    ) -> builtins.list[str] | None:
+        try:
+            row = await self.db.fetch_one(
+                f"SELECT spec_json FROM {JOBS} WHERE {SCOPE} "
+                "AND agent_id COLLATE utf8mb4_bin=%s "
+                "AND job_id COLLATE utf8mb4_bin=%s "
+                "AND creator_user_id COLLATE utf8mb4_bin=%s "
+                "AND management_owner='scheduler' AND deleted_at IS NULL",
+                (
+                    identity.tenant_id,
+                    identity.source_id,
+                    identity.agent_id,
+                    identity.job_id,
+                    identity.user_id,
+                ),
+            )
+        except Exception as exc:
+            raise DependencyStoreUnavailable() from exc
+        if row is None:
+            return None
+        refs = json.loads(row["spec_json"]).get("dependencies") or []
+        return [ref["dependency_id"] for ref in refs]
 
     async def batch_snapshot(self, identity: DependencyIdentity):
         try:

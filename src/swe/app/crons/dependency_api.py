@@ -3,12 +3,10 @@
 
 from __future__ import annotations
 
-import os
 import re
-from hmac import compare_digest
 from typing import Optional
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from ...config.context import resolve_scope_id
 from .dependency_models import (
@@ -30,6 +28,7 @@ from .dependency_store import (
     DependencyConflict,
     DependencyStoreUnavailable,
 )
+from .managed_api import _identity as _managed_identity
 
 router = APIRouter(prefix="/cron/dependencies", tags=["cron-dependencies"])
 internal_router = APIRouter(
@@ -73,15 +72,6 @@ def _require_manager(request: Request) -> None:
     require(request)
 
 
-def _verify_internal_token(token: Optional[str]) -> None:
-    expected = os.environ.get("SWE_INTERNAL_TOKEN", "")
-    if not expected or not compare_digest(
-        (token or "").encode(),
-        f"Bearer {expected}".encode(),
-    ):
-        raise HTTPException(401, "Unauthorized")
-
-
 def _internal_identity(request: Request, identity: DependencyIdentity):
     for name, value in (
         ("X-Tenant-Id", identity.tenant_id),
@@ -93,6 +83,7 @@ def _internal_identity(request: Request, identity: DependencyIdentity):
             raise HTTPException(403, "cron_dependency_scope_mismatch")
     if identity.scope_id is not None:
         raise HTTPException(403, "cron_dependency_scope_mismatch")
+    _managed_identity(request)
     return identity.model_copy(
         update={
             "scope_id": resolve_scope_id(
@@ -122,6 +113,12 @@ async def _registered_items(store, payload, identity):
         ]:
             raise HTTPException(409, "cron_dependency_snapshot_unavailable")
         return items, snapshot["business_date"]
+
+    registered = await store.job_dependency_ids(identity)
+    if registered is None:
+        raise HTTPException(404, "cron_dependency_job_not_found")
+    if registered != [ref.dependency_id for ref in payload.dependencies]:
+        raise HTTPException(409, "cron_dependency_reference_unavailable")
 
     items = []
     for ref in payload.dependencies:
@@ -332,13 +329,8 @@ async def debug_dependency(
 async def check_dependencies_internal(
     request: Request,
     payload: DependencyCheckRequest,
-    x_internal_token: Optional[str] = Header(
-        default=None,
-        alias="X-Internal-Token",
-    ),
 ) -> DependencyCheckResponse:
     """Scheduler 专用：按身份与冻结定义执行探测，返回结构化结论。"""
-    _verify_internal_token(x_internal_token)
     identity = _internal_identity(request, payload.identity)
     store = _store(request)
     try:

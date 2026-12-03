@@ -33,9 +33,8 @@ Scheduler 与 Monitor 启动时会做只读结构校验：表或列缺失时直�
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `SCHEDULER_DEPENDENCY_CHECK_RETENTION_DAYS` | `30` | 探测记录保留天数，取值 1–365，非法回退默认值 |
-| `SCHEDULER_SWE_INTERNAL_API_BASE_URL` | 空 | Scheduler 调用 SWE 依赖探测接口的地址。为空时探测返回不可用 |
-| `SWE_INTERNAL_TOKEN` | 空 | SWE 与 Scheduler 必须配置相同的非空服务凭据。内部探测校验 `X-Internal-Token: Bearer <token>`，缺少凭据时返回 401 |
-| `SWE_SOURCE_ROUTES` | 空 | 沿用现有来源路由，依赖探测与 Cron 回调使用同一地址解析 |
+| `SCHEDULER_SWE_API_BASE_URL` | 空 | 依赖探测沿用新版定时任务派发的 SWE 网关地址。为空时探测返回不可用 |
+| `SWE_SOURCE_ROUTES` | 空 | 来源命中时使用该来源的 `api_base_url` |
 
 ## 默认值
 
@@ -58,7 +57,7 @@ Scheduler 与 Monitor 启动时会做只读结构校验：表或列缺失时直�
 
 顺序错误会出现「能配置但判定不生效」或「判定生效但看板不显示」。旧版文件任务不受影响，未配置依赖的任务行为与升级前一致。
 
-启用依赖任务前，确认 Scheduler 到 SWE 的内部路由能透传服务凭据及租户、来源、Agent 和用户身份头，并验证同一批次跨日重查仍使用受理时的定义版本和业务日。
+启用依赖任务前，确认可信网关对探测路由应用与新版派发相同的访问策略，并透传 `X-Tenant-Id`、`X-Source-Id`、`X-Agent-Id`、`X-User-Id` 和 `X-Scope-Id`。SWE 沿用全局登录策略，首次探测按共库任务归属和依赖引用校验，跨日重查沿用受理时的快照。
 
 ## 回退
 
