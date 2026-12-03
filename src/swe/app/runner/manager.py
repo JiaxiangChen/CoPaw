@@ -206,6 +206,12 @@ class ChatManager:
             cursor=cursor,
         )
 
+    async def search_titles(self, **kwargs):
+        return await self._repo.search_titles(**kwargs)
+
+    async def search_content_chats(self, chat_ids, **kwargs):
+        return await self._repo.search_content_chats(chat_ids, **kwargs)
+
     async def list_summaries(
         self,
         *,
@@ -215,16 +221,26 @@ class ChatManager:
         channel=None,
         session_id=None,
         include_history_total=False,
+        history_only=False,
+        source_id=None,
+        agent_id=None,
     ):
         """List discovery fields without requesting complete metadata."""
-        return await self._repo.list_summaries(
-            page_size=page_size,
-            cursor=cursor,
-            user_id=user_id,
-            channel=channel,
-            session_id=session_id,
-            include_history_total=include_history_total,
-        )
+        kwargs = {
+            "page_size": page_size,
+            "cursor": cursor,
+            "user_id": user_id,
+            "channel": channel,
+            "session_id": session_id,
+            "include_history_total": include_history_total,
+        }
+        if history_only:
+            kwargs.update(
+                history_only=True,
+                source_id=source_id,
+                agent_id=agent_id,
+            )
+        return await self._repo.list_summaries(**kwargs)
 
     async def get_chat(self, chat_id: str) -> Optional[ChatSpec]:
         """Get chat spec by chat_id (UUID).

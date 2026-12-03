@@ -1,5 +1,8 @@
 # CoPaw 任务卡死风险分析报告
 
+> **状态：历史基线**。Query 默认超时已从 1800s 调整为 3600s，行号大面积漂移；当前超时值以 `src/swe/constant.py` 为准，排查顺序见 [playbook/troubleshooting-order.md](playbook/troubleshooting-order.md)。
+
+
 > 分析目标：识别项目中 MCP 工具调用、大模型调用、定时任务等执行场景下，任务可能卡死且用户无法感知的问题
 
 ---

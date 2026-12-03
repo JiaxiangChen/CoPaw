@@ -11,8 +11,16 @@ CREATE TABLE swe_agentobs_inbox (
     processed_at DATETIME(6) NULL,
     reason_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
     event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    pending_run_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
+        GENERATED ALWAYS AS (CASE WHEN JSON_VALID(payload_text) THEN
+            CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(payload_text, '$.event_name')) = 'run.ended'
+                AND JSON_TYPE(JSON_EXTRACT(payload_text, '$.obs_run_id')) = 'STRING'
+                THEN LEFT(JSON_UNQUOTE(JSON_EXTRACT(payload_text, '$.obs_run_id')), 36)
+                ELSE NULL END
+            ELSE NULL END) STORED,
     PRIMARY KEY (ingest_id),
     KEY ix_agentobs_inbox_pending (processing_state, ingest_id),
+    KEY ix_agentobs_inbox_pending_run (processing_state, pending_run_id),
     CONSTRAINT ck_agentobs_inbox_size CHECK (payload_text IS NULL OR OCTET_LENGTH(payload_text) <= 24576),
     CONSTRAINT ck_agentobs_inbox_state CHECK (processing_state IN (0,1,2,3))
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
@@ -44,9 +52,11 @@ CREATE TABLE swe_agentobs_runs (
     output_tokens BIGINT UNSIGNED NULL,
     span_count BIGINT UNSIGNED NULL,
     error_span_count BIGINT UNSIGNED NULL,
+    diagnostic_flags INT UNSIGNED DEFAULT NULL,
     metadata_text MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     projected_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     PRIMARY KEY (run_id),
+    KEY ix_agentobs_runs_diagnostic_flags (diagnostic_flags, run_id),
     KEY ix_agentobs_runs_source_time (service_unit_key, source_key, started_at, run_id),
     KEY ix_agentobs_runs_scope_time (service_unit_key, source_key, tenant_key, agent_key, started_at, run_id),
     KEY ix_agentobs_runs_question (service_unit_key, source_key, tenant_key, agent_key, chat_key, root_question_key),

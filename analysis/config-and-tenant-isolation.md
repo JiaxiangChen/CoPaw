@@ -6,11 +6,11 @@
 
 | 区域 | 关键文件 | 说明 |
 |------|----------|------|
-| 常量与请求上下文 | `src/swe/constant.py` | 提供 `contextvars` 级别的用户目录切换与路径助手 |
+| 常量与路径基础 | `src/swe/constant.py` | `WORKING_DIR`、`SECRET_DIR`、`MODELS_DIR` 等常量与 env override；不承担请求级目录切换 |
 | 环境默认值引导 | `src/swe/env_defaults.py` | 启动早期按 `SWE_ENV` 将 `dev/prd` 默认值注入 `os.environ` |
 | 配置模型 | `src/swe/config/config.py` | 配置主模型 |
-| 配置工具 | `src/swe/config/utils.py` | 配置读写、路径工具、租户辅助逻辑 |
-| 配置上下文 | `src/swe/config/context.py` | 配置上下文支持 |
+| 配置工具 | `src/swe/config/utils.py` | 配置读写与租户路径助手（`get_tenant_*`） |
+| 配置上下文 | `src/swe/config/context.py` | 租户/来源/用户/工作区 contextvars、scope 编解码与身份解析 |
 | 环境配置 | `src/swe/config/envs/dev.json`, `src/swe/config/envs/prd.json` | 环境差异化配置 |
 | 时区 | `src/swe/config/timezone.py` | 时区探测 |
 | 租户模型 | `src/swe/tenant_models/*.py` | 租户配置模型、管理器、异常、上下文 |
@@ -18,16 +18,19 @@
 | 租户初始化 | `src/swe/app/workspace/tenant_initializer.py`, `src/swe/app/workspace/tenant_pool.py` | 新租户目录准备和工作区池化 |
 | 环境变量持久化 | `src/swe/envs/store.py` | 环境变量文件存取 |
 
-## 请求级目录助手
+## 租户与请求级路径助手
 
-`src/swe/constant.py` 是多租户目录隔离的关键入口，包含以下核心函数：
+请求级上下文由 `src/swe/config/context.py` 提供：`set_current_user_id`、`set_current_tenant_id`、`set_current_scope_id`、`get_current_workspace_dir` 等。租户目录统一由 `src/swe/config/utils.py` 计算：
 
-- `set_request_user_id(user_id)`
-- `get_request_working_dir()`
-- `get_request_secret_dir()`
-- `get_active_skills_dir()`
-- `get_memory_dir()`
-- `get_models_dir()`
+- `get_tenant_working_dir(tenant_id=None)`
+- `get_tenant_request_working_dir(tenant_id=None)`
+- `get_tenant_storage_working_dir(tenant_id=None)`
+- `get_tenant_memory_dir(tenant_id=None)`
+- `get_tenant_chats_path(tenant_id=None)` / `get_tenant_jobs_path(tenant_id=None)`
+- `get_tenant_secrets_dir(tenant_id=None)` / `get_tenant_storage_providers_dir(tenant_id=None)`
+- `get_tenant_working_dir_strict(tenant_id=None)`
+
+不要自行拼接租户目录；`set_request_user_id`、`get_request_working_dir`、`get_request_secret_dir`、`get_active_skills_dir`、`get_memory_dir`、`get_models_dir` 这些旧函数已不存在。
 
 ## 环境配置加载顺序
 
@@ -39,15 +42,26 @@
 ## 租户目录结构
 
 ```text
-~/.swe/
-├── <tenant>/
-│   ├── config.json
-│   ├── active_skills/
-│   ├── customized_skills/
-│   ├── memory/
-│   ├── models/
-│   └── sessions/
+~/.swe/                      # WORKING_DIR
+├── local_models/            # DEFAULT_LOCAL_PROVIDER_DIR
+├── models/                  # 全局模型目录，不按租户拆分
+└── <tenant>/
+    ├── config.json
+    ├── jobs.json
+    ├── chats.json
+    ├── HEARTBEAT.md
+    ├── memory/
+    ├── media/
+    ├── .secret/
+    └── workspaces/
+        └── <agent>/
+            ├── agent.json
+            ├── sessions/
+            ├── memory/
+            └── skills/
 ```
+
+`active_skills/`、`customized_skills/` 仅是迁移期兼容目录，正常运行时不再写入；Agent 运行目录以 `workspaces/<agent>/` 为准。
 
 ## 租户引导一致性
 
@@ -90,7 +104,7 @@ tenant/source 运行时目录隔离是两层能力：目录隔离保证数据不
 ```sql
 CREATE TABLE IF NOT EXISTS swe_source_system_config (
     source_id VARCHAR(64) NOT NULL,
-    config_json JSON NOT NULL,
+    config_text LONGTEXT NOT NULL,
     version BIGINT NOT NULL DEFAULT 1,
     updated_by VARCHAR(128) DEFAULT NULL,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -116,7 +130,7 @@ CREATE TABLE IF NOT EXISTS swe_source_system_config (
 - source 配置根对象必须是 JSON object；具体 key 和业务含义由后续开发人员在消费点决定。
 - 管理接口支持按 `source_id` 创建、读取、更新、删除和列表查询配置。
 - DB 读取失败且已有 last-known-good 缓存时继续使用缓存，并在返回配置上标记 `stale=true` 与 `last_error`。
-- DB 读取失败且没有缓存时，effective config API 返回错误，不静默返回默认配置。
+- DB 读取失败且没有缓存时区分两类：`SourceSystemConfigStoreUnavailable`（存储不可用）返回 `stale=true` 的默认配置；一般异常抛 `SourceSystemConfigUnavailable`，数据非法抛 `SourceSystemConfigDataInvalid`，不会静默回退。
 
 ## 关联功能域
 

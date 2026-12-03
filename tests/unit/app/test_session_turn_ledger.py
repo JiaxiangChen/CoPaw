@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """Cold turn storage preserves committed snapshots and admission semantics."""
 
+import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -44,6 +46,72 @@ async def test_migration_keeps_hot_window_and_cold_statuses(tmp_path):
         full["turn_states"]["t0"]["message"]
         == original["turn_states"]["t0"]["message"]
     )
+
+
+@pytest.mark.parametrize("count", [1_000, 10_000])
+@pytest.mark.asyncio
+async def test_timeline_reads_index_without_deserializing_archived_turns(
+    tmp_path,
+    monkeypatch,
+    count,
+):
+    from swe.app.runner.turn_ledger import TurnLedger, turn_summary
+
+    session = SafeJSONSession(str(tmp_path))
+    ledger = TurnLedger(tmp_path / "session.json")
+    source = turns(count)
+    state = ledger.initialize({"turn_states": source})
+    state["turn_states"] = {}
+    state["cold_turn_count"] = count
+    state["ledger_latest"] = {"bucket": {"revision": 0}}
+    archived = {
+        key: turn_summary(key, dict(turn, admission_order=order))
+        for order, (key, turn) in enumerate(source.items())
+    }
+    monkeypatch.setattr(
+        session,
+        "get_persisted_session_state_dict",
+        AsyncMock(return_value=state),
+    )
+    monkeypatch.setattr(
+        session,
+        "_get_save_path",
+        lambda *_: ledger.session_path,
+    )
+    ledger._write_turn_index(state, archived)
+
+    def unexpected_read(*_args):
+        pytest.fail("Timeline opened cold turn records")
+
+    monkeypatch.setattr(TurnLedger, "iter_cold", unexpected_read)
+    summaries = await session.get_turn_summaries("s", "", "chat-a")
+    assert len(summaries) == count
+    assert summaries[50]["question_id"] == "t50"
+
+
+@pytest.mark.asyncio
+async def test_timeline_index_backfills_and_tracks_deleted_turns(tmp_path):
+    from swe.app.runner.turn_ledger import TurnLedger
+
+    session = SafeJSONSession(str(tmp_path))
+    await session.save_merged_state("s", state={"turn_states": turns(80)})
+    await session.migrate_terminal_turns("s", dry_run=False)
+    state = await session.get_persisted_session_state_dict("s")
+    ledger = TurnLedger(session._get_save_path("s", ""))
+    (ledger.directory(state) / "timeline.json").unlink()
+    async with session.execution("s"):
+        first = await asyncio.wait_for(
+            session.get_turn_summaries("s", "", "chat-a"),
+            timeout=2,
+        )
+    assert first[0]["question_id"] == "t0"
+    assert ledger.read_turn_index(state)["t0"]["question_preview"] == "x" * 100
+
+    await session.delete_turn_state("s", "t0")
+    latest = await session.get_persisted_session_state_dict("s")
+    assert "t0" not in ledger.read_turn_index(latest)
+    second = await session.get_turn_summaries("s", "", "chat-a")
+    assert second == first[1:]
 
 
 @pytest.mark.asyncio

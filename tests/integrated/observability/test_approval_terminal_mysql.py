@@ -112,10 +112,6 @@ async def test_mysql_denied_or_timed_out_approval_ends_waiting_run(
     approval_status,
     expected_status,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     connection = DatabaseConnection(_test_db_config())
     await connection.connect()
     try:

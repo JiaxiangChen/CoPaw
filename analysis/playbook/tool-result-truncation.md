@@ -6,11 +6,11 @@
 
 1. `read_file` 首次返回截断
 
-   入口位于 `src/swe/agents/tools/file_io.py`。`read_file` 读取文件后，会用当前上下文的 `recent_max_bytes` 截断返回给模型的文本；如果上下文没有设置，则回退到 `src/swe/agents/tools/utils.py` 的 `DEFAULT_MAX_BYTES = 50 * 1024`。
+   入口位于 `src/swe/agents/tools/file_io.py`。`read_file` 读取文件后，会用当前上下文的 `recent_max_bytes` 截断返回给模型的文本；如果上下文没有设置，则回退到 `src/swe/tool_output_budget.py` 的 `DEFAULT_MAX_BYTES = 50 * 1024`（`agents/tools/utils.py` 只是导入）。
 
 2. 历史 `tool_result` 压缩截断
 
-   入口位于 `src/swe/agents/hooks/memory_compaction.py`，最终委托 ReMe 的 `ToolResultCompactor`。当工具输出超过阈值时，ReMe 会把完整内容保存到 `tool_result/<uuid>.txt`，消息里只保留前缀内容和 `<<<TRUNCATED>>>` 续读提示。
+   入口是 `src/swe/agents/utils/tool_output_compaction.py` 的 `compact_tool_result_messages_async`，由 memory manager 的 `compact_tool_result` 和 `hooks/memory_compaction.py` 调用；仓库中已无 `ToolResultCompactor`。当工具输出超过阈值时，完整内容保存到工作区 `tool_result/<uuid>.txt`，消息里只保留前缀内容和 `<<<TRUNCATED>>>` 续读提示。
 
 3. MCP 工具返回
 

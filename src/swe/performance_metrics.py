@@ -48,6 +48,23 @@ _SESSION_QUANTITIES = (
 _COUNTERS += tuple(
     f"{operation}_failures" for operation in _STORAGE_OPERATIONS
 )
+_CONTENT_KINDS = ("chat_message", "model_io")
+_COUNTERS += tuple(f"content_{kind}_written" for kind in _CONTENT_KINDS)
+_CONTENT_DROP_REASONS = (
+    "budget",
+    "capture",
+    "connection",
+    "encoding",
+    "http",
+    "shutdown",
+    "timeout",
+    "unexpected",
+)
+_COUNTERS += tuple(
+    f"content_{kind}_dropped_{reason}"
+    for kind in _CONTENT_KINDS
+    for reason in _CONTENT_DROP_REASONS
+)
 logger = logging.getLogger(__name__)
 _STREAM_STAGES = (
     "admission",
@@ -58,6 +75,12 @@ _STREAM_STAGES = (
     "read_queue",
     "read_execution",
     "read_total",
+)
+
+_STREAM_STAGES += (
+    "content_chat_message_write",
+    "content_model_io_write",
+    "content_chat_message_search_visible",
 )
 
 
@@ -175,6 +198,17 @@ class PerformanceMetrics:
                 ),
             )
             self._completed[worker] += 1
+
+    def record_content_drop(self, kind: str, reason: str) -> None:
+        self.increment(f"content_{kind}_dropped_{reason}")
+
+    def record_content_timing(
+        self,
+        kind: str,
+        stage: str,
+        seconds: float,
+    ) -> None:
+        self.record_stream_timing(f"content_{kind}_{stage}", seconds)
 
     def increment(self, name: str, value: int = 1) -> None:
         if name not in self._counters:

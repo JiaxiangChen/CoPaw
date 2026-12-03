@@ -1561,11 +1561,13 @@ async def test_worker_emits_subagent_span_from_scope_checked_carrier(
                 "agent_observability_context" not in kwargs["request_context"]
             )
             observed["parent_span_id"] = current_context().parent_obs_span_id
+            observed["model_io_enabled"] = current_context().model_io_enabled
             return _result(kwargs["run"].run_id, status=business_status)
 
     launch_path, run_id, run_store_dir = await _write_launch_spec(tmp_path)
     carrier_context = ObservabilityContext.new_run(
         capture_enabled=True,
+        model_io_enabled=True,
         scope=Scope(
             service_unit_id="swe",
             source_id="source-1",
@@ -1621,6 +1623,7 @@ async def test_worker_emits_subagent_span_from_scope_checked_carrier(
     assert record.result is not None
     assert record.result.status == business_status
     assert observed["parent_span_id"] == parent_span.span_id
+    assert observed["model_io_enabled"] is True
     assert emitter.dropped_count == 0
     from swe.observability.projector import _validate_payload
 
@@ -1894,15 +1897,6 @@ raise SystemExit(asyncio.run(worker.run_worker(Path(sys.argv[1]))))
     assert record.status == "running"
 
 
-class _ForwardRecorder:
-    def __init__(self):
-        self.lines: list[bytes] = []
-
-    def emit_raw(self, line: bytes) -> bool:
-        self.lines.append(bytes(line))
-        return True
-
-
 @pytest.mark.asyncio
 async def test_worker_stdout_events_are_forwarded_by_supervisor(
     monkeypatch,
@@ -1965,6 +1959,7 @@ class OkRuntime:
         )
 
 worker.SubAgentRuntime = OkRuntime
+print('{"content":"internal body"}', flush=True)
 raise SystemExit(asyncio.run(worker.run_worker(Path(sys.argv[1]))))
 """
     process = subprocess.Popen(  # pylint: disable=consider-using-with
@@ -1974,7 +1969,8 @@ raise SystemExit(asyncio.run(worker.run_worker(Path(sys.argv[1]))))
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
-    recorder = _ForwardRecorder()
+    sink = io.StringIO()
+    recorder = JsonlEmitter(EmitterConfig(), stream=sink)
 
     def emitter_factory():
         return recorder
@@ -2001,7 +1997,10 @@ raise SystemExit(asyncio.run(worker.run_worker(Path(sys.argv[1]))))
     assert handle.event_thread is not None
     handle.event_thread.join(5)
 
-    events = [json.loads(line) for line in recorder.lines]
+    assert recorder.close() == 0
+    assert "internal body" not in sink.getvalue()
+    assert recorder.dropped_count == 1
+    events = [json.loads(line) for line in sink.getvalue().splitlines()]
     ends = [
         event
         for event in events

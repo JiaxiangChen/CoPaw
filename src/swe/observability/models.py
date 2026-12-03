@@ -11,6 +11,8 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from .config import deployment_resource
+
 _PRODUCER_PID = os.getpid()
 _PRODUCER_ID = f"{socket.gethostname()[:32]}:{_PRODUCER_PID}:{uuid4()}"
 
@@ -57,6 +59,7 @@ class ObservabilityContext:
     run_started_at: str
     capture_enabled: bool
     scope: Scope
+    model_io_enabled: bool = False
     business_ref: dict[str, str] = field(default_factory=dict)
     obs_attempt_id: str | None = None
     parent_obs_span_id: str | None = None
@@ -65,6 +68,7 @@ class ObservabilityContext:
     attempt_started_at: str | None = None
     run_started_monotonic_ns: int | None = field(default=None, repr=False)
     run_clock_producer_id: str | None = field(default=None, repr=False)
+    workspace_binding: tuple[str, str] | None = field(default=None, repr=False)
 
     @classmethod
     def new_run(
@@ -72,6 +76,7 @@ class ObservabilityContext:
         *,
         capture_enabled: bool,
         scope: Scope,
+        model_io_enabled: bool = False,
         business_ref: dict[str, str] | None = None,
     ) -> "ObservabilityContext":
         return cls(
@@ -79,6 +84,7 @@ class ObservabilityContext:
             run_started_at=utc_now(),
             capture_enabled=capture_enabled,
             scope=scope,
+            model_io_enabled=model_io_enabled,
             business_ref=dict(business_ref or {}),
             run_started_monotonic_ns=time.monotonic_ns(),
             run_clock_producer_id=producer_id(),
@@ -102,6 +108,10 @@ class ObservabilityContext:
                 self.capture_enabled,
             ),
             scope=updates.get("scope", self.scope),
+            model_io_enabled=updates.get(
+                "model_io_enabled",
+                self.model_io_enabled,
+            ),
             business_ref=updates.get("business_ref", dict(self.business_ref)),
             obs_attempt_id=updates.get("obs_attempt_id", self.obs_attempt_id),
             parent_obs_span_id=updates.get(
@@ -125,6 +135,10 @@ class ObservabilityContext:
                 "run_clock_producer_id",
                 self.run_clock_producer_id,
             ),
+            workspace_binding=updates.get(
+                "workspace_binding",
+                self.workspace_binding,
+            ),
         )
 
     def to_carrier(self) -> dict[str, Any]:
@@ -134,6 +148,7 @@ class ObservabilityContext:
             "obs_run_id": self.obs_run_id,
             "run_started_at": self.run_started_at,
             "capture_enabled": self.capture_enabled,
+            "model_io_enabled": self.model_io_enabled,
             "scope": self.scope.to_dict(),
             "business_ref": dict(self.business_ref),
             "obs_attempt_id": self.obs_attempt_id,
@@ -165,6 +180,7 @@ class ObservabilityContext:
             obs_run_id=str(carrier["obs_run_id"]),
             run_started_at=str(carrier["run_started_at"]),
             capture_enabled=bool(carrier["capture_enabled"]),
+            model_io_enabled=carrier.get("model_io_enabled") is True,
             scope=Scope(
                 service_unit_id=str(scope["service_unit_id"]),
                 source_id=str(scope["source_id"]),
@@ -197,6 +213,11 @@ class MetadataEvent:
     event_id: str = field(default_factory=new_id)
     occurred_at: str = field(default_factory=utc_now)
     producer_id: str = field(default_factory=producer_id)
+    _resource: dict[str, str] = field(
+        default_factory=deployment_resource,
+        init=False,
+        repr=False,
+    )
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -209,6 +230,7 @@ class MetadataEvent:
             "entity_id": self.entity_id,
             "phase_key": self.phase_key,
             "local_seq": self.local_seq,
+            "resource": dict(self._resource),
         }
         context = self.obs_context
         if context is not None:
@@ -242,6 +264,7 @@ class MetadataEvent:
             "capture_enabled",
             "scope",
             "business_ref",
+            "resource",
         }
         result.update(
             (key, value)

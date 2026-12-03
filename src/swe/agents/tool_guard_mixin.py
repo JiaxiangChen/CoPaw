@@ -537,10 +537,12 @@ class ToolGuardMixin:
             )
             if structured_failure and failure_type not in _TOOL_FAILURE_TYPES:
                 failure_type = "tool_failure"
-            failed = failure_type is not None
             technical_failure = failure_type in _TECHNICAL_TOOL_FAILURE_TYPES
+            status = "failed" if failure_type else "succeeded"
+            if failure_type == "tool_timeout":
+                status = "timed_out"
             span.end(
-                status="failed" if failed else "succeeded",
+                status=status,
                 technical_status=("ERROR" if technical_failure else "OK"),
                 has_error=technical_failure,
                 **(
@@ -1563,8 +1565,17 @@ class ToolGuardMixin:
         tool_call: dict[str, Any],
         tool_name: str,
         reason: str,
+        *,
+        hook: dict[str, Any] | None = None,
     ) -> NoReturn:
         """Record a terminal pre-tool stop and cancel peer tool calls."""
+        self._take_pre_tool_hook_metadata(str(tool_call.get("id") or ""))
+        self._observe_guard_decision(
+            tool_call,
+            "rejected",
+            reason_code="hook_stop",
+            hook=hook,
+        )
         await self._acting_hook_stopped(tool_call, tool_name, reason)
         self._request_pre_tool_terminal_stop(reason)
         raise PreToolUseTerminalStop(reason)
@@ -1597,6 +1608,11 @@ class ToolGuardMixin:
         await self._record_tool_hook_result(
             post_hook_result,
             event_name=HookEventName.POST_TOOL_USE,
+        )
+        self._observe_post_tool_hook(
+            {"name": tool_name, "id": tool_use_id},
+            HookEventName.POST_TOOL_USE,
+            post_hook_result,
         )
         await self._emit_tool_trace_end(span_id, trace_tool_output)
         if post_hook_result.decision == HookDecision.STOP:
@@ -1838,6 +1854,14 @@ class ToolGuardMixin:
             tool_input=tool_input,
             tool_use_id=str(tool_call.get("id") or ""),
         )
+        hook_metadata = self._hook_span_metadata(
+            HookEventName.PRE_TOOL_USE,
+            pre_hook_result,
+        )
+        self._store_pre_tool_hook_metadata(
+            str(tool_call.get("id") or ""),
+            hook_metadata,
+        )
         if pre_hook_result.updated_input is not None:
             tool_call = dict(tool_call)
             tool_call["input"] = pre_hook_result.updated_input
@@ -1847,6 +1871,7 @@ class ToolGuardMixin:
                 tool_call,
                 tool_name,
                 pre_hook_result.reason or "Hook requested stop",
+                hook=hook_metadata,
             )
         if await self._acting_shell_installation_denial(
             tool_call,
@@ -1988,8 +2013,22 @@ class ToolGuardMixin:
                 tool_call,
                 self._hook_guard_status(hook_reason),
                 reason_code=hook_reason,
+                hook=self._take_pre_tool_hook_metadata(
+                    str(tool_call.get("id") or ""),
+                ),
             )
             return hook_result
+        hook_metadata = self._take_pre_tool_hook_metadata(
+            str(tool_call.get("id") or ""),
+        )
+        if hook_metadata is not None and hook_metadata.get("failed") is True:
+            # 失败放行的 Hook handler 没有短路工具，但仍需记录自身故障。
+            self._observe_guard_decision(
+                tool_call,
+                "failed",
+                reason_code="hook_failure",
+                hook=hook_metadata,
+            )
         if await self._acting_policy_denial(
             tool_call,
             tool_name,
@@ -2081,12 +2120,119 @@ class ToolGuardMixin:
             else "rejected"
         )
 
+    def _observe_post_tool_hook(
+        self,
+        tool_call: dict[str, Any],
+        event_name: HookEventName,
+        result: MergedHookResult | None,
+    ) -> None:
+        """记录执行后 Hook 的拦截或自身故障，不改变工具结果。"""
+        hook = self._hook_span_metadata(event_name, result)
+        if hook is None or result is None:
+            return
+        failed = bool(
+            result.has_blocking_failure
+            or any(item.failed for item in result.handler_results),
+        )
+        if failed:
+            status, reason_code = "failed", "hook_failure"
+        elif result.decision == HookDecision.STOP:
+            status, reason_code = "rejected", "hook_stop"
+        elif result.decision in {HookDecision.BLOCK, HookDecision.DENY}:
+            status, reason_code = "rejected", "hook_denied"
+        else:
+            return
+        self._observe_guard_decision(
+            tool_call,
+            status,
+            reason_code=reason_code,
+            hook=hook,
+        )
+
+    @staticmethod
+    def _hook_span_metadata(
+        event_name: HookEventName,
+        result: MergedHookResult | None,
+    ) -> dict[str, Any] | None:
+        """把 Hook handler 判定折叠为可落库的元数据，不含正文与参数。"""
+        if result is None:
+            return None
+        handlers = [
+            {
+                "handler_id": item.handler_id[:128],
+                "order": item.order,
+                "decision": (
+                    item.decision.value
+                    if hasattr(item.decision, "value")
+                    else str(item.decision)
+                ),
+                "failed": bool(item.failed),
+                "failure_type": (item.failure_type or "")[:64],
+            }
+            for item in result.handler_results[:16]
+        ]
+        failed = bool(
+            result.has_blocking_failure
+            or any(item.failed for item in result.handler_results),
+        )
+        decision = (
+            result.decision.value
+            if hasattr(result.decision, "value")
+            else str(result.decision)
+        )
+        if not handlers and decision == HookDecision.NONE.value and not failed:
+            return None
+        metadata: dict[str, Any] = {
+            "hook_event": event_name.value,
+            "decision": decision,
+            "failed": failed,
+        }
+        # 只有 Handler 自身故障才记录摘要；普通策略原因可能含业务正文。
+        reason = result.blocking_failure_reason if failed else ""
+        if reason:
+            from ..tracing.sanitizer import sanitize_trace_value
+
+            summary = sanitize_trace_value(reason, max_bytes=256).value
+            if isinstance(summary, str) and summary:
+                metadata["failure_reason"] = summary
+        if handlers:
+            metadata["handlers"] = handlers
+        return metadata
+
+    def _store_pre_tool_hook_metadata(
+        self,
+        tool_use_id: str,
+        metadata: dict[str, Any] | None,
+    ) -> None:
+        if not tool_use_id or metadata is None:
+            return
+        request_context = getattr(self, "_request_context", None)
+        if not isinstance(request_context, dict):
+            return
+        store = request_context.setdefault("_pre_tool_hook_metadata", {})
+        if isinstance(store, dict):
+            store[tool_use_id] = metadata
+
+    def _take_pre_tool_hook_metadata(
+        self,
+        tool_use_id: str,
+    ) -> dict[str, Any] | None:
+        request_context = getattr(self, "_request_context", None)
+        if not isinstance(request_context, dict) or not tool_use_id:
+            return None
+        store = request_context.get("_pre_tool_hook_metadata")
+        if not isinstance(store, dict):
+            return None
+        value = store.pop(tool_use_id, None)
+        return value if isinstance(value, dict) else None
+
     def _observe_guard_decision(
         self,
         tool_call: dict[str, Any],
         status: str,
         *,
         reason_code: str | None = None,
+        hook: dict[str, Any] | None = None,
     ) -> None:
         """Record a guard short-circuit without counting a tool execution."""
         try:
@@ -2104,11 +2250,11 @@ class ToolGuardMixin:
                 },
             )
             if span is not None:
-                extra = (
-                    {"reason_code": reason_code}
-                    if reason_code is not None
-                    else {}
-                )
+                extra: dict[str, Any] = {}
+                if reason_code is not None:
+                    extra["reason_code"] = reason_code
+                if hook is not None:
+                    extra["hook"] = hook
                 span.end(
                     status=status,
                     technical_status=("ERROR" if status == "failed" else "OK"),
@@ -2189,6 +2335,11 @@ class ToolGuardMixin:
             await self._record_tool_hook_result(
                 failure_hook_result,
                 event_name=HookEventName.POST_TOOL_USE_FAILURE,
+            )
+            self._observe_post_tool_hook(
+                tool_call,
+                HookEventName.POST_TOOL_USE_FAILURE,
+                failure_hook_result,
             )
             await self._emit_tool_trace_end(span_id, None, error=str(e))
             if failure_hook_result.decision == HookDecision.STOP:

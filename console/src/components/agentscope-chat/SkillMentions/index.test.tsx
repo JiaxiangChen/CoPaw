@@ -49,6 +49,14 @@ const items: SkillMentionItem[] = [
     name: "shared",
     description: "A shared MCP tool",
   },
+  {
+    id: "workspace_file:media/季度@报告.pdf",
+    type: "workspace_file",
+    label: "季度@报告.pdf",
+    root: "media",
+    relative_path: "季度@报告.pdf",
+    description: "media/季度@报告.pdf",
+  },
 ];
 
 function MentionHarness({
@@ -295,6 +303,25 @@ describe("SkillMentions", () => {
     );
     fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("searches and selects a filename containing @", () => {
+    vi.useFakeTimers();
+    try {
+      const onOpen = vi.fn();
+      const onChange = vi.fn();
+      render(<MentionHarness onOpen={onOpen} onChange={onChange} />);
+      const input = screen.getByRole("textbox", { name: "消息" });
+      fireEvent.change(input, { target: { value: "分析 @季度@" } });
+      fireEvent.change(input, { target: { value: "分析 @季度@报告.pdf" } });
+      act(() => vi.advanceTimersByTime(200));
+      expect(onOpen).toHaveBeenLastCalledWith("季度@报告.pdf");
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith([items[5]]);
+      expect(input).toHaveValue("分析 @季度@报告.pdf ");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("records each repeated selection while preserving duplicate mention text", () => {

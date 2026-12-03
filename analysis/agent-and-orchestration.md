@@ -19,7 +19,7 @@
 | `src/swe/agents/skills_manager.py`, `src/swe/agents/skills_hub.py` | 技能扫描、加载、分发；创建、导入、启用和技能池刷新前通过 `scan_skill_directory()` 进入安全扫描闸口 |
 | `src/swe/agents/hooks/` | Bootstrap、Memory Compaction、Tracing 等 Hook |
 | `src/swe/agents/memory/` | Agent Markdown、短期/轻量记忆管理 |
-| `src/swe/agents/tools/` | 文件、Shell、浏览器、截图、媒体、时间、Token 等内置工具 |
+| `src/swe/agents/tools/` | 文件、搜索、Shell、后台进程、记忆、时间、静态文件、HTML 发布、计划、子代理等内置工具 |
 | `src/swe/agents/utils/` | 消息处理、文件处理、Token 计数等辅助能力 |
 
 ## 关键文件清单
@@ -49,13 +49,12 @@
 - `src/swe/agents/tools/file_io.py`
 - `src/swe/agents/tools/file_search.py`
 - `src/swe/agents/tools/shell.py`
-- `src/swe/agents/tools/browser_control.py`
-- `src/swe/agents/tools/browser_snapshot.py`
-- `src/swe/agents/tools/desktop_screenshot.py`
-- `src/swe/agents/tools/view_media.py`
+- `src/swe/agents/tools/background_process.py`
+- `src/swe/agents/tools/subagent_background.py`
 - `src/swe/agents/tools/memory_search.py`
 - `src/swe/agents/tools/get_current_time.py`
-- `src/swe/agents/tools/get_token_usage.py`
+- `src/swe/agents/tools/planning.py`
+- `src/swe/agents/tools/publish_annotated_html.py`
 
 ## 执行链路
 

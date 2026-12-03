@@ -763,7 +763,6 @@ export default function ChatPage() {
   const [contextReferencesLoading, setContextReferencesLoading] =
     useState(false);
   const [contextReferencesError, setContextReferencesError] = useState(false);
-  const pendingContextReferencesRef = useRef<SkillMentionItem[]>([]);
   const pendingScenarioPresetIdRef = useRef<string | null>(null);
   const contextReferencesRequestIdRef = useRef(0);
   const dragCounterRef = useRef(0);
@@ -817,7 +816,6 @@ export default function ChatPage() {
 
   useEffect(() => {
     setSelectedContextReferences([]);
-    pendingContextReferencesRef.current = [];
   }, [activeSessionId, chatId]);
 
   const expertSelectionScopeRef = useRef({
@@ -2523,11 +2521,7 @@ export default function ChatPage() {
         mode: getPlanModeForRequest(planModeEnabled),
         goal_mode_enabled: goalModeEnabled,
         ...biz_params,
-        context_references:
-          userText.startsWith("/") &&
-          pendingContextReferencesRef.current.length === 0
-            ? []
-            : pendingContextReferencesRef.current,
+        context_references: biz_params?.context_references ?? [],
         scenario_preset_id: pendingScenarioPresetIdRef.current || undefined,
         file_url_network: resolveCurrentFileUrlNetwork(),
         selected_expert_id:
@@ -2547,7 +2541,6 @@ export default function ChatPage() {
           bindingOwner.view?.revision ??
           0,
       };
-      pendingContextReferencesRef.current = [];
 
       const backendChatId = resolveRequestChatId(
         {
@@ -2909,7 +2902,6 @@ export default function ChatPage() {
         contextReferencesLoading,
         isComposingRef,
         loadContextReferences,
-        pendingContextReferencesRef,
         selectedContextReferences,
         setSelectedContextReferences,
       });

@@ -2,6 +2,8 @@
 
 适用于工具输出、checkpoint、Provider 配置和 S3 备份相关的延迟排查。阶段 A 设计见 [专项方案](../../docs/superpowers/specs/2026-10-13-event-loop-hotspots-design.md)。
 
+> 说明：文中带日期的提交、测试计数和 mypy/pylint 结果是当时的实施记录，不代表当前状态；当前入口、取消规则与指标口径仍以正文描述为准。
+
 ## 当前入口
 
 | 工作 | 异步入口 | 执行位置 |

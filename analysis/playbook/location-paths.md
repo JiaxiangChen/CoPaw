@@ -1,20 +1,21 @@
 # 定位路径
 
+## 独立 Agent 可观测与会话检索
+- 会话/时间线/诊断：`src/swe/observability/{sessions,query,diagnostics,projector,store,emitter,runner_lifecycle}.py`；路由 `/agent-observability/sessions`、`/runs`、`/runs/{run_id}`、`/performance`。
+- Console：`console/src/pages/AgentObservability/{Sessions,SessionTimeline,AttemptView,index}.tsx`。
+- 正文入库与恢复：`src/swe/observability/{outbox,outbox_recovery,outbox_runtime,outbox_scanner}.py`；运维见 `docs/deployment/agent-observability-operations.md` 与 `agent-observability-mysql-ingestion.md`；日志前缀 `AGENTOBS`。
+- Model IO 快照：`src/swe/observability/{model_io,model_media}.py`；接口 `/runs/{run_id}/spans/{span_id}/model-io`、`/media`；Console `AgentObservability/ModelIO.tsx`；决策见 ADR 0054/0055。
+- Chat search / content store：`src/swe/app/runner/chat_search.py`、`chat_index.py`、`src/swe/content/{search,store}.py`；接口 `/-/search`、`/-/search-capability`；Console `ChatSidebar/ChatSearchModal.tsx`；决策见 ADR 0053。
+
 ## Console 轮次身份
 - 排查两个轮次复用同一 `msgid` 时，检查 `answer_turn/coordinator.py::start_or_attach`。Console 在进入协调器前生成新轮次 ID，协调器持有 Chat 锁时核对请求先前看到的轮次身份。仍是同一轮时允许挂接，另一轮抢先开始时返回忙碌，Chat 无活跃轮次时使用新 ID。响应头 `X-Swe-Msgid` 使用协调器返回的轮次身份。
 
 ## 会话迁移与历史读取性能
 - 会话元数据迁移、source 准入与回退：参见 [会话元数据迁移](conversation-metadata-migration.md)。
-
-- 来源注册查看 `migration/source_state.py::SourceState.register` 的批量锁读和插入。快速校验查看 `migration/verify_fast.py::_verification_tickets` 及 `DiskMap.grouped_items` 的来源分组和磁盘预算。
-- 历史与答复轮次查看 `history.py::_snapshot`、`_turn_snapshot` 及 `archive_reader.py::session_messages`。排查时分别记录短事务、NAS 读取耗时和 reader pin 释放。
-- 排查未发布来源导致的频繁建连时，检查 `TenantDatabase._admitted_lease`。准入拒绝在连接租约正常归还后抛出，SQL 执行失败继续走连接淘汰逻辑。
-
-## 会话离线迁移关联锁与旧计划续跑
-
-- 锁入口：`conversation_storage/migration/install_records.py::_lock_associations`；固定 Session → Chat → Turn，参数化 ID 集合按行数与服务器 packet 分块，缺失行保留 None 并由原关系检查拒绝非法引用。
-- 消息声明入口：`migration/importer.py::_session`；长会话每批只锁实际 Chat/Turn，避免全部 Turn × 批次的锁查询。
-- MySQL 锁验收：`tests/integrated/conversation_storage/test_migration_association_locks_mysql.py`；假数据库计数不代表真实 InnoDB 锁验收。
+- 当前实现入口：`src/swe/app/conversation_storage/{metadata_repository,metadata_catalog,runtime,tenant_admission,chat_mutations,paths}.py`；迁移实现 `conversation_storage/migration/{metadata,legacy,source_inputs}.py`；CLI 为 `src/swe/cli/conversation_storage_cmd.py`。
+- 历史读取：`src/swe/app/runner/turn_ledger.py`（`TurnLedger`、`turn_summaries`）、`src/swe/app/runner/session.py`（`load_session_state`）、`src/swe/app/runner/api.py`（`_build_chat_history`、`_archive_page`）。
+- 未发布来源的准入拒绝：`src/swe/app/conversation_storage/tenant_admission.py`（`TenantNotPublished`）与 `src/swe/database/pool.py` 的连接租约。
+- 旧 `history.py`、`archive_reader.py`、`migration/source_state.py`、`verify_fast.py`、`install_records.py`、`importer.py` 均已删除，不要按这些路径排查。
 
 ## 会话文件预览与报告意见
 
@@ -40,7 +41,7 @@
 ## 新任务工作日与通知
 
 - 执行开关是 `schedule.run_on_non_workday`（缺省 false）；完成招呼通知开关是来源 `cron_notifications.skip_weekend_zhaohu_enabled`（缺省 false）。允许假日执行不等于必须在假日通知，两者不能互相代替。
-- 日期/年份/日历组合从 `scheduler/.../calendar_schedule.py`、`managed/calendar_views.py`、`managed/external_query.py` 查起；外部查询缓存键必须包含日期区间。SWE 的 `managed_models.py` 也要接受同样的新版年份与 W/LW，不能只修 Scheduler 后在 prepare 再报 422。
+- 日期/年份/日历组合从 `scheduler/src/scheduler/app/services/cron/calendar_schedule.py`、`managed/calendar_views.py`、`managed/external_query.py` 查起；外部查询缓存键必须包含日期区间。SWE 的 `managed_models.py` 也要接受同样的新版年份与 W/LW，不能只修 Scheduler 后在 prepare 再报 422。
 - 新通知从 `managed_execution_api._source_config_scope` 的来源快照传到后台，再在 `ExecutionWriter.complete` 事务外查询原定通知日。`managed_history.notification_fields` 写 pending/not_required；Monitor 子任务汇总不重置该字段，领取必须仍为 pending。
 - 排查先区分手动执行（豁免）、来源开关关闭、任务根本未执行、日历 fallback，以及已有 pending 积压记录。发送 worker 不按实际发送日重新过滤，不能把工作日旧通知在周末发送误判为本轮判定失效。
 
@@ -83,9 +84,9 @@
 
 ## 新版定时任务保存与子任务同步
 
-- 控制台入口在 `ManagedJobEditor.tsx` 的基本配置页签。有分发子任务时，修改 Cron 表达式、时区或可执行日期会在普通保存前提示确认。「保存并同步子任务」直接提交。两种方式都同步这三个字段的变更，其他字段随「保存并同步子任务」同步。
-- Scheduler 在 `operations.py` 发布父任务定义时同步日期，并由 `definition_sync.py` 登记子任务更新。通过返回的 `broadcast_task_id` 查逐项结果，父任务保存状态和子任务同步状态分别查询。
-- 整组暂停由 `pause_group.py` 受理。分发结束后，创建或更新失败的子任务可随父任务停用，后台关闭已有定时器，原失败记录保留。补发失败目标仍需在父任务上用新 `request_id` 发起分发。分发尚在进行或有其他未完成管理操作时，暂停仍会返回冲突。
+- 控制台入口在 `console/src/pages/Control/SchedulerCronJobs/ManagedJobEditor.tsx` 的基本配置页签。有分发子任务时，修改 Cron 表达式、时区或可执行日期会在普通保存前提示确认。「保存并同步子任务」直接提交。两种方式都同步这三个字段的变更，其他字段随「保存并同步子任务」同步。
+- Scheduler 在 `scheduler/src/scheduler/app/services/cron/managed/operations.py` 发布父任务定义时同步日期，并由同目录的 `definition_sync.py` 登记子任务更新。通过返回的 `broadcast_task_id` 查逐项结果，父任务保存状态和子任务同步状态分别查询。
+- 整组暂停由 `scheduler/src/scheduler/app/services/cron/managed/pause_group.py` 受理。分发结束后，创建或更新失败的子任务可随父任务停用，后台关闭已有定时器，原失败记录保留。补发失败目标仍需在父任务上用新 `request_id` 发起分发。分发尚在进行或有其他未完成管理操作时，暂停仍会返回冲突。
 
 ## 定时任务第一阶段全量快照迁移
 
@@ -174,113 +175,120 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 
 ## Console 流式会话切换 / reconnect
 
-- 后端入口：[src/swe/app/routers/console.py](/Users/shixiangyi/code/Swe/src/swe/app/routers/console.py)
-- 运行态跟踪：[src/swe/app/runner/task_tracker.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/task_tracker.py)
-- Chat 映射管理：[src/swe/app/runner/manager.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/manager.py)
-- 前端会话映射：[console/src/pages/Chat/sessionApi/index.ts](/Users/shixiangyi/code/Swe/console/src/pages/Chat/sessionApi/index.ts)
-- 前端 reconnect 触发：[console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereSessionsContext.tsx](/Users/shixiangyi/code/Swe/console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereSessionsContext.tsx)
-- 前端请求 owner 透传：[console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx](/Users/shixiangyi/code/Swe/console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx)
+- 后端入口：[src/swe/app/routers/console.py](../../src/swe/app/routers/console.py)
+- 运行态跟踪：[src/swe/app/runner/task_tracker.py](../../src/swe/app/runner/task_tracker.py)
+- Chat 映射管理：[src/swe/app/runner/manager.py](../../src/swe/app/runner/manager.py)
+- 前端会话映射：[console/src/pages/Chat/sessionApi/index.ts](../../console/src/pages/Chat/sessionApi/index.ts)
+- 前端 reconnect 触发：[console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereSessionsContext.tsx](../../console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereSessionsContext.tsx)
+- 前端请求 owner 透传：[console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx](../../console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx)
+
+## 独立可观测的模型性能与执行终态
+
+- 跨 Run 的模型用量覆盖与首输出分布从已结束的 `LLM/request_attempt` Span 读取。逻辑调用数从 `LLM/chat` 读取。先核对筛选窗口、请求尝试数及两个延迟指标各自的已知样本数。 [性能聚合](../../src/swe/observability/query.py) · [Console 总览](../../console/src/pages/AgentObservability/RunOverview.tsx)
+- Run 活动时间由 Attempt 区间计算。排查 Agent 重试时间时，核对失败 Attempt 的结束事件和下一 Attempt 的开始事件，退避在两者之间。 [Agent 重试](../../src/swe/app/runner/query_attempt.py)
+- PreToolUse STOP 留下 `Guard/rejected` 和 `hook_stop`，本地工具硬超时留下 `Tool/timed_out` 和 `tool_timeout`。 [工具执行与短路](../../src/swe/agents/tool_guard_mixin.py)
 
 ## Console 第二轮提问 / OpenAI system role 顺序
 
-- 后端 query 生命周期：[src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
+- 后端 query 生命周期：[src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
 - 重点看 `_emit_stop_hook_if_needed()` 是否把 STOP hook additionalContext 追加成 hook 前缀 `system` 消息
-- Tool hook 结果记录：[src/swe/agents/tool_guard_mixin.py](/Users/shixiangyi/code/Swe/src/swe/agents/tool_guard_mixin.py)
+- Tool hook 结果记录：[src/swe/agents/tool_guard_mixin.py](../../src/swe/agents/tool_guard_mixin.py)
 - 重点看 `_record_tool_hook_result()` 是否把 tool hook additionalContext 追加成 hook 前缀 `system` 消息
-- Hook 消息构造：[src/swe/agents/hook_runtime/messages.py](/Users/shixiangyi/code/Swe/src/swe/agents/hook_runtime/messages.py)
+- Hook 消息构造：[src/swe/agents/hook_runtime/messages.py](../../src/swe/agents/hook_runtime/messages.py)
 - 重点看 `build_hook_additional_context_msg()` 是否只生成标准 `system` 消息
-- OpenAI-compatible formatter：[src/swe/agents/model_factory.py](/Users/shixiangyi/code/Swe/src/swe/agents/model_factory.py)
+- OpenAI-compatible formatter：[src/swe/agents/model_factory.py](../../src/swe/agents/model_factory.py)
 - 重点看 `_strip_top_level_message_name()` 是否保留 hook 前缀 `system`，并把其他非首位 system 降级成 `user`
-- OpenAI-compatible 请求兼容层：[src/swe/providers/openai_chat_model_compat.py](/Users/shixiangyi/code/Swe/src/swe/providers/openai_chat_model_compat.py)
+- OpenAI-compatible 请求兼容层：[src/swe/providers/openai_chat_model_compat.py](../../src/swe/providers/openai_chat_model_compat.py)
 - 重点看是否还残留 `developer -> user` 的自动重试
-- Runner 回归测试：[tests/unit/app/test_runner_hook_runtime.py](/Users/shixiangyi/code/Swe/tests/unit/app/test_runner_hook_runtime.py)
-- Formatter 回归测试：[tests/unit/agents/test_model_factory_tenant.py](/Users/shixiangyi/code/Swe/tests/unit/agents/test_model_factory_tenant.py)
-- Provider 兼容回归测试：[tests/unit/providers/test_openai_stream_toolcall_compat.py](/Users/shixiangyi/code/Swe/tests/unit/providers/test_openai_stream_toolcall_compat.py)
-- Tool hook 回归测试：[tests/unit/agents/test_tool_guard_hook_runtime.py](/Users/shixiangyi/code/Swe/tests/unit/agents/test_tool_guard_hook_runtime.py)
+- Runner 回归测试：[tests/unit/app/test_runner_hook_runtime.py](../../tests/unit/app/test_runner_hook_runtime.py)
+- Formatter 回归测试：[tests/unit/agents/test_model_factory_tenant.py](../../tests/unit/agents/test_model_factory_tenant.py)
+- Provider 兼容回归测试：[tests/unit/providers/test_openai_stream_toolcall_compat.py](../../tests/unit/providers/test_openai_stream_toolcall_compat.py)
+- Tool hook 回归测试：[tests/unit/agents/test_tool_guard_hook_runtime.py](../../tests/unit/agents/test_tool_guard_hook_runtime.py)
 
 ## 会话恢复 / developer role 反序列化断言
 
-- 会话加载边界：[src/swe/app/runner/session.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/session.py)
+- 会话加载边界：[src/swe/app/runner/session.py](../../src/swe/app/runner/session.py)
 - 重点看 `load_session_state()` 调底层 `load_state_dict()` 前是否把 legacy `developer` 单向迁移成 `system`
-- Hook 消息构造：[src/swe/agents/hook_runtime/messages.py](/Users/shixiangyi/code/Swe/src/swe/agents/hook_runtime/messages.py)
+- Hook 消息构造：[src/swe/agents/hook_runtime/messages.py](../../src/swe/agents/hook_runtime/messages.py)
 - 重点看 `build_hook_additional_context_msg()` 是否仍只生成 `system`
-- Runner 入口：[src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
+- Runner 入口：[src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
 - 重点看 `get_state_loaded()` 是否把 session 恢复异常直接暴露到 query 主链路
-- 会话加载回归测试：[tests/unit/app/test_session.py](/Users/shixiangyi/code/Swe/tests/unit/app/test_session.py)
+- 会话加载回归测试：[tests/unit/app/test_session.py](../../tests/unit/app/test_session.py)
 
 ## accepted plan 内部 tool exchange
 
-- accepted plan 注入 helper：[src/swe/agents/react_agent.py](/Users/shixiangyi/code/Swe/src/swe/agents/react_agent.py)
+- accepted plan 注入 helper：[src/swe/agents/react_agent.py](../../src/swe/agents/react_agent.py)
 - 重点看 `_build_accepted_plan_tool_exchange()` 是否只接受 `accepted_plan_source=server_plan_store` 且避开 Plan Mode
-- Agent 推理入口：[src/swe/agents/react_agent.py](/Users/shixiangyi/code/Swe/src/swe/agents/react_agent.py)
+- Agent 推理入口：[src/swe/agents/react_agent.py](../../src/swe/agents/react_agent.py)
 - 重点看 `_reasoning()` 是否仅把内部 exchange 注入当前轮次，不进入 Toolkit、ToolGuard、hook 或前端工具卡片
-- OpenAI / Anthropic formatter：[src/swe/agents/model_factory.py](/Users/shixiangyi/code/Swe/src/swe/agents/model_factory.py)
+- OpenAI / Anthropic formatter：[src/swe/agents/model_factory.py](../../src/swe/agents/model_factory.py)
 - 重点看 tool call / tool result 是否保持同一个 id，且最终请求里不出现 `developer`
-- Plan Mode 请求上下文装配：[src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
+- Plan Mode 请求上下文装配：[src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
 - 重点看 `_create_agent_for_query()` 是否只把服务端 accepted plan 放进 `request_context`
 - 回归测试：
-  - [tests/unit/app/test_task_progress_switch.py](/Users/shixiangyi/code/Swe/tests/unit/app/test_task_progress_switch.py)
-  - [tests/unit/app/test_runner_plan_mode_state.py](/Users/shixiangyi/code/Swe/tests/unit/app/test_runner_plan_mode_state.py)
-  - [tests/unit/agents/test_model_factory_tenant.py](/Users/shixiangyi/code/Swe/tests/unit/agents/test_model_factory_tenant.py)
+  - [tests/unit/app/test_task_progress_switch.py](../../tests/unit/app/test_task_progress_switch.py)
+  - [tests/unit/app/test_runner_plan_mode_state.py](../../tests/unit/app/test_runner_plan_mode_state.py)
+  - [tests/unit/agents/test_model_factory_tenant.py](../../tests/unit/agents/test_model_factory_tenant.py)
 
 ## Plan Interaction Card 发出后继续 reasoning
 
-- Plan Interaction Tool 执行路径：[src/swe/agents/tool_guard_mixin.py](/Users/shixiangyi/code/Swe/src/swe/agents/tool_guard_mixin.py)
+- Plan Interaction Tool 执行路径：[src/swe/agents/tool_guard_mixin.py](../../src/swe/agents/tool_guard_mixin.py)
 - 重点看 `_run_plan_interaction_tool_call()` 是否只在成功产出 `plan_interaction_card` metadata 后设置 turn boundary
-- AgentLoop 下一轮 reasoning：[src/swe/agents/tool_guard_mixin.py](/Users/shixiangyi/code/Swe/src/swe/agents/tool_guard_mixin.py)
+- AgentLoop 下一轮 reasoning：[src/swe/agents/tool_guard_mixin.py](../../src/swe/agents/tool_guard_mixin.py)
 - 重点看 `_reasoning()` 是否消费 turn boundary 并返回空 assistant 消息，让 AgentScope 在同批工具完成后自然退出本轮
-- 回归测试：[tests/unit/subagents/test_react_agent_and_guard_integration.py](/Users/shixiangyi/code/Swe/tests/unit/subagents/test_react_agent_and_guard_integration.py)
+- 回归测试：[tests/unit/subagents/test_react_agent_and_guard_integration.py](../../tests/unit/subagents/test_react_agent_and_guard_integration.py)
 
 ## 长 Tool 执行 / 用户中断 / running 状态
 
-- 前端 chat 请求入口：[console/src/pages/Chat/index.tsx](/Users/shixiangyi/code/Swe/console/src/pages/Chat/index.tsx)
-- 前端 abort 语义：[console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/abortReasons.ts](/Users/shixiangyi/code/Swe/console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/abortReasons.ts)
-- 前端停止与请求 owner：[console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx](/Users/shixiangyi/code/Swe/console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx)
-- 后端运行态跟踪：[src/swe/app/runner/task_tracker.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/task_tracker.py)
-- 后端 query timeout：[src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
-- Console stop API：[src/swe/app/routers/console.py](/Users/shixiangyi/code/Swe/src/swe/app/routers/console.py)
+- 前端 chat 请求入口：[console/src/pages/Chat/index.tsx](../../console/src/pages/Chat/index.tsx)
+- 前端 abort 语义：[console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/abortReasons.ts](../../console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/abortReasons.ts)
+- 前端停止与请求 owner：[console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx](../../console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx)
+- 后端运行态跟踪：[src/swe/app/runner/task_tracker.py](../../src/swe/app/runner/task_tracker.py)
+- 后端 query timeout：[src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
+- Console stop API：[src/swe/app/routers/console.py](../../src/swe/app/routers/console.py)
 
 ## Tool Result 截断 / `<<<TRUNCATED>>>`
 
-- 内置截断标志：[src/swe/constant.py](/Users/shixiangyi/code/Swe/src/swe/constant.py)
-- 文件读取首次截断：[src/swe/agents/tools/file_io.py](/Users/shixiangyi/code/Swe/src/swe/agents/tools/file_io.py)
-- 文件截断 helper：[src/swe/agents/tools/utils.py](/Users/shixiangyi/code/Swe/src/swe/agents/tools/utils.py)
-- Agent 运行配置默认值：[src/swe/config/config.py](/Users/shixiangyi/code/Swe/src/swe/config/config.py)
-- source 覆盖合成：[src/swe/app/source_system_config/runtime.py](/Users/shixiangyi/code/Swe/src/swe/app/source_system_config/runtime.py)
-- 历史 tool_result 压缩 hook：[src/swe/agents/hooks/memory_compaction.py](/Users/shixiangyi/code/Swe/src/swe/agents/hooks/memory_compaction.py)
-- MCP 工具返回转换：[src/swe/app/mcp/**init**.py](/Users/shixiangyi/code/Swe/src/swe/app/mcp/__init__.py)
+- 内置截断标志：[src/swe/constant.py](../../src/swe/constant.py)
+- 文件读取首次截断：[src/swe/agents/tools/file_io.py](../../src/swe/agents/tools/file_io.py)
+- 文件截断 helper：[src/swe/agents/tools/utils.py](../../src/swe/agents/tools/utils.py)
+- Agent 运行配置默认值：[src/swe/config/config.py](../../src/swe/config/config.py)
+- source 覆盖合成：[src/swe/app/source_system_config/runtime.py](../../src/swe/app/source_system_config/runtime.py)
+- 历史 tool_result 压缩 hook：[src/swe/agents/hooks/memory_compaction.py](../../src/swe/agents/hooks/memory_compaction.py)
+- MCP 工具返回转换：[src/swe/app/mcp/**init**.py](../../src/swe/app/mcp/__init__.py)
 - 详细经验：[analysis/playbook/tool-result-truncation.md](tool-result-truncation.md)
 
 ## Tenant bootstrap / default workspace scaffold
 
-- 最小 bootstrap：[src/swe/app/migration.py](/Users/shixiangyi/code/Swe/src/swe/app/migration.py)
+- 最小 bootstrap：[src/swe/app/migration.py](../../src/swe/app/migration.py)
 - 重点看 `ensure_default_agent_exists()`、`_do_ensure_default_agent()` 和它们只保证到哪一层
-- 租户初始化总控：[src/swe/app/workspace/tenant_initializer.py](/Users/shixiangyi/code/Swe/src/swe/app/workspace/tenant_initializer.py)
+- 租户初始化总控：[src/swe/app/workspace/tenant_initializer.py](../../src/swe/app/workspace/tenant_initializer.py)
 - 重点看 `initialize_minimal()`、`ensure_seeded_bootstrap()`、`ensure_default_workspace_scaffold()`
-- 租户池自愈入口：[src/swe/app/workspace/tenant_pool.py](/Users/shixiangyi/code/Swe/src/swe/app/workspace/tenant_pool.py)
+- 租户池自愈入口：[src/swe/app/workspace/tenant_pool.py](../../src/swe/app/workspace/tenant_pool.py)
 - 重点看 cached tenant 再次 `ensure_bootstrap()` 时是否会补齐缺失的 `config.json`、`agent.json` 和模板文件
+- 运维重置入口为 `POST /api/internal/tenants/workspace/reset`。检查目标租户的重置和任务准入状态时，查看共享工作根目录下的 `.workspace-reset/`，以及租户池的 `reset_workspace()`。[接口文档](../../docs/api/tenant-workspace-reset.md)
 
 ## 当前 Source 系统配置页 / task progress 开关
 
-- Console 页面入口：[console/src/pages/SystemConfigPage/index.tsx](/Users/shixiangyi/code/Swe/console/src/pages/SystemConfigPage/index.tsx)
+- Console 页面入口：[console/src/pages/SystemConfigPage/index.tsx](../../console/src/pages/SystemConfigPage/index.tsx)
 - 重点看 current-source 页面只读当前 iframe/source、403 态和保存/删除后是否调用 effective config 刷新
-- 前端 current-source API：[console/src/api/modules/sourceSystemConfig.ts](/Users/shixiangyi/code/Swe/console/src/api/modules/sourceSystemConfig.ts)
-- 前端权限头：[console/src/api/authHeaders.ts](/Users/shixiangyi/code/Swe/console/src/api/authHeaders.ts)
-- 前端聊天页步骤条渲染开关：[console/src/pages/Chat/index.tsx](/Users/shixiangyi/code/Swe/console/src/pages/Chat/index.tsx)
-- 开关读取 helper：[console/src/pages/Chat/taskProgressConfig.ts](/Users/shixiangyi/code/Swe/console/src/pages/Chat/taskProgressConfig.ts)
-- 后端 current-source 路由：[src/swe/app/source_system_config/router.py](/Users/shixiangyi/code/Swe/src/swe/app/source_system_config/router.py)
-- 后端注册表与默认值裁剪：[src/swe/app/source_system_config/registry.py](/Users/shixiangyi/code/Swe/src/swe/app/source_system_config/registry.py)
-- 后端 service 合成与裁剪入口：[src/swe/app/source_system_config/service.py](/Users/shixiangyi/code/Swe/src/swe/app/source_system_config/service.py)
-- Agent 提示词门控：[src/swe/agents/react_agent.py](/Users/shixiangyi/code/Swe/src/swe/agents/react_agent.py)
-- 工具 no-op 兜底：[src/swe/agents/tools/update_task_progress.py](/Users/shixiangyi/code/Swe/src/swe/agents/tools/update_task_progress.py)
-- runner stream 附加门控：[src/swe/app/runner/runner.py](/Users/shixiangyi/code/Swe/src/swe/app/runner/runner.py)
+- 前端 current-source API：[console/src/api/modules/sourceSystemConfig.ts](../../console/src/api/modules/sourceSystemConfig.ts)
+- 前端权限头：[console/src/api/authHeaders.ts](../../console/src/api/authHeaders.ts)
+- 前端聊天页步骤条渲染开关：[console/src/pages/Chat/index.tsx](../../console/src/pages/Chat/index.tsx)
+- 开关读取 helper：[console/src/pages/Chat/taskProgressConfig.ts](../../console/src/pages/Chat/taskProgressConfig.ts)
+- 后端 current-source 路由：[src/swe/app/source_system_config/router.py](../../src/swe/app/source_system_config/router.py)
+- 后端注册表与默认值裁剪：[src/swe/app/source_system_config/registry.py](../../src/swe/app/source_system_config/registry.py)
+- 后端 service 合成与裁剪入口：[src/swe/app/source_system_config/service.py](../../src/swe/app/source_system_config/service.py)
+- Agent 提示词门控：[src/swe/agents/react_agent.py](../../src/swe/agents/react_agent.py)
+- 工具 no-op 兜底：[src/swe/agents/tools/update_task_progress.py](../../src/swe/agents/tools/update_task_progress.py)
+- runner stream 附加门控：[src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
 
 ## 定时任务会话历史清理
 
 - 配置入口：`source_system_config.cron_task_session_cleanup`，后端默认值与校验在 [src/swe/app/source_system_config/registry.py](../../src/swe/app/source_system_config/registry.py)，运行时解析在 [src/swe/app/source_system_config/runtime.py](../../src/swe/app/source_system_config/runtime.py)
 - 默认状态：清理默认关闭；在当前 Source 配置页打开并保存后，会通过 [src/swe/app/source_system_config/router.py](../../src/swe/app/source_system_config/router.py) 刷新当前 Agent 的外部系统任务注册。
 - Console 管理页：[console/src/pages/SystemConfigPage/index.tsx](../../console/src/pages/SystemConfigPage/index.tsx)，前端读写/时间转 cron helper 在 [console/src/pages/SystemConfigPage/registry.ts](../../console/src/pages/SystemConfigPage/registry.ts)
-- 系统任务注册与执行：[src/swe/app/crons/manager.py](../../src/swe/app/crons/manager.py)，cleanup 外部系统任务 ID 保存在 source 级 `.system_jobs/sources/.../system_jobs.json`，同一 source 换用户保存配置时复用同一个 external id；不会写入业务 `jobs.json`
+- 系统任务注册与执行：[src/swe/app/crons/manager.py](../../src/swe/app/crons/manager.py)，cleanup 外部任务 ID 记录在 workspace 下的 `system_jobs.json`（`crons/manager.py::_system_job_ids_path`），同一 source 换用户保存配置时复用同一个 external id；执行事实落 `swe_cron_system_jobs` / `swe_cron_system_executions`，不写入业务 `jobs.json`
 - 外部调度回调分发：[src/swe/app/routers/internal.py](../../src/swe/app/routers/internal.py)，`task_type=cleanup` 不需要业务 `job_id`，并按回调 `source_id` 展开该 source 绑定的所有逻辑租户；`tenant_id` 不是单用户清理边界
 - session 文件写锁：[src/swe/app/runner/session.py](../../src/swe/app/runner/session.py)，cron agent 写回路径在 [src/swe/app/runner/runner.py](../../src/swe/app/runner/runner.py)
 - 数据边界：只清理文件系统 task session JSON 中的 `task_runs`、对应 `agent.memory.content` 和可判定时间的 `task_messages`；不清理 `swe_cron_executions`、Monitor、Tracing 或审计数据
@@ -289,7 +297,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 
 - 外部调度回调入口：[src/swe/app/routers/internal.py](../../src/swe/app/routers/internal.py)，重点看 `/api/internal/cron/callback` 如何解析 `task_type`、`tenant_id`、`source_id` 和 `job_id`
 - Cron job 定义仓库：[src/swe/app/crons/repo/json_repo.py](../../src/swe/app/crons/repo/json_repo.py)，重点看 `JsonJobRepository.load()` / `save()` 是否通过 `asyncio.to_thread()` 包住文件读写、JSON 编解码和 pydantic 校验，`get_job()` 是否命中 mtime/size 快照索引
-- Dream 系统任务：[src/swe/app/crons/manager.py](../../src/swe/app/crons/manager.py)，重点看 `_load_dream_logs()` 与 `run_dream_archive_maintenance()` 是否仍通过 worker thread 执行，避免 dream 日志读取和归档维护放大普通 cron lag
+- Dream 系统任务：`_load_dream_logs()` 位于 [src/swe/app/routers/dream_logs.py](../../src/swe/app/routers/dream_logs.py)，`run_dream_archive_maintenance()` 由 [src/swe/app/crons/system_runtime.py](../../src/swe/app/crons/system_runtime.py) 调用；重点看这些路径是否仍通过 worker thread 执行，避免 dream 日志读取和归档维护放大普通 cron lag
 - Dream 孤立文件候选与删除边界：[src/swe/app/routers/dream_logs.py](../../src/swe/app/routers/dream_logs.py)，重点看 `_scan_orphan_files()` 是否跳过隐藏目录，以及根目录 `dialog` 是否通过 `KEEP_DIRS` 与通用路径解析保持为保留目录
 - Workspace 冷启动：[src/swe/app/multi_agent_manager.py](../../src/swe/app/multi_agent_manager.py)，重点看 `MultiAgentManager.get_agent()` 是否只在全局锁内访问 `agents` / `_agent_start_tasks`，不同 cache key 的配置加载、`Workspace` 构造和 `start()` 不应互相阻塞
 - 首轮验证：优先跑 `venv/bin/python -m pytest tests/unit/app/test_cron_json_repo.py tests/unit/app/test_cron_dream_nonblocking.py tests/unit/app/test_multi_agent_manager_concurrency.py -q`
@@ -301,7 +309,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 结果关联及回收：[scheduler/src/scheduler/app/services/cron/dispatch_intent_service.py](../../scheduler/src/scheduler/app/services/cron/dispatch_intent_service.py)，检查 `reconcile_dispatched_executions()` 是否匹配 intent、batch、当前 attempt、job、tenant；不要仅按 job_id 查最新记录。
 - `async_status` 为空时继续占用名额。Agent 执行和子任务等待共用现有派发超时预算；主成功但子结果缺失的回收错误为“获取子任务状态超时”。
 - 先确认 Scheduler 与 Monitor 访问同一执行表，且 Monitor 原有子任务同步/聚合正常运行；沿用 Monitor 的无子任务成功规则，不应把这一行为误诊为 Scheduler 提前完成。
-- 首轮验证：`$env:PYTHONPATH='scheduler/src'; .\.venv\Scripts\python.exe -m pytest tests/unit/scheduler -q`。
+- 首轮验证：在 `scheduler/` 下运行 `PYTHONPATH=src ../venv/bin/python -m pytest tests/unit/scheduler -q`。
 
 ## 定时任务详情分行维度 Excel 导出
 
@@ -311,7 +319,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 保留 22 列、两层合并表头；计数千分位、比例两位小数，同值稳定排序，序号排序后从 1 开始。洞察/电访用户比例继续以 plan_managers 为分母。分行名强制文本避免公式解析；空数据返回合法表头工作簿。
 - 用户于 2026-09-09 明确本次只需沿用现有查询过滤：使用 X-Source-Id（缺省 default）及 bbk_ids；未新增身份鉴权或分行权限机制。
 - 加载中、无数据或导出中禁用按钮；失败提示并允许重试。参数或导出失败使用非 200 中文 detail JSON，成功为 Excel MIME 和 Content-Disposition 附件。
-- 验证：Monitor 项目虚拟环境运行 `venv/Scripts/python.exe -m pytest tests/test_branch_export.py tests/test_branch_export_api.py tests/test_export_service.py tests/test_export_integration.py -q`；前端验证入口为 `console/src/api/modules/monitor.branchExport.test.ts` 和 `console/src/pages/Analytics/CronJobOverview/branchExport.test.tsx`。
+- 验证：Monitor 项目虚拟环境运行 `venv/bin/python -m pytest tests/test_branch_export.py tests/test_branch_export_api.py tests/test_export_service.py tests/test_export_integration.py -q`；前端验证入口为 `console/src/api/modules/monitor.branchExport.test.ts` 和 `console/src/pages/Analytics/CronJobOverview/branchExport.test.tsx`。
 
 ## 我的任务自动预览文件选择
 
@@ -325,8 +333,8 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 创建接口 `POST /cron/jobs` 接受可选字符串 `planId`（最长 255 字符）；内部字段、返回值和 `jobs.json` 使用 `plan_id`，也接受 snake_case 输入。省略或 null 保存为 SQL NULL。
 - 分发通过 `src/swe/app/crons/api.py` 的 `_build_broadcast_job` 复制任务；重复分发通过 `_merge_existing_child_with_source` 继承父任务当前的 `plan_id`。
 - 同步链路：`monitor_sync_client.py::_build_job_sync_data` → Monitor `CronJobSyncRequest` → `SyncService.sync_job`，INSERT/UPDATE 都写 `swe_cron_jobs.plan_id`。同步仍为异步，失败查 Monitor sync 日志。
-- 部署先在 Monitor 数据库执行 `deploy/migrations/2026_09_21_add_cron_plan_id.sql`，再部署 SWE/Monitor；脚本可重复执行，旧记录保持 NULL。`schema.py` 的初始化也覆盖新表与缺列升级，但当前服务启动路径不自动调用该初始化，不能只靠重启完成升级。
-- 回归：`tests/unit/app/test_cron_plan_id.py`、`tests/unit/app/test_tenant_cron_api.py`。
+- 部署先为 Monitor 数据库补 `plan_id`：建表见 `scripts/sql/cron_tables.sql`，缺列升级见 `monitor/src/monitor/app/database/schema.py`；旧记录保持 NULL。当前服务启动路径不自动调用 schema 初始化，不能只靠重启完成升级。
+- 回归：`tests/unit/app/test_tenant_cron_api.py`（`test_create_and_broadcast_preserve_plan_id`）；旧的 `test_cron_plan_id.py` 已不存在。
 
 ## Claw 技能运行看板
 
@@ -362,7 +370,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 
 - 看板模式周、月日历仅在“今天”的已发布规划卡片右下角显示名单入口：周视图“查看名单”与发布状态同行；月视图有名单入口时不展示执行频率，规划名、技能数与右侧“查看名单”同排一行；无名单入口时，规划名、技能数与执行频率同排一行，排程过长时省略，卡片 Tooltip 提供完整执行频率。周、月入口文字跟随卡片色调（蓝色卡片深蓝、紫色卡片深紫），搭配 10px Ant Design 右箭头，悬停显示下划线；入口悬停或聚焦提示“查看客户名单”，且仅向拥有任务页权限的客户经理展示。入口与卡片详情按钮为并列控件，点击不触发详情；按 `buildTaskTree([plan], today)` 取该规划首个当天有效场景 ID，通过 `/wealth/today?skillId=...` 进入经营视角。任务页使用 ID 初始化选择，规划异步加载期间保留该参数，失效后回退任务树首项。其他日期和无当天有效场景的规划不显示入口。回归入口为 `Board/Calendar.test.tsx`、`Board/index.test.tsx` 和 `Tasks/loading.test.tsx`。
 
-- 规划列表、日历提示与详情主状态通过 `utils.ts` 的 `planPublishLabel` 按 `publishStatus` 展示“发布中 / 发布成功 / 发布失败”，缺失或未知值展示“状态未知”。列表、日历提示和详情均不展示分发结果。`Plan.status` 仍保留Java `boardStatus` 聚合结果，继续供自动轮询和统计失效判断使用；不要用展示文案替换底层分发状态。
+- 规划列表、日历提示与详情主状态通过 `console/src/pages/WealthWorkbench/utils.ts` 的 `planPublishLabel` 按 `publishStatus` 展示“发布中 / 发布成功 / 发布失败”，缺失或未知值展示“状态未知”。列表、日历提示和详情均不展示分发结果。`Plan.status` 仍保留Java `boardStatus` 聚合结果，继续供自动轮询和统计失效判断使用；不要用展示文案替换底层分发状态。
 
 - 列表入口为 `console/src/pages/WealthWorkbench/Board/index.tsx`，标题使用 `Plan.name`（规划名称）。日历入口为同目录的 `Calendar.tsx`，周视图卡片标题使用规划名，下方显示“经营场景：”并汇总该规划的 `PlanItem.sceneName`，多项场景用中文逗号连接，最多两行，超出省略。月视图标题同样使用规划名，名称后用纯数字表示该规划关联的全部技能数量，不新增场景正文；两种视图统一使用 Ant Design Tooltip，悬停或键盘聚焦时分行展示完整规划名、经营场景与状态，长名称自动换行；移除原生 `title`，避免重复提示。
 - 列表的“规划周期”按所选日期范围与规划 `start/end` 的闭区间交集筛选，不按 `Plan.period` 类型筛选。“自定义”显示日期范围选择器，默认本月，切换快捷周期后保留此前选定的范围；来源分类和概览统计使用同一筛选结果，日历仍使用自身的周/月区间。
@@ -495,7 +503,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - `origin=Y` 初始化时若 URL 的 `hideLogo` 严格为 `true`，沿用前面已设置的初始上下文和导航参数，仅标记初始化完成后返回，跳过 `initFromUrlParams`：不查询客户信息、不初始化 Agent、不调用 `/auth/cron-auth`，也不启动客户信息刷新定时器。其他参数值沿用原流程；实现及回归位于 `console/src/utils/iframeMessage.ts` 和同名测试文件。
 - 编辑仅由工作台内部触发：看板列表或日历操作调用 `editPlan(id)` 回填草稿和分发目标，再跳转 `/wealth/create`。父应用不提供编辑链接，不引入 `planId` URL 参数；编辑态沿用原有内存机制。
 - 新建与修改共用页面，但侧栏「创建计划」先调用 `resetPlanForm()` 清空名称、场景、排程及分发目标，再跳转；即使已在修改页也执行重置。离开表单页同样清空状态，避免取消、发布或切换页面后再次新建沿用旧内容；修改入口仍由 `editPlan(id)` 回填。回归入口为 `Create/draftLifecycle.test.tsx`。
-- 同路由新建也会更新 `planFormVersion`，重新挂载分发目标选择器，避免行长人员列表清空后不再查询，或中台保留旧支行路径/搜索条件。旧人员请求通过序号失效；发布返回仅在表单代次相同时回填状态并允许跳转，已切换表单时只更新规划列表，发布失败保留当前草稿供重试。回归入口还包括 `planFormIsolation.test.ts`。
+- 同路由新建也会更新 `planFormVersion`，重新挂载分发目标选择器，避免行长人员列表清空后不再查询，或中台保留旧支行路径/搜索条件。旧人员请求通过序号失效；发布返回仅在表单代次相同时回填状态并允许跳转，已切换表单时只更新规划列表，发布失败保留当前草稿供重试。回归入口还包括 `console/src/pages/WealthWorkbench/planFormIsolation.test.ts`。
 
 ## 财富规划经营方向输入框边界
 
@@ -615,7 +623,7 @@ NODE_OPTIONS=--max-old-space-size=8192 npm run build
 
 ## 聊天文件管理器排序
 
-- 目录列表排序入口为 `src/swe/app/file_manager.py` 的 `_entry_sort_key`：文件夹优先且按名称自然升序；其余条目按文件系统 `st_mtime_ns` 倒序，同时间按名称自然升序兜底。
+- `src/swe/app/file_manager.py` 的 `_entry_sort_key` 将同层文件和目录按各自的 `st_mtime_ns` 混排，最新的在前。时间相同时按忽略大小写的名称自然升序排列，再以原始名称打破平局。
 - 完整目录先排序再建立分页快照，前端 `FileColumn.tsx` 按接口返回顺序显示；不要仅在前端对当前页排序。刷新重新读取修改时间，翻页沿用同一快照。回收站仍按归档时间倒序。
 - 回归入口：`venv/bin/python -m pytest tests/unit/app/test_file_manager.py -q`。名称排序与分页容量测试应显式固定文件修改时间，避免依赖创建文件时的时钟精度。
 

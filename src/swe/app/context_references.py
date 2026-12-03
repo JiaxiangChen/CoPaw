@@ -22,6 +22,9 @@ from ..agents.skills_manager import (
     resolve_workspace_managed_skill_dir,
 )
 
+from .chat_uploads import iter_chat_uploads, iter_other_media_paths
+from .file_manager_execution import run_file_manager_read
+
 logger = logging.getLogger(__name__)
 
 SKILLS_TTL_SECONDS = 300.0
@@ -192,6 +195,9 @@ def _workspace_files_for_root(
     workspace_dir: Path,
     root_name: Literal["media", "static"],
     root: Path | None = None,
+    *,
+    chat_uploads: bool = False,
+    query: str = "",
 ) -> list[WorkspaceFileContextReference]:
     root = root or workspace_dir / root_name
     if not root.is_dir():
@@ -203,20 +209,30 @@ def _workspace_files_for_root(
         # Do not let a workspace directory symlink expose files outside the
         # active agent workspace.
         return []
-    candidates: list[tuple[float, Path]] = []
-    for path in root.rglob("*"):
+    candidates: dict[Path, float] = {}
+    if chat_uploads:
+        paths = iter_chat_uploads(resolved_root)
+    elif root_name == "media":
+        paths = iter_other_media_paths(resolved_root)
+    else:
+        paths = root.rglob("*")
+    for path in paths:
         try:
             resolved_path = path.resolve()
             resolved_path.relative_to(resolved_root)
-            if not resolved_path.is_file():
+            if resolved_path in candidates or not resolved_path.is_file():
                 continue
-            candidates.append((resolved_path.stat().st_mtime, resolved_path))
+            candidates[resolved_path] = resolved_path.stat().st_mtime
         except OSError:
             continue
         except ValueError:
             continue
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    return [
+    paths_by_mtime = sorted(
+        candidates,
+        key=candidates.__getitem__,
+        reverse=True,
+    )
+    references = [
         WorkspaceFileContextReference(
             id=f"workspace_file:{root_name}/{path.relative_to(resolved_root).as_posix()}",
             root=root_name,
@@ -224,8 +240,17 @@ def _workspace_files_for_root(
             label=path.name,
             description=f"{root_name}/{path.relative_to(resolved_root).as_posix()}",
         )
-        for _, path in candidates[:MAX_FILES_PER_ROOT]
+        for path in (
+            paths_by_mtime
+            if chat_uploads
+            else paths_by_mtime[:MAX_FILES_PER_ROOT]
+        )
     ]
+    return (
+        [item for item in references if item.matches(query)]
+        if query
+        else references
+    )
 
 
 def discover_workspace_files(
@@ -489,7 +514,11 @@ class ContextReferenceDirectory:
             )
 
         async def refresh_files() -> list[WorkspaceFileContextReference]:
-            return discover_workspace_files(workspace_dir, media_dir=media_dir)
+            return await run_file_manager_read(
+                discover_workspace_files,
+                workspace_dir,
+                media_dir=media_dir,
+            )
 
         async def cached(
             category: Category,
@@ -517,6 +546,18 @@ class ContextReferenceDirectory:
         files: list[WorkspaceFileContextReference] = []
         if normalized_query:
             files = await cached("files", refresh_files)
+            uploads = await run_file_manager_read(
+                _workspace_files_for_root,
+                workspace_dir,
+                "media",
+                chat_uploads=True,
+                query=normalized_query,
+            )
+            upload_ids = {item.id for item in uploads}
+            files = [
+                *uploads,
+                *(item for item in files if item.id not in upload_ids),
+            ]
         query_folded = normalized_query.casefold()
 
         def matches(item: Any) -> bool:

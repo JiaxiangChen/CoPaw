@@ -7,8 +7,8 @@
 ## 两种新聊天状态
 
 - 显式点击新建：`console/src/pages/Chat/sessionApi/index.ts` 的 `createSession` 使用 `createLocalSessionId` 生成时间戳加毫秒内序号，将其写入草稿 `id` 和 `sessionId`。
-- 初始空白 `/chat`：`initialSessionSelection.ts` 在 URL 无 ID 时返回空选择；初始化不会主动分配草稿 ID。普通首次提交由 `useChatController.submitTurn` 调用 `ensureSession` 后才创建草稿。
-- 提交前选择专家会提前落库：`Chat/index.tsx` 的 `useExpertBinding.ensureChat` 在草稿对象、URL ID 和 activeSessionId 均为空时回退到 `${getChannel()}:${getUserId()}`。实际执行该函数的最小探针分别得到 `console:user-1`、显式新建的时间戳、仅 activeSessionId 存在时的时间戳。
+- 初始空白 `/chat`：`console/src/pages/Chat/sessionApi/initialSessionSelection.ts` 在 URL 无 ID 时返回空选择；初始化不会主动分配草稿 ID。普通首次提交由 `useChatController.submitTurn` 调用 `ensureSession` 后才创建草稿。
+- 提交前选择专家会提前落库（修复前行为）：旧 `useExpertBinding.ensureChat` 在草稿对象、URL ID 和 activeSessionId 均为空时回退到 `${getChannel()}:${getUserId()}`，最小探针分别得到 `console:user-1`、显式新建的时间戳、仅 activeSessionId 存在时的时间戳。2026-10-29 后 `ensureChat` 已删除，当前 `useExpertBinding.change` 在无 Chat 时调用 `options.createChat(expertId)`。
 
 ## 重复逻辑 ID 的后果
 
@@ -22,9 +22,9 @@
 
 ADR 0042 和 `2026-10-27-expert-as-main-execution-design.md` 要求绑定立即保存、后续消息生效、在途消息身份保持快照、多页面旧状态拒绝。当前 GET/PUT expert-binding 负责所有权与专家有效性验证、Source 开关协调、修订号比较、Plan/Goal 互斥及冲突视图；通用 meta 写入禁止客户端提交 expert_main_binding。
 
-这些要求支持保留已有 Chat 的独立绑定更新接口，但不要求新 Chat 的创建和初始绑定必须分为两个请求。当前无 Chat 时执行 POST chats → GET binding → PUT binding，失败会留下无绑定的空 Chat；这是实现取舍，不是产品决策必然要求。
+这些要求支持保留已有 Chat 的独立绑定更新接口，但不要求新 Chat 的创建和初始绑定必须分为两个请求。修复前无 Chat 时执行 POST chats → GET binding → PUT binding，失败会留下无绑定的空 Chat；2026-10-29 起改为 `POST /chats` 携带 `initial_expert_id` 一次原子提交，下面这段流程仅用于解释历史问题。
 
-另一个静态可见的生命周期问题：无 Chat 且尚无 binding view 时，`useExpertBinding.change` 会先 ensureChat，再 GET binding 检查 enabled。即使 Source 实际关闭主执行模式，也可能先创建空 Chat，随后才返回 legacy；此分支不会执行 saved 分支的新旧身份映射和导航。该问题尚未做浏览器复现。
+另一个静态可见的生命周期问题（修复前）：无 Chat 且尚无 binding view 时，`useExpertBinding.change` 会先 ensureChat，再 GET binding 检查 enabled；即使 Source 实际关闭主执行模式，也可能先创建空 Chat，随后才返回 legacy。该路径已随 `initial_expert_id` 原子提交改造移除，保留此段仅用于理解旧现场。
 
 ## 现场判别顺序与改进方向
 
@@ -69,7 +69,7 @@ ADR 0042 和 `2026-10-27-expert-as-main-execution-design.md` 要求绑定立即�
 
 确定性回归在首次查询读到空结果后提交另一请求的草稿，再使专家不可用或关闭功能开关，覆盖两个时间窗口，不依赖 sleep 或随机调度。
 
-本轮相关后端回归共 173 项通过。
+本轮相关后端回归当时为 173 项通过（历史记录）。2026-12-03 复核时 `tests/unit/app/test_expert_main_binding.py` 存在 1 项已知失败：`test_delete_race_returns_404_without_recreating_chat[chat_put]`，原因是测试替身 `delete_during_update` 未接受新增的 `expected_chat` 参数；以当前运行结果为准。
 
 ## 选择专家后的界面重新加载（草稿别名）
 

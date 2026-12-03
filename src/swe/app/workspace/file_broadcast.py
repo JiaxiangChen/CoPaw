@@ -11,10 +11,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+from functools import partial
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from .reset_admission import WorkspaceRuntimeAdmission
 from .tenant_initializer import TenantInitializer
 from ..agent_context import get_current_agent_id
 
@@ -100,19 +102,30 @@ class FileBroadcastService:
                     validated,
                     source_id=self.source_id,
                 )
-                was_bootstrapped = initializer.has_seeded_bootstrap()
-                if not was_bootstrapped:
-                    await self._tenant_workspace_pool.ensure_bootstrap(
-                        validated,
-                        source_id=self.source_id,
-                    )
-                result = await asyncio.to_thread(
-                    self._copy_to_tenant,
-                    target_tenant_id=validated,
-                    file_names=file_names,
-                    overwrite=overwrite,
-                    was_bootstrapped=was_bootstrapped,
+                scope = self._tenant_workspace_pool.reset_admission.scope(
+                    initializer.effective_tenant_id,
                 )
+                with scope.work() as generation:
+                    was_bootstrapped = initializer.has_seeded_bootstrap()
+                    if not was_bootstrapped:
+                        await self._tenant_workspace_pool.ensure_bootstrap(
+                            validated,
+                            source_id=self.source_id,
+                        )
+                    copy = WorkspaceRuntimeAdmission(
+                        scope,
+                        generation,
+                    ).create_task(
+                        partial(
+                            asyncio.to_thread,
+                            self._copy_to_tenant,
+                            target_tenant_id=validated,
+                            file_names=file_names,
+                            overwrite=overwrite,
+                            was_bootstrapped=was_bootstrapped,
+                        ),
+                    )
+                    result = await asyncio.shield(copy)
                 results.append(result)
             except Exception as exc:
                 logger.warning(

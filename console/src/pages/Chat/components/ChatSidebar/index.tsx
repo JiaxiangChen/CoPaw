@@ -2,7 +2,9 @@ import { useState, useCallback, useRef, useMemo, useEffect } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Image, message, Modal, Tooltip } from "antd";
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
+import { request } from "@/api/request";
+import ChatSearchModal from "./ChatSearchModal";
 import { useContextSelector } from "use-context-selector";
 import useChatAnywhereEventEmitter from "@/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Context/useChatAnywhereEventEmitter";
 import Style from "./style";
@@ -119,6 +121,21 @@ export default function ChatSidebar(props: ChatSidebarProps) {
   const [isLoadingMoreHistory, setIsLoadingMoreHistory] = useState(false);
   const [loadMoreHistoryFailed, setLoadMoreHistoryFailed] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [searchEnabled, setSearchEnabled] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => {
+    let active = true;
+    request<{ enabled: boolean }>("/chats/-/search-capability")
+      .then((result) => {
+        if (active) setSearchEnabled(result.enabled);
+      })
+      .catch(() => {
+        if (active) setSearchEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [activePanel, setActivePanel] = useState<PanelType>(null);
   const [renameTarget, setRenameTarget] = useState<{
     chatId: string;
@@ -153,6 +170,7 @@ export default function ChatSidebar(props: ChatSidebarProps) {
   const { selectedAgent, setSelectedAgent } = useAgentStore();
   const bbk = useIframeStore((state) => state.bbk);
   const source = useIframeStore((state) => state.source);
+  const userId = useIframeStore((state) => state.userId);
   const isOriginY = useIframeStore((state) => state.isOriginY);
   const isOperationGuideContext =
     bbk === OPERATION_GUIDE_BBK && source === OPERATION_GUIDE_SOURCE;
@@ -381,6 +399,7 @@ export default function ChatSidebar(props: ChatSidebarProps) {
               onIconClick={handleIconClick}
               onNewChat={handleNewChat}
               taskBadgeCount={unreadCount}
+              onSearch={searchEnabled ? () => setSearchOpen(true) : undefined}
             />
           </div>
           <ExpandablePanel
@@ -412,6 +431,14 @@ export default function ChatSidebar(props: ChatSidebarProps) {
             loadMoreSessionsFailed={loadMoreHistoryFailed}
             onLoadMoreSessions={() => void loadMoreSessions()}
           />
+          {searchOpen && (
+            <ChatSearchModal
+              key={JSON.stringify([source, userId, selectedAgent])}
+              open={searchOpen}
+              onClose={() => setSearchOpen(false)}
+              onOpenChat={handleSessionClick}
+            />
+          )}
           <Tooltip title="展开导航" placement="right">
             <button
               className="chat-sidebar-collapse-toggle"
@@ -442,6 +469,15 @@ export default function ChatSidebar(props: ChatSidebarProps) {
                 <img src={sendIcon} alt="+" width="16" height="16" />
                 新建会话
               </button>
+              {searchEnabled && (
+                <button
+                  type="button"
+                  aria-label="搜索会话"
+                  onClick={() => setSearchOpen(true)}
+                >
+                  <Search size={18} />
+                </button>
+              )}
               <Tooltip title="收起导航" placement="right">
                 <button
                   className="chat-sidebar-collapse-toggle chat-sidebar-collapse-toggle--expanded"
@@ -551,6 +587,14 @@ export default function ChatSidebar(props: ChatSidebarProps) {
           )}
         </div>
       </div>
+      {searchOpen && (
+        <ChatSearchModal
+          key={JSON.stringify([source, userId, selectedAgent])}
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          onOpenChat={handleSessionClick}
+        />
+      )}
       {renameTarget && (
         <RenameHistorySessionModal
           name={renameTarget.name}

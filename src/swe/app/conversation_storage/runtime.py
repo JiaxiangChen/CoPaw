@@ -190,3 +190,29 @@ def reset_runtime():
     """Discard process adapters when their application database shuts down."""
     global _metadata_database
     _metadata_database = None
+
+
+async def clear_tenant_chat_metadata(tenant_id: str, source_id: str) -> None:
+    """Remove the SQL Chat catalog for one tenant and source within this service unit."""
+    if storage_authority() != METADATA_AUTHORITY:
+        return
+    if _metadata_database is None:
+        raise RuntimeError("conversation metadata authority is not ready")
+    from .metadata_repository import SOURCE_PREDICATE, WORKSPACES
+
+    scope = WorkspaceScope(
+        tenant_id,
+        source_id,
+        "",
+        service_unit_id=service_unit_from_env(),
+    )
+    async with _metadata_database.transaction() as db:
+        for table in (
+            "swe_conversation_chats",
+            "swe_conversation_sessions",
+            WORKSPACES,
+        ):
+            await db.execute(
+                f"DELETE FROM {table} WHERE " + SOURCE_PREDICATE,
+                scope.sql_values[:3],
+            )

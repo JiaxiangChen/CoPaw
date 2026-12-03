@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from io import StringIO
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -1023,9 +1024,27 @@ async def test_pre_tool_hook_block_returns_failed_tool_result_without_stopping(
 )
 async def test_pre_tool_hook_stop_records_terminal_result_and_raises(
     tmp_path,
+    monkeypatch,
     reason: str,
     expected_reason: str,
 ) -> None:
+    from swe.observability import Observability, Scope, bind_context
+    from swe.observability.emitter import JsonlEmitter
+
+    sink = StringIO()
+    emitter = JsonlEmitter(stream=sink)
+    monkeypatch.setattr(
+        "swe.observability.instrumentation.default_emitter",
+        lambda: emitter,
+    )
+    context = (
+        Observability()
+        .prepare_run(
+            scope=Scope("swe", "source-a", "tenant-a", "agent-a"),
+            enabled=True,
+        )
+        .new_attempt()
+    )
     agent = _FakeAgent(tmp_path)
     agent._emit_tool_hook = AsyncMock(
         return_value=MergedHookResult(
@@ -1034,7 +1053,10 @@ async def test_pre_tool_hook_stop_records_terminal_result_and_raises(
         ),
     )
 
-    with pytest.raises(PreToolUseTerminalStop) as exc_info:
+    with (
+        bind_context(context),
+        pytest.raises(PreToolUseTerminalStop) as exc_info,
+    ):
         await agent._acting(
             {
                 "id": "tool-stop",
@@ -1046,6 +1068,12 @@ async def test_pre_tool_hook_stop_records_terminal_result_and_raises(
     assert exc_info.value.reason == expected_reason
     assert "hook_stopped" in str(agent.printed[0].content)
     assert "hook_stopped" in str(agent.memory.content[0][0].content)
+    assert emitter.close() == 0
+    events = [json.loads(line) for line in sink.getvalue().splitlines()]
+    assert [event["span_type"] for event in events] == ["Guard", "Guard"]
+    assert events[-1]["status"] == "rejected"
+    assert events[-1]["reason_code"] == "hook_stop"
+    assert expected_reason not in sink.getvalue()
 
 
 @pytest.mark.asyncio
@@ -2519,3 +2547,136 @@ async def test_source_shell_override_and_preapproval_cannot_bypass_policy(
     )
     worker.assert_awaited_once()
     assert worker.await_args.args[2] == {"command": "pip show requests"}
+
+
+def test_hook_span_metadata_separates_policy_from_handler_failure():
+    from swe.agents.hook_runtime.models import (
+        HookEventName,
+        HookHandlerSummary,
+        MergedHookResult,
+    )
+    from swe.agents.tool_guard_mixin import ToolGuardMixin
+
+    policy = ToolGuardMixin._hook_span_metadata(
+        HookEventName.PRE_TOOL_USE,
+        MergedHookResult(
+            decision=HookDecision.DENY,
+            reason="business text must not be recorded",
+            handler_results=[
+                HookHandlerSummary(
+                    handler_id="h1",
+                    order=0,
+                    decision=HookDecision.DENY,
+                    failed=False,
+                ),
+            ],
+        ),
+    )
+    assert policy["decision"] == "deny"
+    assert policy["failed"] is False
+    assert "failure_reason" not in policy
+
+    failure = ToolGuardMixin._hook_span_metadata(
+        HookEventName.PRE_TOOL_USE,
+        MergedHookResult(
+            decision=HookDecision.BLOCK,
+            reason="business text must not be recorded",
+            has_blocking_failure=True,
+            blocking_failure_reason="handler timed out",
+            handler_results=[
+                HookHandlerSummary(
+                    handler_id="h1",
+                    order=0,
+                    decision=HookDecision.BLOCK,
+                    failed=True,
+                    failure_type="timeout",
+                ),
+            ],
+        ),
+    )
+    assert failure["failed"] is True
+    assert failure["failure_reason"] == "handler timed out"
+    assert failure["handlers"][0]["failure_type"] == "timeout"
+
+
+def test_observe_post_tool_hook_records_fail_open_handler(tmp_path):
+    from swe.agents.hook_runtime.models import (
+        HookEventName,
+        HookHandlerSummary,
+        MergedHookResult,
+    )
+
+    agent = _FakeAgent(tmp_path)
+    observed = []
+    agent._observe_guard_decision = lambda *args, **kwargs: observed.append(
+        (args, kwargs),
+    )
+    agent._observe_post_tool_hook(
+        {"name": "tool", "id": "call-1"},
+        HookEventName.POST_TOOL_USE_FAILURE,
+        MergedHookResult(
+            decision=HookDecision.NONE,
+            has_blocking_failure=False,
+            handler_results=[
+                HookHandlerSummary(
+                    handler_id="h1",
+                    order=0,
+                    decision=HookDecision.NONE,
+                    failed=True,
+                    failure_type="timeout",
+                ),
+            ],
+        ),
+    )
+    assert len(observed) == 1
+    args, kwargs = observed[0]
+    assert args[1] == "failed"
+    assert kwargs["reason_code"] == "hook_failure"
+    assert kwargs["hook"]["failed"] is True
+
+
+@pytest.mark.asyncio
+async def test_pre_tool_fail_open_hook_records_failure_and_clears_metadata(
+    tmp_path,
+) -> None:
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    agent = _FakeAgent(tmp_path)
+    agent._ensure_tool_guard = lambda: None
+    agent._resolve_mcp_server = lambda _name: None
+    agent._acting_shell_installation_denial = AsyncMock(return_value=False)
+    agent._acting_policy_denial = AsyncMock(return_value=False)
+    agent._apply_pre_tool_hook = AsyncMock(
+        return_value=(
+            {"id": "call-1", "name": "tool", "input": {}},
+            {},
+            False,
+            None,
+        ),
+    )
+    agent._notify_skill_detector_tool_call = AsyncMock()
+    agent._emit_tool_trace_start = AsyncMock(return_value="span")
+    agent._agent_phase_context = lambda *a, **k: nullcontext()
+    agent._decide_guard_action = AsyncMock(
+        return_value=SimpleNamespace(kind="preapproved"),
+    )
+    agent._run_guarded_tool_call = AsyncMock(return_value={})
+    observed = []
+    agent._observe_guard_decision = lambda *args, **kwargs: observed.append(
+        (args, kwargs),
+    )
+    agent._store_pre_tool_hook_metadata(
+        "call-1",
+        {"hook_event": "PreToolUse", "decision": "none", "failed": True},
+    )
+
+    await agent._acting_impl(
+        {"id": "call-1", "name": "tool", "input": {}},
+    )
+
+    assert len(observed) == 1
+    args, kwargs = observed[0]
+    assert args[1] == "failed"
+    assert kwargs["reason_code"] == "hook_failure"
+    assert agent._take_pre_tool_hook_metadata("call-1") is None

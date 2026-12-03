@@ -2372,3 +2372,31 @@ def test_merge_stop_discards_single_updated_input_regardless_of_handler_order(
     assert merged.decision == HookDecision.STOP
     assert merged.reason == "first stop reason"
     assert merged.updated_input is None
+
+
+def test_merge_records_handler_summaries_for_observability() -> None:
+    plan = _plan(CommandHookHandlerConfig(id="first", command="echo"))
+    merged = merge_hook_results(
+        plan,
+        [
+            HookHandlerResult(
+                handler_id="first",
+                order=0,
+                decision=HookDecision.BLOCK,
+                failed=True,
+                failure_type="timeout",
+            ),
+        ],
+    )
+
+    assert [
+        (
+            item.handler_id,
+            item.order,
+            item.decision,
+            item.failed,
+            item.failure_type,
+        )
+        for item in merged.handler_results
+    ] == [("first", 0, HookDecision.BLOCK, True, "timeout")]
+    assert merged.has_blocking_failure is True

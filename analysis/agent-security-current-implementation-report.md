@@ -1,5 +1,8 @@
 # Agent 安全现状实现梳理报告
 
+> **状态：历史快照，多处结论已被代码推翻**。shell rlimit 已接入、审批已落 MySQL 审计表、默认资源限额已变化。现状见 [security-and-governance.md](security-and-governance.md)；沿用前必须重新核对代码。
+
+
 ## 1. 报告目标与分析口径
 
 本文基于外部调研材料《Agent 框架安全分析报告》中总结的行业安全维度，对当前后端项目已有 Agent 安全能力进行模块化梳理。调研材料覆盖 Hermes、Codex Security、QwenPaw、AutoGPT/BabyAGI、LangChain 等代表性框架，安全维度包括身份认证、授权、隔离沙箱、输入验证、数据隐私、滥用防护、审计、供应链、运行时监控与合规。
