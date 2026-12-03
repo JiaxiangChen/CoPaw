@@ -60,6 +60,9 @@
         "attempt_id": {
           "type": "keyword"
         },
+        "partition_at": {
+          "type": "date"
+        },
         "occurred_at": {
           "type": "date"
         }

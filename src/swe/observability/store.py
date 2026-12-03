@@ -39,6 +39,7 @@ REQUIRED_COLUMNS = {
             "processed_at",
             "reason_code",
             "event_id",
+            "pending_run_id",
         },
     ),
     "swe_agentobs_events": frozenset(
@@ -137,6 +138,10 @@ REQUIRED_INDEXES = {
         "ix_agentobs_inbox_pending": (
             False,
             ("processing_state", "ingest_id"),
+        ),
+        "ix_agentobs_inbox_pending_run": (
+            False,
+            ("processing_state", "pending_run_id"),
         ),
     },
     "swe_agentobs_events": {
@@ -1066,24 +1071,40 @@ class ObservabilityStore:
                         run = candidates.get(run_id)
                         business = event.get("business_ref", {})
                         if (
-                            run is not None
-                            and event.get("event_name") == "run.ended"
-                            and event.get("entity_id") == run_id
-                            and all(
-                                event.get("scope", {}).get(key) == run_scope[key]
-                                for key in ("service_unit_id", "source_id", "agent_id")
+                            run is None
+                            or event.get("event_name") != "run.ended"
+                            or event.get("entity_id") != run_id
+                        ):
+                            continue
+                        scope = event["scope"]
+                        if (
+                            all(
+                                scope.get(key) == run_scope[key]
+                                for key in (
+                                    "service_unit_id",
+                                    "source_id",
+                                    "agent_id",
+                                )
                             )
-                            and event["scope"].get("tenant_id")
+                            and scope.get("tenant_id")
                             == bytes(run["tenant_key"]).decode("utf-8")
                             and same_tenant_scope(
-                                event["scope"]["tenant_id"],
+                                scope["tenant_id"],
                                 run_scope["tenant_id"],
                                 run_scope["source_id"],
                             )
-                            and business.get("chat_id") == str(chat.id)
-                            and business.get("session_id") == str(chat.session_id)
-                            and business.get("root_question_msgid")
-                            == bytes(run["root_question_key"]).decode("utf-8")
+                        ) and all(
+                            business.get(key) == value
+                            for key, value in (
+                                ("chat_id", str(chat.id)),
+                                ("session_id", str(chat.session_id)),
+                                (
+                                    "root_question_msgid",
+                                    bytes(run["root_question_key"]).decode(
+                                        "utf-8",
+                                    ),
+                                ),
+                            )
                         ):
                             pending.add(run_id)
                     except (ValueError, TypeError, KeyError, UnicodeError):

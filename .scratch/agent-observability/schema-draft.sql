@@ -1,4 +1,4 @@
--- REVIEW-ONLY DDL draft; NOT executed. Independently configured database.
+-- REVIEW-ONLY DDL draft; NOT executed. Apply in the application database (SWE_DB_NAME).
 -- Target MySQL 8.0.21+, InnoDB DYNAMIC, 16KiB+ pages, strict mode.
 -- Verify MySQL/TDSQL target before DBA applies. No automatic runtime DDL.
 -- UTC DATETIME(6); exact business identity bytes; metadata only; no TTL/cleanup.
@@ -11,18 +11,10 @@ CREATE TABLE swe_agentobs_inbox (
     processed_at DATETIME(6) NULL,
     reason_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
     event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    pending_run_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
-        GENERATED ALWAYS AS (CASE WHEN JSON_VALID(payload_text) THEN
-            CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(payload_text, '$.event_name')) = 'run.ended'
-                AND JSON_TYPE(JSON_EXTRACT(payload_text, '$.obs_run_id')) = 'STRING'
-                THEN LEFT(JSON_UNQUOTE(JSON_EXTRACT(payload_text, '$.obs_run_id')), 36)
-                ELSE NULL END
-            ELSE NULL END) STORED,
+    pending_run_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
     PRIMARY KEY (ingest_id),
     KEY ix_agentobs_inbox_pending (processing_state, ingest_id),
-    KEY ix_agentobs_inbox_pending_run (processing_state, pending_run_id),
-    CONSTRAINT ck_agentobs_inbox_size CHECK (payload_text IS NULL OR OCTET_LENGTH(payload_text) <= 24576),
-    CONSTRAINT ck_agentobs_inbox_state CHECK (processing_state IN (0,1,2,3))
+    KEY ix_agentobs_inbox_pending_run (processing_state, pending_run_id)
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
 
 CREATE TABLE swe_agentobs_runs (
@@ -64,9 +56,7 @@ CREATE TABLE swe_agentobs_runs (
     KEY ix_agentobs_runs_session (service_unit_key, source_key, session_key, started_at, run_id),
     KEY ix_agentobs_runs_agent_time (service_unit_key, source_key, agent_key, started_at, run_id),
     KEY ix_agentobs_runs_duration (service_unit_key, source_key, duration_us, run_id),
-    KEY ix_agentobs_runs_predecessor (predecessor_run_id),
-    CONSTRAINT ck_agentobs_run_capture CHECK (capture_enabled IN (0,1)),
-    CONSTRAINT ck_agentobs_run_metadata CHECK (OCTET_LENGTH(metadata_text) <= 24576)
+    KEY ix_agentobs_runs_predecessor (predecessor_run_id)
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
 
 CREATE TABLE swe_agentobs_events (
@@ -93,8 +83,7 @@ CREATE TABLE swe_agentobs_events (
     KEY ix_agentobs_events_run (run_id, occurred_at, event_id),
     KEY ix_agentobs_events_entity (entity_kind, entity_id, occurred_at, event_id),
     KEY ix_agentobs_events_span (run_id, span_id, occurred_at, event_id),
-    KEY ix_agentobs_events_scope_time (service_unit_key, source_key, occurred_at, event_id),
-    CONSTRAINT ck_agentobs_event_metadata CHECK (OCTET_LENGTH(metadata_text) <= 24576)
+    KEY ix_agentobs_events_scope_time (service_unit_key, source_key, occurred_at, event_id)
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
 
 CREATE TABLE swe_agentobs_attempts (
@@ -110,8 +99,7 @@ CREATE TABLE swe_agentobs_attempts (
     duration_us BIGINT UNSIGNED NULL,
     metadata_text MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     PRIMARY KEY (attempt_id),
-    UNIQUE KEY uq_agentobs_attempt_order (run_id, attempt_index),
-    CONSTRAINT ck_agentobs_attempt_metadata CHECK (OCTET_LENGTH(metadata_text) <= 24576)
+    UNIQUE KEY uq_agentobs_attempt_order (run_id, attempt_index)
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
 
 CREATE TABLE swe_agentobs_spans (
@@ -153,14 +141,9 @@ CREATE TABLE swe_agentobs_spans (
     KEY ix_agentobs_spans_attempt (run_id, attempt_id, started_at, span_id),
     KEY ix_agentobs_spans_error (run_id, attempt_id, has_error, started_at, span_id),
     KEY ix_agentobs_spans_model (model_key, started_at, run_id),
-    KEY ix_agentobs_spans_tool (tool_key, started_at, run_id),
-    CONSTRAINT ck_agentobs_span_technical CHECK (technical_status IS NULL OR technical_status IN ('UNSET','OK','ERROR')),
-    CONSTRAINT ck_agentobs_span_error CHECK (has_error IS NULL OR has_error IN (0,1)),
-    CONSTRAINT ck_agentobs_span_streaming CHECK (streaming IS NULL OR streaming IN (0,1)),
-    CONSTRAINT ck_agentobs_span_metadata CHECK (OCTET_LENGTH(metadata_text) <= 24576)
+    KEY ix_agentobs_spans_tool (tool_key, started_at, run_id)
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
 
--- User ingestion with one complete JSON line as bound parameter:
--- INSERT INTO swe_agentobs_inbox (payload_text) VALUES (%s);
+-- Collector statement: scripts/sql/agent_observability_inbox_insert.sql
 -- Projector locks Run before Attempt/Span, verifies immutable scope, and enforces authorization via Run.
 -- No FK because events may arrive out of order; projector supplies referential validation.

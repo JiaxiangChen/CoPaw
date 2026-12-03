@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Search the scoped, committed-message subset of the daily indices."""
+"""Search scoped, committed messages through the shared template."""
 
 import asyncio
 from dataclasses import asdict
@@ -9,7 +9,7 @@ import re
 
 import httpx
 
-from .store import ContentUnavailable, index_for_day
+from .store import ContentUnavailable
 
 _HIGHLIGHT = re.compile(r"(<em>|</em>)")
 SEARCH_DAYS = 30
@@ -35,11 +35,20 @@ def snippet(fragment):
 
 
 async def search_messages(
-    client, timeout, scope, user_id, query, offset, size
+    client,
+    timeout,
+    path,
+    scope,
+    user_id,
+    query,
+    offset,
+    size,
 ):
-    now = datetime.now(timezone.utc)
-    indices = ",".join(
-        index_for_day(now - timedelta(days=day)) for day in range(SEARCH_DAYS)
+    today = datetime.now(timezone.utc).replace(
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0,
     )
     identity = {
         "doc_kind": "chat_message",
@@ -53,7 +62,20 @@ async def search_messages(
         "query": {
             "bool": {
                 "filter": [
-                    {"term": {key: value}} for key, value in identity.items()
+                    *(
+                        {"term": {key: value}}
+                        for key, value in identity.items()
+                    ),
+                    {
+                        "range": {
+                            "partition_at": {
+                                "gte": (
+                                    today - timedelta(days=SEARCH_DAYS - 1)
+                                ).isoformat(),
+                                "lt": (today + timedelta(days=1)).isoformat(),
+                            },
+                        },
+                    },
                 ],
                 "must": {"match_phrase": {"text": query}},
             },
@@ -63,18 +85,14 @@ async def search_messages(
         "highlight": {
             "encoder": "html",
             "fields": {
-                "text": {"fragment_size": 150, "number_of_fragments": 1}
+                "text": {"fragment_size": 150, "number_of_fragments": 1},
             },
         },
     }
     try:
         response = await asyncio.wait_for(
             client.post(
-                f"/{indices}/_doc/_search",
-                params={
-                    "ignore_unavailable": "true",
-                    "allow_no_indices": "true",
-                },
+                path,
                 json=body,
             ),
             timeout,
@@ -95,7 +113,7 @@ async def search_messages(
                 (
                     source["chat_id"],
                     snippet(fragments[0]) if fragments else None,
-                )
+                ),
             )
         return results, len(hits)
     except (

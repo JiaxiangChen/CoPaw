@@ -48,14 +48,19 @@ async def _workspace_for_run(request: Request, run: dict[str, Any]):
     source = _population_identity(run.get("source_key"))
     tenant = _population_identity(run.get("tenant_key"))
     agent = _population_identity(run.get("agent_key"))
-    if source not in _authorized_sources(request, None) or not tenant or not agent:
+    if (
+        source not in _authorized_sources(request, None)
+        or not tenant
+        or not agent
+    ):
         raise HTTPException(status_code=404, detail="Not found")
     logical_tenant = logical_run_tenant(tenant, source)
     if same_tenant_scope(tenant, _request_tenant_id(request), source):
         return await get_workspace(request, agent_id=agent)
     with tenant_context(tenant_id=logical_tenant, source_id=source):
         workspace = await request.app.state.multi_agent_manager.get_agent(
-            agent, tenant_id=resolve_runtime_tenant_id(logical_tenant, source),
+            agent,
+            tenant_id=resolve_runtime_tenant_id(logical_tenant, source),
         )
     scope = resolved_scope(workspace, service_unit_id=service_unit_id())
     if (
@@ -1819,7 +1824,7 @@ async def _read_admitted_question(
 
 
 def _evidence_message_payload(raw, session_id):
-    """Build the exact public projection used for evidence and migration."""
+    """Build the public projection of the referenced message."""
     from agentscope.message import Msg
     from ..app.runner.api import _history_msg_to_messages
 
@@ -1854,12 +1859,11 @@ async def _read_pending_online(  # pylint: disable=too-many-statements
     request,
     run,
     reference,
-    span_id,
 ):
     """Prove a pending locator against a stable, committed session root."""
     from ..app.conversation_storage.runtime import resolved_scope
     from ..app.runner.api import _archive_store
-    from .identity import same_observability_scope, same_tenant_scope
+    from .identity import same_tenant_scope
 
     def text(value):
         return value.decode("utf-8") if isinstance(value, bytes) else value
@@ -1970,39 +1974,6 @@ async def _read_pending_online(  # pylint: disable=too-many-statements
     else:
         return {"status": "unresolved"}
     if raw.get("id") != reference["message_id"]:
-        return {"status": "unresolved"}
-    from .outbox import verify_event
-
-    event = verify_event(raw["metadata"].get("agent_observability_outbox"))
-    if (
-        any(
-            event.get(key) != expected
-            for key, expected in (
-                ("obs_run_id", text(run.get("run_id"))),
-                ("obs_span_id", span_id),
-                ("chat_id", chat_id),
-                ("message_id", reference["message_id"]),
-                ("reference_id", reference["reference_id"]),
-                ("content_type", reference["content_type"]),
-                ("event_type", "evidence.linked"),
-                ("saved_state", "available"),
-            )
-        )
-        or not same_observability_scope(
-            event.get("scope"),
-            {
-                "service_unit_id": scope.service_unit_id,
-                "source_id": scope.source_id,
-                "tenant_id": scope.tenant_id,
-                "agent_id": scope.agent_id,
-            },
-        )
-        or (
-            reference.get("saved_state") != "pending"
-            and event.get("event_id")
-            != str(reference["evidence_ref"]).removeprefix("event:")
-        )
-    ):
         return {"status": "unresolved"}
     expected_role = {"tool_output": "system", "assistant_answer": "assistant"}
     if raw.get("role") != expected_role.get(reference.get("content_type")):
@@ -2244,9 +2215,11 @@ async def _load_evidence_item(
                     request,
                     run,
                     reference,
-                    authority["span_id"],
                 )
-            elif history is not None and hasattr(history, "message_occurrence"):
+            elif history is not None and hasattr(
+                history,
+                "message_occurrence",
+            ):
                 result = await history.message_occurrence(
                     chat_id,
                     message_id,
@@ -2272,7 +2245,9 @@ async def _load_evidence_item(
                 )
             else:
                 result = {
-                    "status": "pending" if pending_reference else "unavailable",
+                    "status": (
+                        "pending" if pending_reference else "unavailable"
+                    ),
                 }
         except Exception:
             result = {"status": "unavailable", "message": None}
@@ -2516,7 +2491,12 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
         source_id=scope.source_id,
         workspace_dir=getattr(workspace, "workspace_dir", None),
     ):
-        chat = await _authorized_model_chat(request, workspace, chat_id, session_id)
+        chat = await _authorized_model_chat(
+            request,
+            workspace,
+            chat_id,
+            session_id,
+        )
         owner = chat.user_id
         started_at = _population_time(span.get("started_at"))
         if started_at is None or not span.get("attempt_id"):
@@ -2536,7 +2516,10 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
             occurred_at=started_at,
         )
         content_store = get_content_store()
-        unavailable = {"status": "unavailable", "reason": "storage_unavailable"}
+        unavailable = {
+            "status": "unavailable",
+            "reason": "storage_unavailable",
+        }
         if content_store is None:
             return unavailable, None
         try:

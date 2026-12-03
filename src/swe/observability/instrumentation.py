@@ -523,77 +523,21 @@ def mark_pending_message_evidence(message: Any) -> None:
         return
     if span is None or span._context.business_ref.get("chat_id") != chat_id:
         return
-    from .emitter import _project
-    from .outbox import sign_event
-    from .outbox_recovery import scope_registered
-
-    def not_saved() -> None:
-        span.event(
-            "evidence.linked",
-            chat_id=chat_id,
-            message_id=message_id,
-            content_type=content_type,
-            saved_state="not_saved",
-            reference_id=reference_id,
-        )
-
-    if not scope_registered(
-        context.scope.to_dict(),
-        context.workspace_binding,
-    ):
-        not_saved()
-        return
-
-    sequence = span._event_sequence
-    attributes = {
-        **span._base,
-        "chat_id": chat_id,
-        "message_id": message_id,
-        "content_type": content_type,
-        "reference_id": reference_id,
-    }
-    pending = MetadataEvent(
-        event_name="span.event",
-        obs_context=span._context,
-        entity_kind="span",
-        entity_id=span.span_id,
-        phase_key="event",
-        local_seq=sequence,
-        attributes={
-            **attributes,
-            "event_type": "evidence.pending",
-            "saved_state": "pending",
-        },
-    )
-    linked = MetadataEvent(
-        event_name="span.event",
-        obs_context=span._context,
-        entity_kind="span",
-        entity_id=span.span_id,
-        phase_key="event",
-        local_seq=sequence + 1,
-        attributes={
-            **attributes,
-            "event_type": "evidence.linked",
-            "saved_state": "available",
-        },
-    )
-    try:
-        record = sign_event(_project(linked.to_dict()))
-    except (ValueError, TypeError):
-        not_saved()
-        return
     metadata = getattr(message, "metadata", None)
     if metadata is None:
         metadata = {}
         message.metadata = metadata
     if not isinstance(metadata, dict):
-        not_saved()
         return
     metadata["agent_observability_evidence_ref"] = reference_id
-    metadata["agent_observability_outbox"] = record
-    span._event_sequence += 2
-    span._emitter.emit(_project(pending.to_dict()))
+    span.event(
+        "evidence.pending",
+        chat_id=chat_id,
+        message_id=message_id,
+        content_type=content_type,
+        saved_state="pending",
+        reference_id=reference_id,
+    )
 
 
 _RUN_TERMINAL_STATUSES = frozenset(

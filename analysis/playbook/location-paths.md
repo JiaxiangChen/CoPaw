@@ -1,11 +1,13 @@
 # 定位路径
 
 ## 独立 Agent 可观测与会话检索
+- 建表、ES 索引、服务配置、灰度验收和回退见 [Agent 可观测生产部署](../../docs/deployment/agent-observability-production.md)。时间线缺少待投影状态时，检查 inbox 的 `pending_run_id`、联合索引及采集器使用的 INSERT 语句。
 - 会话/时间线/诊断：`src/swe/observability/{sessions,query,diagnostics,projector,store,emitter,runner_lifecycle}.py`；路由 `/agent-observability/sessions`、`/runs`、`/runs/{run_id}`、`/performance`。
 - Console：`console/src/pages/AgentObservability/{Sessions,SessionTimeline,AttemptView,index}.tsx`。
-- 正文入库与恢复：`src/swe/observability/{outbox,outbox_recovery,outbox_runtime,outbox_scanner}.py`；运维见 `docs/deployment/agent-observability-operations.md` 与 `agent-observability-mysql-ingestion.md`；日志前缀 `AGENTOBS`。
+- 正文证据查询见 `src/swe/observability/query.py` 和 `docs/deployment/agent-observability-operations.md`。
 - Model IO 快照：`src/swe/observability/{model_io,model_media}.py`；接口 `/runs/{run_id}/spans/{span_id}/model-io`、`/media`；Console `AgentObservability/ModelIO.tsx`；决策见 ADR 0054/0055。
 - Chat search / content store：`src/swe/app/runner/chat_search.py`、`chat_index.py`、`src/swe/content/{search,store}.py`；接口 `/-/search`、`/-/search-capability`；Console `ChatSidebar/ChatSearchModal.tsx`；决策见 ADR 0053。
+- 正文写入或查询异常时，检查 `SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE` 是否对应平台注册的模板名，核对 `partition_at` UTC 分区规则。跨天复核时，用同一文档 ID 检查模板名读写路径、外部版本和平台路由。[部署验收](../../observa_deploy.md#3-elasticsearch-索引)
 
 ## Console 轮次身份
 - 排查两个轮次复用同一 `msgid` 时，检查 `answer_turn/coordinator.py::start_or_attach`。Console 在进入协调器前生成新轮次 ID，协调器持有 Chat 锁时核对请求先前看到的轮次身份。仍是同一轮时允许挂接，另一轮抢先开始时返回忙碌，Chat 无活跃轮次时使用新 ID。响应头 `X-Swe-Msgid` 使用协调器返回的轮次身份。

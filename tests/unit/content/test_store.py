@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 
 import httpx
 import pytest
 
+from swe.content import search
 from swe.content.store import (
     ChatDocument,
     ContentIdentityMismatch,
@@ -13,6 +15,8 @@ from swe.content.store import (
     ContentStore,
     ContentUnavailable,
     ModelDocument,
+    start_content_store,
+    stop_content_store,
 )
 
 SCOPE = ContentScope("service", "source", "tenant", "agent")
@@ -28,12 +32,13 @@ def chat():
 
 
 @pytest.mark.asyncio
-async def test_conditionally_writes_chat_before_model_and_reads_exact_day():
+async def test_conditionally_writes_chat_before_model_and_reads_by_template():
     writes = []
     stored = {}
 
     def handler(request):
         path = request.url.path
+        assert path.startswith("/swe-content-v1/_doc/")
         if request.method == "PUT":
             assert dict(request.url.params) == {"op_type": "create"}
             document = json.loads(request.content)
@@ -42,7 +47,6 @@ async def test_conditionally_writes_chat_before_model_and_reads_exact_day():
                 return httpx.Response(409)
             stored[path] = document
             return httpx.Response(201)
-        assert path.startswith("/swe-content-v1-2026.11.30/_doc/")
         return httpx.Response(200, json={"_source": stored[path]})
 
     async with httpx.AsyncClient(
@@ -65,8 +69,13 @@ async def test_conditionally_writes_chat_before_model_and_reads_exact_day():
                 "model_io",
                 "model_io",
             ]
+            assert {item["partition_at"] for item in writes} == {
+                "2026-11-30T17:00:00+00:00",
+            }
             assert await store.read_model(model()) == contents
-            stored[model().path]["tenant_id"] = "different"
+            stored[f"/swe-content-v1/_doc/{model().document_id}"][
+                "tenant_id"
+            ] = "different"
             with pytest.raises(ContentIdentityMismatch):
                 await store.read_model(model())
 
@@ -83,6 +92,9 @@ async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents
     }
 
     def handler(request):
+        assert request.url.path == (
+            f"/test-content/_doc/{document.document_id}"
+        )
         if request.method == "PUT":
             stored.update(json.loads(request.content))
             return httpx.Response(201)
@@ -97,7 +109,10 @@ async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents
         base_url="http://es",
         transport=httpx.MockTransport(handler),
     ) as client:
-        async with ContentStore(client) as store:
+        async with ContentStore(
+            client,
+            index_template="test-content",
+        ) as store:
             lease = store.reserve(document)
             assert lease.grow(512)
             assert lease.submit(payload)
@@ -187,7 +202,8 @@ async def test_missing_document_is_distinct_from_missing_service_route():
     ) as client:
         async with ContentStore(client) as store:
             assert await store.read_model(model()) is None
-            assert await store.read_model(model()) is None
+            with pytest.raises(ContentUnavailable):
+                await store.read_model(model())
             with pytest.raises(ContentUnavailable):
                 await store.read_model(model())
 
@@ -216,5 +232,101 @@ async def test_transfer_exception_and_encoded_overflow_do_not_stop_writer():
                 assert lease.grow(len(text) * 4 + 400)
                 assert lease.submit({"text": text})
             await asyncio.wait_for(store.join(), 1)
-            assert attempted == [model("failed").path, model("succeeded").path]
+            assert attempted == [
+                f"/swe-content-v1/_doc/{model(span).document_id}"
+                for span in ("failed", "succeeded")
+            ]
             assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_cross_day_revision_sends_original_partition_and_external_version(
+    monkeypatch,
+):
+    original = chat()
+    revised = replace(
+        original,
+        occurred_at=NOW + timedelta(days=1),
+        initial_occurred_at=NOW,
+        revision=3,
+    )
+    writes = []
+
+    def handler(request):
+        assert request.url.path == f"/test-content/_doc/{original.document_id}"
+        writes.append((dict(request.url.params), json.loads(request.content)))
+        return httpx.Response(201 if len(writes) == 1 else 409)
+
+    monkeypatch.setenv("SWE_CONTENT_ELASTICSEARCH_URL", "http://es")
+    monkeypatch.setenv(
+        "SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE",
+        "test-content",
+    )
+    monkeypatch.setattr(
+        httpx,
+        "AsyncHTTPTransport",
+        lambda **_: httpx.MockTransport(handler),
+    )
+    store = await start_content_store()
+    try:
+        for document in (revised, replace(revised, revision=2), original):
+            assert store.reserve(document).submit({"text": "body"})
+        await store.join()
+        assert [params for params, _ in writes] == [
+            {"version_type": "external", "version": "3"},
+            {"version_type": "external", "version": "2"},
+            {"op_type": "create"},
+        ]
+        assert {item["partition_at"] for _, item in writes} == {
+            "2026-11-30T17:00:00+00:00",
+        }
+        assert writes[0][1]["occurred_at"] == "2026-12-01T17:00:00+00:00"
+    finally:
+        await stop_content_store(store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("template", ["", "..", "_all", "a,b", "a/b", "a*"])
+async def test_rejects_invalid_template_names(monkeypatch, template):
+    monkeypatch.setenv("SWE_CONTENT_ELASTICSEARCH_URL", "http://es")
+    monkeypatch.setenv("SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE", template)
+    assert await start_content_store() is None
+
+
+@pytest.mark.asyncio
+async def test_search_uses_template_and_utc_partition_bounds(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 3, 23, 59, tzinfo=tz)
+
+    monkeypatch.setattr(search, "datetime", Clock)
+
+    def handler(request):
+        assert request.url.path == "/test-content/_doc/_search"
+        filters = json.loads(request.content)["query"]["bool"]["filter"]
+        assert filters == [
+            {"term": {"doc_kind": "chat_message"}},
+            {"term": {"service_unit_id": "service"}},
+            {"term": {"source_id": "source"}},
+            {"term": {"tenant_id": "tenant"}},
+            {"term": {"agent_id": "agent"}},
+            {"term": {"user_id": "user"}},
+            {
+                "range": {
+                    "partition_at": {
+                        "gte": "2026-11-04T00:00:00+00:00",
+                        "lt": "2026-12-04T00:00:00+00:00",
+                    },
+                },
+            },
+        ]
+        return httpx.Response(404, json={"error": "template unavailable"})
+
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        store = ContentStore(client, index_template="test-content")
+        with pytest.raises(ContentUnavailable):
+            await store.search_messages(SCOPE, "user", "body", 0, 10)
