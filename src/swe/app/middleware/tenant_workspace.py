@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Callable, Awaitable
 from fastapi import Request, HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from swe.config.context import (
     canonicalize_scope_id,
@@ -125,6 +125,43 @@ class TenantWorkspaceMiddleware(BaseHTTPMiddleware):
         """
         super().__init__(app)
         self._require_workspace = require_workspace
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        if scope["type"] != "http":
+            await super().__call__(scope, receive, send)
+            return
+        request = Request(scope)
+        pool = getattr(request.app.state, "tenant_workspace_pool", None)
+        admission = getattr(pool, "reset_admission", None)
+        tenant_id = _get_effective_request_tenant_id(request)
+        if (
+            admission is None
+            or tenant_id is None
+            or request.method == "OPTIONS"
+            or self._is_workspace_exempt(request.url.path)
+        ):
+            await super().__call__(scope, receive, send)
+            return
+        lease = admission.scope(tenant_id).work()
+        try:
+            lease.__enter__()
+        except _TenantBootstrapUnavailable as exc:
+            response = JSONResponse(
+                status_code=503,
+                content={"detail": "Tenant workspace unavailable"},
+                headers={"Retry-After": str(exc.retry_after_seconds)},
+            )
+            await response(scope, receive, send)
+            return
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            lease.__exit__(None, None, None)
 
     async def dispatch(
         self,

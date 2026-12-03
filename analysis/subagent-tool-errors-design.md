@@ -1,5 +1,8 @@
 # SubAgent 工具报错分析与处理方案
 
+> **状态：历史设计（已部分落地）**。问题一依赖的 `definition_service`/`build_run_scoped_definition()` 已删除；问题二、三已修复。当前行为见 [playbook/subagent-runtime.md](playbook/subagent-runtime.md)。
+
+
 ## 背景
 
 本次问题集中在 Background SubAgent 工具链：
@@ -12,7 +15,7 @@
 
 - 工具定义：`src/swe/agents/tools/subagent_background.py`
 - Definition 模型与 worker launch spec：`src/swe/app/subagents/models.py`
-- Definition 构造：`src/swe/app/subagents/definition_service.py`
+- Definition 构造：`src/swe/app/subagents/registry.py`
 - Background supervisor：`src/swe/app/subagents/supervisor.py`
 - Worker 入口：`src/swe/app/subagents/worker.py`
 - Runtime 执行：`src/swe/app/subagents/runtime.py`
@@ -278,7 +281,7 @@ definition_match, result, errors, worker, manageable
 GitNexus 当前未识别这些 subAgent 符号，impact 查询返回 `not found`，因此图谱风险为 UNKNOWN。基于源码搜索，直接影响面主要限定在：
 
 - `src/swe/agents/tools/subagent_background.py`
-- `src/swe/app/subagents/definition_service.py`
+- `src/swe/app/subagents/registry.py`
 - `src/swe/app/subagents/worker.py`
 - `src/swe/app/subagents/runtime.py`
 - `tests/unit/subagents/*`

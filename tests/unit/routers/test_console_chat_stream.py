@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -24,6 +26,7 @@ from swe.app.channels.base import ContentType, TextContent
 from swe.app.channels.console.channel import ConsoleChannel
 from src.swe.app.file_manager import FileManagerService
 from src.swe.app.routers import console as console_router
+from src.swe.app.routers import files as files_router
 
 
 class _FakeConsoleChannel:
@@ -102,8 +105,7 @@ class _FakeCoordinator:
     async def start_or_attach(self, chat_id, payload, producer, **kwargs):
         if (
             kwargs.get("attach_current")
-            and getattr(self.tracker, "status_value", None)
-            == TurnStatus.STOPPING
+            and getattr(self.tracker, "status_value", None) == TurnStatus.STOPPING
         ):
             raise console_router.TurnStoppingError("Chat is stopping")
         if getattr(self.tracker, "is_new", True):
@@ -342,9 +344,7 @@ async def test_start_new_chat_propagates_created_chat_id_to_compaction_sse():
         "session-1",
         native_payload,
     )
-    events = [
-        event async for event in console_channel.stream_one(tracker.payload)
-    ]
+    events = [event async for event in console_channel.stream_one(tracker.payload)]
 
     assert chat_id == "chat-created-by-router"
     assert tracker.payload["meta"]["chat_id"] == chat_id
@@ -656,6 +656,7 @@ async def test_start_new_chat_rejects_switching_scenario_on_locked_chat():
 def _build_upload_client(monkeypatch, media_dir):
     app = FastAPI()
     app.include_router(console_router.router)
+    app.include_router(files_router.router)
 
     class _FakeUploadChannelManager:
         async def get_channel(self, name: str):
@@ -1132,9 +1133,7 @@ def test_file_manager_recycle_restores_only_original_path_and_purges(
     purged = client.delete(f"/console/file-manager/recycle/{second}")
     assert purged.status_code == 200
     assert (
-        client.get("/console/file-manager/directories?root=recycle").json()[
-            "items"
-        ]
+        client.get("/console/file-manager/directories?root=recycle").json()["items"]
         == []
     )
 
@@ -1156,9 +1155,7 @@ def test_file_manager_download_rejects_symbolic_links(
     assert response.status_code == 403
 
 
-def test_file_manager_download_response_closes_if_response_start_fails() -> (
-    None
-):
+def test_file_manager_download_response_closes_if_response_start_fails() -> None:
     read_fd, write_fd = os.pipe()
     os.close(write_fd)
     stream = console_router._FileManagerDownloadStream(read_fd, 1)
@@ -1190,9 +1187,7 @@ def test_file_manager_download_response_closes_if_response_start_fails() -> (
         os.fstat(read_fd)
 
 
-def test_file_manager_download_response_closes_if_response_start_is_cancelled() -> (
-    None
-):
+def test_file_manager_download_response_closes_if_response_start_is_cancelled() -> None:
     read_fd, write_fd = os.pipe()
     os.close(write_fd)
     response = console_router._FileManagerDownloadResponse(
@@ -1294,10 +1289,74 @@ def test_console_upload_allows_archive_and_document_extensions(
     assert body["file_name"] == file_name
     assert body["size"] == len(b"content")
 
-    stored_files = list(media_dir.iterdir())
+    stored_files = list((media_dir / "chat-uploads").glob("*/*"))
     assert len(stored_files) == 1
-    assert stored_files[0].name.endswith(f"_{file_name}")
+    assert stored_files[0].name == file_name
     assert stored_files[0].read_bytes() == b"content"
+
+
+@pytest.mark.asyncio
+async def test_console_upload_numbers_identical_names_and_preserves_bytes(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    name = '月度 #报告?"%22.pdf'
+    (media_dir / name).write_bytes(b"existing")
+    app = _build_upload_client(monkeypatch, media_dir).app
+
+    async def upload(client: httpx.AsyncClient, index: int) -> str:
+        content = str(index).encode()
+        response = await client.post(
+            "/console/upload",
+            files={"file": (name, content, "application/pdf")},
+            data={"original_filename": name},
+        )
+        assert response.status_code == 200
+        stored = Path(response.json()["url"])
+        assert response.json()["file_name"] == stored.name
+        assert stored.read_bytes() == content
+        preview = "/files/preview/" + quote(str(stored).lstrip("/"))
+        assert (await client.get(preview)).content == content
+        assert (
+            "filename*=" in (await client.head(preview)).headers["content-disposition"]
+        )
+        return stored.name
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        names = set(
+            await asyncio.gather(*(upload(client, i) for i in range(3))),
+        )
+
+    assert names == {
+        name,
+        '月度 #报告?"%22（1）.pdf',
+        '月度 #报告?"%22（2）.pdf',
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["../file.pdf", "bad\\file.pdf", "bad\x00.pdf", "界" * 90],
+)
+def test_console_upload_rejects_invalid_filenames(
+    tmp_path,
+    monkeypatch,
+    name,
+) -> None:
+    client = _build_upload_client(monkeypatch, tmp_path)
+    response = client.post(
+        "/console/upload",
+        files={"file": ("report.pdf", b"content", "application/pdf")},
+        data={"original_filename": name},
+    )
+
+    assert response.status_code == 400
+    assert not list(tmp_path.glob("chat-uploads/*/*"))
 
 
 def test_console_upload_uses_workspace_copy_for_context_reference(
@@ -1337,9 +1396,11 @@ def test_console_upload_uses_workspace_copy_for_context_reference(
     assert response.status_code == 200
     body = response.json()
     referenced_path = Path(body["url"])
-    assert referenced_path.parent == workspace_dir / "media"
+    relative_path = referenced_path.relative_to(workspace_dir / "media")
+    assert relative_path.parts[0] == "chat-uploads"
+    assert referenced_path.name == "report.pdf"
     assert referenced_path.read_bytes() == b"content"
-    assert (custom_media_dir / referenced_path.name).read_bytes() == b"content"
+    assert (custom_media_dir / relative_path).read_bytes() == b"content"
 
     native_payload: dict[str, Any] = {
         "content_parts": [
@@ -1363,37 +1424,10 @@ def test_console_upload_uses_workspace_copy_for_context_reference(
     )
     assert native_payload["meta"]["context_references"][-1] == {
         "type": "workspace_file",
-        "id": f"workspace_file:media/{referenced_path.name}",
+        "id": f"workspace_file:media/{relative_path.as_posix()}",
         "root": "media",
-        "relative_path": referenced_path.name,
+        "relative_path": relative_path.as_posix(),
     }
-
-
-def test_console_upload_uses_bounded_filesystem_worker(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    media_dir = tmp_path / "media"
-    client = _build_upload_client(monkeypatch, media_dir)
-    calls = []
-
-    async def _run_worker(function, *args, **kwargs):
-        calls.append(function)
-        return function(*args, **kwargs)
-
-    monkeypatch.setattr(
-        console_router,
-        "run_file_manager_mutation",
-        _run_worker,
-    )
-
-    response = client.post(
-        "/console/upload",
-        files={"file": ("report.pdf", b"content", "application/pdf")},
-    )
-
-    assert response.status_code == 200
-    assert len(calls) == 1
 
 
 def test_console_chat_stream_emits_keepalive_and_disables_proxy_buffering(
@@ -1877,8 +1911,7 @@ def test_attachment_reference_keeps_selected_skill_within_runner_limit(
             {
                 "type": "file",
                 "file_url": (
-                    "http://testserver/files/preview"
-                    f"{uploaded_file.as_posix()}"
+                    "http://testserver/files/preview" f"{uploaded_file.as_posix()}"
                 ),
             },
         ],
@@ -2022,6 +2055,9 @@ def test_generated_files_uses_console_channel_media_dir(
     media_dir.mkdir()
     uploaded_file = media_dir / "uploaded.txt"
     uploaded_file.write_text("uploaded", encoding="utf-8")
+    legacy = media_dir / "chat-uploads" / "teams" / "legacy.txt"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("legacy", encoding="utf-8")
 
     class _FakeChannelManager:
         async def get_channel(self, _name):
@@ -2046,10 +2082,57 @@ def test_generated_files_uses_console_channel_media_dir(
 
     assert response.status_code == 200
     files = response.json()["files"]
-    assert len(files) == 1
-    assert files[0]["name"] == "uploaded.txt"
-    assert files[0]["display_name"] == "uploaded.txt"
-    assert files[0]["source"] == "uploaded"
+    assert {item["relative_path"]: item["display_name"] for item in files} == {
+        "uploaded.txt": "uploaded.txt",
+        "chat-uploads/teams/legacy.txt": "legacy.txt",
+    }
+    assert all(item["source"] == "uploaded" for item in files)
+
+
+def test_generated_files_preserves_sources_when_media_overlaps_static(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    app = FastAPI()
+    app.include_router(console_router.router)
+
+    media_dir = tmp_path / "static"
+    media_dir.mkdir()
+    uploaded_file = media_dir / "uploaded.txt"
+    uploaded_file.write_text("uploaded", encoding="utf-8")
+
+    class _FakeChannelManager:
+        async def get_channel(self, _name):
+            return SimpleNamespace(media_dir=media_dir)
+
+    workspace = SimpleNamespace(
+        workspace_dir=tmp_path,
+        channel_manager=_FakeChannelManager(),
+    )
+
+    async def _fake_get_agent_for_request(_request):
+        return workspace
+
+    monkeypatch.setattr(
+        console_router,
+        "get_agent_for_request",
+        _fake_get_agent_for_request,
+    )
+
+    client = TestClient(app)
+    for source, expected in (
+        ("all", {"generated", "uploaded"}),
+        ("generated", {"generated"}),
+        ("uploaded", {"uploaded"}),
+    ):
+        response = client.get(f"/console/generated-files?source={source}")
+        assert response.status_code == 200
+        files = response.json()["files"]
+        assert len(files) == len(expected)
+        assert {item["source"] for item in files} == expected
+        assert {item["file_url"] for item in files} == {
+            str(uploaded_file.resolve()),
+        }
 
 
 def test_generated_files_hides_uploaded_uuid_prefix(
@@ -2064,6 +2147,12 @@ def test_generated_files_hides_uploaded_uuid_prefix(
     stored_name = "5b2dc838632e4be48f1fd39a08f50bb6_report.txt"
     uploaded_file = media_dir / stored_name
     uploaded_file.write_text("uploaded", encoding="utf-8")
+    published = media_dir / "chat-uploads" / ("a" * 32) / stored_name
+    published.parent.mkdir(parents=True)
+    published.write_text("new upload", encoding="utf-8")
+    alias = media_dir / "chat-uploads" / "teams" / "alias.txt"
+    alias.parent.mkdir()
+    alias.symlink_to(published)
 
     workspace = SimpleNamespace(workspace_dir=tmp_path)
 
@@ -2081,7 +2170,46 @@ def test_generated_files_hides_uploaded_uuid_prefix(
 
     assert response.status_code == 200
     files = response.json()["files"]
-    assert len(files) == 1
-    assert files[0]["name"] == stored_name
-    assert files[0]["display_name"] == "report.txt"
-    assert files[0]["file_url"].endswith(stored_name)
+    assert len(files) == 2
+    assert {item["file_url"]: item["display_name"] for item in files} == {
+        str(uploaded_file.resolve()): "report.txt",
+        str(published.resolve()): stored_name,
+    }
+
+
+def test_console_upload_signs_authenticated_owner(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from swe.app.chat_uploads import read_owned_upload
+
+    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
+    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
+    workspace = SimpleNamespace(
+        workspace_dir=str(tmp_path),
+        agent_id="agent",
+        tenant_id="tenant",
+        source_id="source",
+        channel_manager=SimpleNamespace(
+            get_channel=AsyncMock(
+                return_value=SimpleNamespace(media_dir=tmp_path / "media")
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        console_router, "get_agent_for_request", AsyncMock(return_value=workspace)
+    )
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def identity(request, call_next):
+        request.state.user_id = "alice"
+        return await call_next(request)
+
+    app.include_router(console_router.router)
+    response = TestClient(app).post(
+        "/console/upload",
+        files={"file": ("photo.png", b"image", "image/png")},
+    )
+    assert response.status_code == 200
+    path = Path(response.json()["url"])
+    assert read_owned_upload(path, workspace, "alice") == b"image"
+    assert read_owned_upload(path, workspace, "bob") is None

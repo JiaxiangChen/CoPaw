@@ -3,7 +3,7 @@
 当前只支持 `mysql-metadata` 迁移：Chat 目录和身份写入 MySQL，Session 和归档继续使用原 workspace 的 NAS 文件。默认在线模式仍为 `legacy`。
 
 1. 确定完整的 workspace 与 scope 映射，停止所有写入，并在同一恢复点备份 MySQL 和 NAS。迁移工具不负责停写或备份。
-2. 新库由 DBA 依次执行 `scripts/sql/conversation_metadata_tables.sql`、`scripts/sql/conversation_mysql_metadata.sql` 和 `scripts/sql/conversation_metadata_performance.sql`。已初始化的元数据库只需应用第三份脚本，建议在迁移或切换窗口执行并核对索引。CLI 的职责是导入数据。
+2. 建表以部署手册为准：[conversation_nas_mysql_migration.md](../../docs/deployment/conversation_nas_mysql_migration.md)。空库执行 `scripts/sql/conversation_mysql_metadata_install.sql`（四张元数据表完整安装）；已存在基础表时再执行 `conversation_mysql_metadata.sql` 与 `conversation_metadata_performance.sql`。CLI 的职责是导入数据。
 3. 准备 JSON 数组，例如 `[{"root":"/nas/workspace","scope":["service-unit","tenant","source","agent"]}]`。路径须规范且唯一，manifest 放在 workspace 外。
 4. 执行 `swe conversation-storage prepare --workspaces /audit/workspaces.json --manifest /audit/manifest.json`。
 5. 执行 `swe conversation-storage migrate --manifest /audit/manifest.json --full-audit` 预览，检查所有失败项。
@@ -43,4 +43,4 @@
 
 旧 bundle 存储及迁移命令已移除。`SWE_CONVERSATION_STORAGE_AUTHORITY=mysql` 和 `--mode bundle` 不再受支持。现场 MySQL、共享 NAS、锁及回退需事先演练。
 
-审批审计和 Run/Attempt 追踪随 NAS 会话执行路径工作。业务轮次覆盖率依赖原 bundle 历史读取器，当前存储模式下返回 HTTP 503。新消息证据从 NAS 中已持久化的消息生成引用，详情按 Chat、Session、消息 ID 和内容摘要定位。无法唯一定位到 NAS 消息的旧引用返回 `unavailable`。
+审批审计和 Run/Attempt 追踪随 NAS 会话执行路径工作。原 bundle 历史读取器已删除，业务轮次覆盖率由 observability 的 MySQL 会话查询提供，不再依赖该读取器；会话存储调用失败时仍可能返回 HTTP 503（`_storage_call` 捕获 `StorageError`/`OSError`/`RuntimeError`/`MySQLError`）。用户问题通过已持久化的轮次准入记录核验，新捕获的工具和答案证据通过会话或归档中的签名关联读取。既有 NAS 摘要引用按 Chat、Session、消息 ID 和内容摘要定位。迁移涉及已登记的 workspace 根或 authority 变更时，还须按独立 Agent 可观测正文证据运维流程执行停机 rebind。 [独立 Agent 可观测正文证据运维](../../docs/deployment/agent-observability-operations.md)

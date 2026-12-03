@@ -21,6 +21,75 @@ ORDER = "admission_order"
 logger = logging.getLogger(__name__)
 
 
+def _message_text_preview(message: Any, limit: int = 160) -> str | None:
+    """从用户消息中提取短文本预览，忽略非文本内容块。"""
+    if not isinstance(message, dict):
+        return None
+    content = message.get("content")
+    text = ""
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                value = block.get("text")
+                if isinstance(value, str):
+                    parts.append(value)
+        text = " ".join(parts)
+    text = " ".join(text.split())
+    if not text:
+        return None
+    return text[:limit]
+
+
+def _capture_disabled(turn: dict[str, Any]) -> bool:
+    carrier = turn.get("agent_observability_context")
+    if not isinstance(carrier, dict):
+        return False
+    return carrier.get("capture_enabled") is False
+
+
+def _turn_status(turn: dict[str, Any]) -> str:
+    status = turn.get("status")
+    return status if isinstance(status, str) and status else "unknown"
+
+
+def turn_summary(turn_id: str, turn: dict[str, Any]) -> dict[str, Any]:
+    order = turn.get(ORDER)
+    created_at = turn.get("created_at")
+    return {
+        "chat_id": turn.get("chat_id"),
+        "question_id": turn_id,
+        "order": order if type(order) is int and order >= 0 else 0,
+        "created_at": created_at if isinstance(created_at, str) else None,
+        "status": _turn_status(turn),
+        "capture_disabled": _capture_disabled(turn),
+        "question_preview": _message_text_preview(turn.get("message")),
+    }
+
+
+def turn_summaries(state, chat_id, archived=None):
+    summaries = dict(archived or {})
+    for turn_id, turn in state.get("turn_states", {}).items():
+        if isinstance(turn_id, str) and isinstance(turn, dict):
+            summaries[turn_id] = turn_summary(turn_id, turn)
+    return sorted(
+        (
+            turn
+            for turn in summaries.values()
+            if turn["chat_id"] in (None, chat_id)
+        ),
+        key=lambda turn: (
+            turn["order"],
+            turn["created_at"] or "",
+            turn["question_id"],
+        ),
+    )
+
+
 class TurnHistorySnapshot(dict):
     """Explicit display projection; never used as an execution snapshot."""
 
@@ -325,7 +394,12 @@ class TurnLedger:
             raise ValueError("Invalid terminal turn reference")
         return ref
 
-    def iter_cold(self, state: dict) -> Iterator[tuple[str, dict]]:
+    def iter_cold(
+        self,
+        state: dict,
+        *,
+        include_shadowed=False,
+    ) -> Iterator[tuple[str, dict]]:
         if state.get("schema_version") != 3:
             return
         self.validate(state)
@@ -346,14 +420,52 @@ class TurnLedger:
                 f"{ref['revision']}.json"
             )
             value = self._read_turn(state, payload, turn_id)
-            if not value.get("deleted") and value["turn_id"] not in state.get(
-                "turn_states",
-                {},
+            if not value.get("deleted") and (
+                include_shadowed
+                or value["turn_id"] not in state.get("turn_states", {})
             ):
                 yield value["turn_id"], value["turn"]
         if count != state.get("cold_turn_count", 0):
             raise ValueError("Missing committed terminal turn references")
         self.validate_latest(state)
+
+    def read_turn_index(self, state):
+        if not state.get("cold_turn_count"):
+            return {}
+        directory = self.directory(state)
+        for name in ("timeline.json", "timeline-backfill.json"):
+            try:
+                index = json.loads((directory / name).read_text())
+            except (FileNotFoundError, ValueError):
+                continue
+            if index["heads"] == state.get("ledger_latest", {}):
+                return index["turns"]
+        return None
+
+    def _write_turn_index(self, state, turns):
+        atomic_json(
+            self.directory(state) / "timeline.json",
+            {"heads": state.get("ledger_latest", {}), "turns": turns},
+        )
+
+    def build_turn_index(self, state):
+        turns = self.read_turn_index(state)
+        if turns is not None:
+            return turns
+        turns = {
+            key: turn_summary(key, turn)
+            for key, turn in self.iter_cold(state, include_shadowed=True)
+        }
+        # The reader uses committed revisions and cannot replace the writer's index.
+        if state.get("ledger_latest"):
+            try:
+                atomic_json(
+                    self.directory(state) / "timeline-backfill.json",
+                    {"heads": state["ledger_latest"], "turns": turns},
+                )
+            except OSError:
+                logger.warning("Timeline index backfill could not be saved")
+        return turns
 
     def materialize(self, state: dict, chat_id: str | None = None) -> dict:
         turns = dict(self.iter_cold(state))
@@ -591,6 +703,18 @@ class TurnLedger:
                         "Refusing to overwrite immutable ledger version",
                     )
                 atomic_json(path, value)
+        if moving:
+            try:
+                indexed = self.read_turn_index(state)
+                if indexed is not None:
+                    for key, turn, is_deleted in moving:
+                        if is_deleted:
+                            indexed.pop(key, None)
+                        else:
+                            indexed[key] = turn_summary(key, turn)
+                    self._write_turn_index(result, indexed)
+            except OSError:
+                logger.warning("Timeline index update failed", exc_info=True)
         return result
 
     def _stage_latest(self, state, result, moving, by_chat, planned):

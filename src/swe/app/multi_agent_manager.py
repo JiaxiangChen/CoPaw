@@ -6,6 +6,9 @@ including lazy loading, lifecycle management, and hot reloading.
 """
 
 import asyncio
+import weakref
+from contextlib import nullcontext
+from contextvars import Context
 import logging
 import os
 import time
@@ -13,6 +16,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, Set, Optional
 
 from .workspace import Workspace
+from .workspace.reset_admission import WorkspaceRuntimeAdmission, admitted_task
 from ..config.utils import (
     get_tenant_storage_config_path,
     load_config,
@@ -78,9 +82,11 @@ class MultiAgentManager:
         workspace_start_max_concurrent: int | None = None,
         workspace_idle_ttl_seconds: int | None = None,
         monotonic_time: Callable[[], float] = time.monotonic,
+        reset_admission=None,
     ):
         """Initialize multi-agent manager."""
         self.agents: Dict[str, Workspace] = {}
+        self._reset_admission = reset_admission
         self._agent_cache_entries: Dict[str, _WorkspaceCacheEntry] = {}
         self._lock = asyncio.Lock()
         self._workspace_cache_eviction_lock = asyncio.Lock()
@@ -123,7 +129,65 @@ class MultiAgentManager:
         self._source_system_config_service = source_system_config_service
         self._workflow_config_store = workflow_config_store
         self._continuous_governance_service = continuous_governance_service
+        self._outbox_register = None
+        self._outbox_tasks = {}
+        self._outbox_registered = {}
         logger.debug("MultiAgentManager initialized")
+
+    def set_outbox_register(self, register) -> None:
+        for task in self._outbox_tasks.values():
+            task.cancel()
+        self._outbox_tasks.clear()
+        self._outbox_registered.clear()
+        self._outbox_register = register
+        if register is not None:
+            for key, workspace in self.agents.items():
+                self._schedule_outbox_registration(key, workspace)
+
+    def _schedule_outbox_registration(self, key, workspace):
+        if self._outbox_register is None:
+            return
+        previous = self._outbox_registered.get(key)
+        if previous is not None and previous() is workspace:
+            return
+        pending = self._outbox_tasks.get(key)
+        if pending is not None and not pending.done():
+            if getattr(pending, "_outbox_workspace", None) is workspace:
+                return
+            pending.cancel()
+        register = self._outbox_register
+
+        async def run():
+            while (
+                self._outbox_register is register
+                and self.agents.get(key) is workspace
+            ):
+                try:
+                    await register(workspace)
+                    if (
+                        self._outbox_register is register
+                        and self.agents.get(key) is workspace
+                    ):
+                        self._outbox_registered[key] = weakref.ref(workspace)
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "Evidence recovery registration failed: %s",
+                        type(exc).__name__,
+                    )
+                    await asyncio.sleep(5)
+
+        task = Context().run(asyncio.create_task, run())
+        task._outbox_workspace = workspace
+        self._outbox_tasks[key] = task
+
+        def done(completed):
+            if self._outbox_tasks.get(key) is completed:
+                self._outbox_tasks.pop(key, None)
+
+        task.add_done_callback(done)
 
     def set_source_system_config_service(
         self,
@@ -162,6 +226,37 @@ class MultiAgentManager:
         agent_id: str,
         tenant_id: Optional[str] = None,
     ) -> Workspace:
+        scope = self._workspace_admission(tenant_id)
+        with scope.work() if scope else nullcontext() as generation:
+            runtime = (
+                WorkspaceRuntimeAdmission(scope, generation) if scope else None
+            )
+            return await self._get_agent(agent_id, tenant_id, runtime)
+
+    def _workspace_admission(self, tenant_id):
+        if self._reset_admission is not None and tenant_id:
+            return self._reset_admission.scope(tenant_id)
+        return None
+
+    def _create_workspace(self, agent_id, workspace_dir, tenant_id, runtime):
+        workspace = Workspace(
+            agent_id=agent_id,
+            workspace_dir=workspace_dir,
+            tenant_id=tenant_id,
+            source_system_config_service=self._source_system_config_service,
+            workflow_config_store=self._workflow_config_store,
+            continuous_governance_service=self._continuous_governance_service,
+        )
+        if runtime is not None:
+            workspace.bind_reset_admission(runtime)
+        return workspace
+
+    async def _get_agent(
+        self,
+        agent_id: str,
+        tenant_id: Optional[str],
+        runtime: WorkspaceRuntimeAdmission | None,
+    ) -> Workspace:
         """Get agent workspace by ID (lazy loading).
 
         If workspace doesn't exist in memory, it will be created and started.
@@ -181,7 +276,17 @@ class MultiAgentManager:
         cache_key = self._cache_key(agent_id, tenant_id)
         async with self._lock:
             instance = self.agents.get(cache_key)
+            if instance is not None and runtime != getattr(
+                instance,
+                "reset_runtime",
+                None,
+            ):
+                await instance.stop()
+                del self.agents[cache_key]
+                self._agent_cache_entries.pop(cache_key, None)
+                instance = None
             if instance is not None:
+                self._schedule_outbox_registration(cache_key, instance)
                 self._touch_cache_entry(cache_key, instance)
                 duration_ms = int((time.perf_counter() - started_at) * 1000)
                 logger.debug(
@@ -189,24 +294,29 @@ class MultiAgentManager:
                     cache_key,
                     duration_ms,
                 )
-                return instance
-
-            start_task = self._agent_start_tasks.get(cache_key)
-            if start_task is None:
-                start_task = asyncio.create_task(
-                    self._start_agent_for_cache_key(
-                        cache_key,
-                        agent_id,
-                        tenant_id,
-                    ),
-                    name=f"workspace-start-{cache_key}",
+            else:
+                start_task = self._agent_start_tasks.get(cache_key)
+                if start_task is None:
+                    start_task = admitted_task(
+                        runtime,
+                        lambda: self._start_agent_for_cache_key(
+                            cache_key,
+                            agent_id,
+                            tenant_id,
+                            runtime,
+                        ),
+                        name=f"workspace-start-{cache_key}",
+                    )
+                    self._agent_start_tasks[cache_key] = start_task
+                self._agent_start_waiters[cache_key] = (
+                    self._agent_start_waiters.get(cache_key, 0) + 1
                 )
-                self._agent_start_tasks[cache_key] = start_task
-            self._agent_start_waiters[cache_key] = (
-                self._agent_start_waiters.get(cache_key, 0) + 1
-            )
-            self._agent_start_eviction_protected_keys.add(cache_key)
+                self._agent_start_eviction_protected_keys.add(cache_key)
 
+        if instance is not None:
+            return instance
+
+        assert start_task is not None
         try:
             instance = await asyncio.shield(start_task)
             await self._evict_workspace_cache(protected_keys={cache_key})
@@ -249,6 +359,7 @@ class MultiAgentManager:
         cache_key: str,
         agent_id: str,
         tenant_id: Optional[str],
+        runtime: WorkspaceRuntimeAdmission | None = None,
     ) -> Workspace:
         """在全局锁外启动 workspace，并在完成时原子写入缓存。"""
         current_task = asyncio.current_task()
@@ -268,17 +379,11 @@ class MultiAgentManager:
                 agent_ref = config.agents.profiles[agent_id]
 
                 logger.info(f"Creating new workspace: {cache_key}")
-                instance = Workspace(
-                    agent_id=agent_id,
-                    workspace_dir=agent_ref.workspace_dir,
-                    tenant_id=tenant_id,
-                    source_system_config_service=(
-                        self._source_system_config_service
-                    ),
-                    workflow_config_store=self._workflow_config_store,
-                    continuous_governance_service=(
-                        self._continuous_governance_service
-                    ),
+                instance = self._create_workspace(
+                    agent_id,
+                    agent_ref.workspace_dir,
+                    tenant_id,
+                    runtime,
                 )
                 await instance.start()
                 instance.set_manager(self)
@@ -301,6 +406,7 @@ class MultiAgentManager:
                 await duplicate_to_stop.stop()
 
             if instance_cached:
+                self._schedule_outbox_registration(cache_key, instance)
                 await self._evict_workspace_cache(protected_keys={cache_key})
 
             logger.info(f"Workspace created and started: {cache_key}")
@@ -783,10 +889,32 @@ class MultiAgentManager:
             logger.info(f"Agent stopped and removed: {cache_key}")
             return True
 
+    async def stop_tenant_workspaces(self, tenant_id: str) -> None:
+        """Stop this instance's cached workspaces before deleting tenant state."""
+        async with self._lock:
+            for key, workspace in list(self.agents.items()):
+                if workspace.tenant_id == tenant_id:
+                    await workspace.stop()
+                    del self.agents[key]
+                    self._agent_cache_entries.pop(key, None)
+
     async def reload_agent(
         self,
         agent_id: str,
         tenant_id: Optional[str] = None,
+    ) -> bool:
+        scope = self._workspace_admission(tenant_id)
+        with scope.work() if scope else nullcontext() as generation:
+            runtime = (
+                WorkspaceRuntimeAdmission(scope, generation) if scope else None
+            )
+            return await self._reload_agent(agent_id, tenant_id, runtime)
+
+    async def _reload_agent(
+        self,
+        agent_id: str,
+        tenant_id: Optional[str],
+        runtime: WorkspaceRuntimeAdmission | None,
     ) -> bool:
         """Reload a specific agent instance with zero-downtime.
 
@@ -816,13 +944,17 @@ class MultiAgentManager:
         cache_key = self._cache_key(agent_id, tenant_id)
         # Step 1: Check if agent exists (quick check with lock)
         async with self._lock:
-            if cache_key not in self.agents:
+            old_instance = self.agents.get(cache_key)
+            if old_instance is None or runtime != getattr(
+                old_instance,
+                "reset_runtime",
+                None,
+            ):
                 logger.debug(
                     f"Agent not running, will be loaded on next "
                     f"request: {cache_key}",
                 )
                 return False
-            old_instance = self.agents[cache_key]
 
         logger.info(f"Reloading agent (zero-downtime): {cache_key}")
 
@@ -840,15 +972,11 @@ class MultiAgentManager:
         # Step 3: Create and start new workspace instance (outside lock)
         # This is the slow part, but doesn't block other agents
         logger.info(f"Creating new workspace instance: {cache_key}")
-        new_instance = Workspace(
-            agent_id=agent_id,
-            workspace_dir=agent_ref.workspace_dir,
-            tenant_id=tenant_id,
-            source_system_config_service=(self._source_system_config_service),
-            workflow_config_store=self._workflow_config_store,
-            continuous_governance_service=(
-                self._continuous_governance_service
-            ),
+        new_instance = self._create_workspace(
+            agent_id,
+            agent_ref.workspace_dir,
+            tenant_id,
+            runtime,
         )
 
         # Step 3.5: Set reusable components from old instance (if any)
@@ -913,6 +1041,7 @@ class MultiAgentManager:
                 # Swap instances atomically
                 old_instance = self.agents[cache_key]
                 self.agents[cache_key] = new_instance
+                self._schedule_outbox_registration(cache_key, new_instance)
                 new_instance_swapped = True
                 self._touch_cache_entry(cache_key, new_instance)
                 logger.info(f"Workspace instance replaced: {cache_key}")
@@ -1001,6 +1130,10 @@ class MultiAgentManager:
         """
         logger.info(f"Stopping all agents ({len(self.agents)} running)...")
 
+        outbox_tasks = list(self._outbox_tasks.values())
+        self.set_outbox_register(None)
+        if outbox_tasks:
+            await asyncio.gather(*outbox_tasks, return_exceptions=True)
         await self.stop_workspace_cleanup_loop()
         await self._cancel_start_tasks()
 

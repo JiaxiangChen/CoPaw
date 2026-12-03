@@ -12,6 +12,7 @@ from swe.observability.instrumentation import Observability
 from swe.observability.projector import _validate_payload
 from swe.observability.models import ObservabilityContext, Scope
 from swe.app.runner.session_lifecycle import admit_user_turn_with_creation
+from swe.app.answer_turn.models import TurnIdentity
 
 
 class RecordingEmitter:
@@ -178,6 +179,7 @@ def test_query_waiting_for_approval_does_not_end_run(monkeypatch):
 
 
 def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
+    monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "true")
     emitter = _setup(monkeypatch)
     owner = SimpleNamespace(agent_id="agent-a")
     approval_id = "550e8400-e29b-41d4-a716-446655440000"
@@ -218,6 +220,7 @@ def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
         },
     )
 
+    monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "false")
     restored = runner_lifecycle.restore_approval_context(
         owner,
         request,
@@ -237,6 +240,8 @@ def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
     assert carrier["obs_run_id"] == context.obs_run_id
     assert resolved_context is not None
     assert restored is not None and restored.obs_run_id == context.obs_run_id
+    assert restored.model_io_enabled
+    assert restored.new_attempt().model_io_enabled
     assert denied is None
     requested, resolved = emitter.events[-2:]
     assert (requested["event_name"], requested["phase_key"]) == (
@@ -583,8 +588,13 @@ def test_default_tenant_is_emittable_without_tenant_context(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_terminal_turn_reexecution_is_new_but_active_reconnect_is_not():
+@pytest.mark.parametrize("capture_enabled", [False, True])
+async def test_terminal_turn_reexecution_is_new_but_active_reconnect_is_not(
+    capture_enabled,
+):
     message = _message()
+    original = TurnIdentity.create(chat_id="chat-a", msgid=message.id)
+    retry = TurnIdentity.create(chat_id="chat-a", msgid=message.id)
 
     class Execution:
         state = {
@@ -592,6 +602,7 @@ async def test_terminal_turn_reexecution_is_new_but_active_reconnect_is_not():
                 message.id: {
                     "status": "completed",
                     "message": message.to_dict(),
+                    "execution_id": original.turn_id,
                 },
             },
         }
@@ -608,26 +619,41 @@ async def test_terminal_turn_reexecution_is_new_but_active_reconnect_is_not():
         commits = 0
 
     execution = Execution()
-    request = SimpleNamespace(channel_meta={})
-    run_context = ObservabilityContext.new_run(
-        capture_enabled=True,
-        scope=Scope("swe", "source-a", "tenant-a", "agent-a"),
-        business_ref={"root_question_msgid": message.id},
+    run_context = (
+        ObservabilityContext.new_run(
+            capture_enabled=True,
+            scope=Scope("swe", "source-a", "tenant-a", "agent-a"),
+            business_ref={"root_question_msgid": message.id},
+        )
+        if capture_enabled
+        else None
     )
+    for channel_meta in ({}, {"answer_turn_identity": original}):
+        duplicate = await admit_user_turn_with_creation(
+            execution,
+            msgs=[message],
+            request=SimpleNamespace(channel_meta=channel_meta),
+            observability_context=run_context,
+        )
+        assert duplicate == (message.id, False, None)
+    assert execution.state["turn_states"][message.id]["status"] == "completed"
+    assert execution.commits == 0
+    request = SimpleNamespace(channel_meta={"answer_turn_identity": retry})
     first_admission = await admit_user_turn_with_creation(
         execution,
         msgs=[message],
         request=request,
         observability_context=run_context,
     )
-    assert first_admission[:2] == (message.id, True)
+    assert first_admission == (message.id, True, run_context)
     assert execution.state["turn_states"][message.id]["status"] == "admitted"
     second_admission = await admit_user_turn_with_creation(
         execution,
         msgs=[message],
         request=request,
+        observability_context=run_context,
     )
-    assert second_admission[:2] == (message.id, False)
+    assert second_admission == (message.id, False, None)
     assert execution.commits == 1
 
 
@@ -686,6 +712,51 @@ def test_early_stop_settlement_is_not_reopened_by_stream_finally(monkeypatch):
     )
 
     assert owner._agent_observability_contexts == {}
+    assert emitter.events[-1]["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("during_retry_backoff", [False, True])
+def test_early_stop_settles_only_live_attempt(
+    monkeypatch,
+    during_retry_backoff,
+):
+    emitter = _setup(monkeypatch)
+    owner = SimpleNamespace(_agent_observability_contexts={})
+    identity = object()
+    context = runner_lifecycle.admit_query_run(
+        SimpleNamespace(agent_id="agent-a"),
+        _request(),
+        [_message()],
+    )
+    first = runner_lifecycle.start_query_attempt(context)
+    attempt_ref = {"value": first}
+    runner_lifecycle.defer_query_run_settlement(
+        owner,
+        identity,
+        context,
+        first,
+        waiting_for_approval=False,
+        attempt_ref=attempt_ref,
+    )
+    runner_lifecycle.end_query_attempt(first, status="failed")
+    second = (
+        None
+        if during_retry_backoff
+        else runner_lifecycle.start_query_retry_attempt(first)
+    )
+    attempt_ref["value"] = second
+
+    runner_lifecycle.finish_deferred_query_run(owner, identity, "cancelled")
+
+    ended = [
+        (event["obs_attempt_id"], event["status"])
+        for event in emitter.events
+        if event["event_name"] == "attempt.ended"
+    ]
+    expected = [(first.obs_attempt_id, "failed")]
+    if second is not None:
+        expected.append((second.obs_attempt_id, "cancelled"))
+    assert ended == expected
     assert emitter.events[-1]["status"] == "cancelled"
 
 

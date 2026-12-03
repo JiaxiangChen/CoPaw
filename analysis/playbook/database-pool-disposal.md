@@ -8,7 +8,7 @@
 
 正式测试移除隔离场景中人为注入的 close 异常，增加 ping/query/baseline 已完成失败、握手失败、健康空闲关闭和租约失效回归。修复前相关测试 6 failed、1 passed；独立审查补充的并发 close 测试也先确认失败。最终使用固定驱动 26.7.0 运行数据库及 Tracing 测试 **297 passed**，相关文件 pre-commit 全部通过，独立复审无阻塞问题。探针和内存候选属于修复前分析证据，不代替正式回归。
 
-未部署，未连接真实 TDSQL 验收。
+修复已落当前分支；真实 TDSQL 环境验收以部署记录为准。
 
 ## 结论与缺陷
 
@@ -81,7 +81,7 @@ close 失败兜底应有独立测试；不可把它变成故障连接强制关�
 
 ```bash
 venv/bin/python -m pytest tests/unit/database -q
-PYTHONPATH=/private/tmp/swe-mysql267:src venv/bin/python -m pytest tests/unit/database tests/unit/tracing -q
+venv/bin/python -m pytest tests/unit/database tests/unit/tracing -q
 ```
 
 结果分别为 **39 passed** 和 **290 passed**。主虚拟环境实际安装 9.4.0；第二条命令显式使用此前已存在的隔离安装 26.7.0，与项目依赖 pin 一致，未改主虚拟环境。
@@ -103,10 +103,10 @@ PYTHONPATH=/private/tmp/swe-mysql267:src venv/bin/python -m pytest tests/unit/da
 
 新增临时契约测试覆盖 ping/query/baseline 三类阻塞 close，以及“不额外注入 close 失败”的原隔离场景，结果 **4 failed**：前三项因后续获取超时失败，最后一项因未走 shutdown 隔离而失败。
 
-临时证据文件：`/private/tmp/swe_pool_review_probe.py`、`/private/tmp/swe-pool-review-tests/test_pool_review_regressions.py`。它们未加入产品源码。复跑临时测试须限定 pytest 根目录，避免扫描整个系统临时目录：
+当时的临时证据文件未纳入仓库，现已不可用；如需复跑故障注入，应把等价用例补进 `tests/unit/database/`，并限定 pytest 根目录，避免扫描整个系统临时目录。
 
 ```bash
-PYTHONPATH=/private/tmp/swe-mysql267:src venv/bin/python -m pytest /private/tmp/swe-pool-review-tests/test_pool_review_regressions.py --rootdir=/private/tmp/swe-pool-review-tests --confcutdir=/private/tmp/swe-pool-review-tests -o asyncio_mode=auto -q --tb=short
+venv/bin/python -m pytest tests/unit/database -q --tb=short
 ```
 
 ### 真实驱动方法探针

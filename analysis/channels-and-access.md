@@ -66,6 +66,8 @@
 | `console/src/api/` | 控制台 API 调用封装 |
 | `console/src/pages/` | 页面入口 |
 | `console/src/components/` | 通用 UI 组件 |
+| `console/src/stores/` | 状态管理 |
+| `console/src/contexts/`, `console/src/hooks/` | 运行时上下文与钩子 |
 
 AgentScope Chat 的工具调用先按 `tool_call_id` 合并调用与结果，再按后端校验后的显式操作组 ID 聚合。首个分组工具进入流时即显示默认折叠的操作组；展开后按原始顺序呈现任意多个 reasoning 与原有独立工具卡，每张工具卡继续默认折叠并可单独展开详情。响应结束后，操作组整体进入既有“执行过程”折叠；缺少操作组声明的历史事件继续使用原有独立工具卡片。
 
@@ -101,10 +103,7 @@ console/src/components/ConversationQuickNav/
 - 点击导航点时平滑滚动到目标消息，并添加高亮闪烁效果
 - 支持 `minQuestions` 参数控制最小显示数量（默认 1）
 
-**使用位置**：`console/src/pages/Chat/index.tsx` 第 1263 行
-
-| `console/src/stores/` | 状态管理 |
-| `console/src/contexts/`, `console/src/hooks/` | 运行时上下文与钩子 |
+**使用位置**：`console/src/pages/Chat/index.tsx` 中导入并挂载；行号易漂移，按组件名搜索定位。
 
 ## 请求进入系统的常见路径
 

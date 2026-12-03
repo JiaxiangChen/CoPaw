@@ -21,6 +21,8 @@ from swe.observability.query import (
     _decode_cursor,
     _encode_cursor,
     _is_mysql_query_timeout,
+    _read_admitted_question,
+    _read_pending_online,
     capabilities,
     business_population,
     health,
@@ -30,6 +32,246 @@ from swe.observability.query import (
     span_ancestors,
 )
 from swe.observability.store import _span_for_api
+
+
+def test_scope_matches_logical_and_runtime_tenant_only_within_source():
+    from swe.config.context import resolve_runtime_tenant_id
+    from swe.observability.identity import same_observability_scope
+
+    logical = {
+        "service_unit_id": "swe",
+        "tenant_id": "alice",
+        "source_id": "source-a",
+        "agent_id": "agent",
+    }
+    runtime = {
+        **logical,
+        "tenant_id": resolve_runtime_tenant_id("alice", "source-a"),
+    }
+    assert same_observability_scope(logical, runtime)
+    assert same_observability_scope(
+        {**logical, "tenant_id": "default"},
+        {**logical, "tenant_id": "default_source-a"},
+    )
+    assert not same_observability_scope(
+        logical,
+        {**runtime, "source_id": "source-b"},
+    )
+    assert not same_observability_scope(
+        logical,
+        {**runtime, "tenant_id": resolve_runtime_tenant_id("bob", "source-a")},
+    )
+    assert not same_observability_scope(
+        {**logical, "tenant_id": "default"},
+        {**logical, "tenant_id": "default_source-b"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_admitted_question_requires_exact_run_and_rechecks_turn():
+    from swe.app.conversation_storage.identity import WorkspaceScope
+
+    scope = {
+        "service_unit_id": "swe",
+        "source_id": "source",
+        "tenant_id": "tenant",
+        "agent_id": "agent",
+    }
+    run = {
+        "run_id": "run",
+        "service_unit_key": b"swe",
+        "source_key": b"source",
+        "tenant_key": b"tenant",
+        "agent_key": b"agent",
+        "session_key": b"session",
+        "root_question_key": b"question",
+    }
+    turn = {
+        "chat_id": "chat",
+        "message": {"id": "question", "role": "user", "content": "hello"},
+        "agent_observability_context": {
+            "obs_run_id": "run",
+            "scope": scope,
+            "business_ref": {
+                "chat_id": "chat",
+                "root_question_msgid": "question",
+            },
+        },
+    }
+    chat = SimpleNamespace(
+        id="chat",
+        session_id="session",
+        user_id="user",
+        meta={"source_id": "source", "agent_id": "agent"},
+    )
+    session = SimpleNamespace(
+        get_persisted_session_state_dict=AsyncMock(return_value={}),
+        get_turn_state=AsyncMock(return_value=turn),
+    )
+    workspace = SimpleNamespace(
+        agent_id="agent",
+        conversation_scope=WorkspaceScope(
+            "tenant",
+            "source",
+            "agent",
+            service_unit_id="swe",
+        ),
+        chat_manager=SimpleNamespace(get_chat=AsyncMock(return_value=chat)),
+        runner=SimpleNamespace(session=session),
+    )
+    request = SimpleNamespace(state=SimpleNamespace(source_id="source"))
+    result = await _read_admitted_question(
+        workspace,
+        request,
+        run,
+        "chat",
+        "question",
+    )
+    assert result["status"] == "available"
+    assert result["message"]["content"][0]["text"] == "hello"
+
+    session.get_turn_state.side_effect = [turn, {**turn, "status": "changed"}]
+    result = await _read_admitted_question(
+        workspace,
+        request,
+        run,
+        "chat",
+        "question",
+    )
+    assert result["status"] == "unavailable"
+
+    session.get_turn_state.side_effect = None
+    run["run_id"] = "different"
+    result = await _read_admitted_question(
+        workspace,
+        request,
+        run,
+        "chat",
+        "question",
+    )
+    assert result["status"] == "unresolved"
+
+
+@pytest.mark.asyncio
+async def test_pending_output_requires_unique_committed_occurrence(
+    monkeypatch,
+):
+    from agentscope.message import Msg
+    from swe.app.conversation_storage.identity import WorkspaceScope
+    from swe.observability.outbox import sign_event
+
+    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_KEY_ID", "test")
+    monkeypatch.setenv("SWE_AGENTOBS_OUTBOX_SECRET", "s" * 32)
+
+    archive = SimpleNamespace(
+        read_evidence_occurrence=AsyncMock(
+            return_value={
+                "status": "unavailable",
+                "message": None,
+                "snapshot": "stable",
+            },
+        ),
+    )
+    monkeypatch.setattr("swe.app.runner.api._archive_store", lambda _: archive)
+
+    message = Msg(
+        "system",
+        [{"type": "tool_result", "id": "tool", "name": "t", "output": []}],
+        "system",
+        metadata={"agent_observability_evidence_ref": "token"},
+    )
+    message.metadata["agent_observability_outbox"] = sign_event(
+        {
+            "event_id": "event-id",
+            "event_type": "evidence.linked",
+            "saved_state": "available",
+            "obs_run_id": "run",
+            "obs_span_id": "span",
+            "chat_id": "chat",
+            "message_id": message.id,
+            "reference_id": "token",
+            "content_type": "tool_output",
+            "scope": {
+                "service_unit_id": "swe",
+                "source_id": "source",
+                "tenant_id": "tenant",
+                "agent_id": "agent",
+            },
+        },
+    )
+    state = {"agent": {"memory": {"content": [[message.to_dict(), []]]}}}
+    session = SimpleNamespace(
+        get_persisted_session_state_dict=AsyncMock(return_value=state),
+    )
+    chat = SimpleNamespace(
+        id="chat",
+        session_id="session",
+        user_id="user",
+        meta={"source_id": "source", "agent_id": "agent"},
+    )
+    workspace = SimpleNamespace(
+        agent_id="agent",
+        conversation_scope=WorkspaceScope(
+            "tenant",
+            "source",
+            "agent",
+            service_unit_id="swe",
+        ),
+        chat_manager=SimpleNamespace(get_chat=AsyncMock(return_value=chat)),
+        runner=SimpleNamespace(session=session),
+    )
+    request = SimpleNamespace(state=SimpleNamespace(source_id="source"))
+    run = {
+        "run_id": "run",
+        "service_unit_key": b"swe",
+        "source_key": b"source",
+        "tenant_key": b"tenant",
+        "agent_key": b"agent",
+        "chat_key": b"chat",
+        "session_key": b"session",
+    }
+    ref = {
+        "evidence_ref": "event:event-id",
+        "saved_state": "available",
+        "chat_id": "chat",
+        "message_id": message.id,
+        "reference_id": "token",
+        "content_type": "tool_output",
+    }
+    assert (await _read_pending_online(workspace, request, run, ref, "span"))[
+        "status"
+    ] == "available"
+    archive.read_evidence_occurrence.return_value = {
+        "status": "available",
+        "message": message,
+        "snapshot": "stable",
+    }
+    assert (await _read_pending_online(workspace, request, run, ref, "span"))[
+        "status"
+    ] == "unresolved"
+    archive.read_evidence_occurrence.return_value = {
+        "status": "unavailable",
+        "message": None,
+        "snapshot": "stable",
+    }
+    state["agent"]["memory"]["content"].append([message.to_dict(), []])
+    assert (await _read_pending_online(workspace, request, run, ref, "span"))[
+        "status"
+    ] == "unresolved"
+    state["agent"]["memory"]["content"].clear()
+    assert (await _read_pending_online(workspace, request, run, ref, "span"))[
+        "status"
+    ] == "pending"
+    archive.read_evidence_occurrence.return_value = {
+        "status": "available",
+        "message": message,
+        "snapshot": "stable",
+    }
+    result = await _read_pending_online(workspace, request, run, ref, "span")
+    assert result["status"] == "compacted"
+    assert "agent_observability_evidence_ref" not in json.dumps(
+        result["message"],
+    )
 
 
 def test_business_population_counts_only_exact_settled_run_links():
@@ -401,8 +643,7 @@ def test_manager_cannot_expand_source_scope_and_admin_can_be_explicit():
     ]
 
 
-def test_cursor_is_signed_and_bound_to_authorized_filters(monkeypatch):
-    monkeypatch.setenv("SWE_AGENTOBS_CURSOR_SECRET", "x" * 40)
+def test_cursor_validates_format_and_current_filters():
     scope = {"role": "manager", "sources": ["source-a"], "window": "24h"}
     from datetime import datetime, timezone
 
@@ -410,7 +651,7 @@ def test_cursor_is_signed_and_bound_to_authorized_filters(monkeypatch):
     assert _decode_cursor(token, scope)[1]
     duration_scope = {**scope, "sort_by": "duration_us"}
     duration_token = _encode_cursor(1200, str(uuid4()), duration_scope)
-    assert _decode_cursor(duration_token, scope)[0] == 1200
+    assert _decode_cursor(duration_token, duration_scope)[0] == 1200
     with pytest.raises(HTTPException) as error:
         _decode_cursor(token, {**scope, "sources": ["source-b"]})
     assert error.value.status_code == 400
@@ -834,9 +1075,7 @@ async def test_readiness_rejects_existing_tables_with_missing_schema_parts():
                     {"TABLE_NAME": table, "COLUMN_NAME": column}
                     for table, columns in REQUIRED_COLUMNS.items()
                     for column in columns
-                    if not (
-                        table == "swe_agentobs_runs" and column == "status"
-                    )
+                    if not (table == "swe_agentobs_runs" and column == "status")
                 ]
             return [
                 {
@@ -845,9 +1084,7 @@ async def test_readiness_rejects_existing_tables_with_missing_schema_parts():
                     "NON_UNIQUE": int(not unique),
                     "SEQ_IN_INDEX": position,
                     "COLUMN_NAME": (
-                        "wrong_column"
-                        if name == "uq_agentobs_event_slot"
-                        else column
+                        "wrong_column" if name == "uq_agentobs_event_slot" else column
                     ),
                 }
                 for table, definitions in REQUIRED_INDEXES.items()
@@ -882,7 +1119,12 @@ async def test_span_evidence_reads_only_authorized_saved_occurrence(
     store = ObservabilityStore(SimpleNamespace())
     run_id, span_id = str(uuid4()), str(uuid4())
     store.get_run = AsyncMock(
-        return_value={"chat_key": b"chat-1"},
+        return_value={
+            "chat_key": b"chat-1",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
     )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
@@ -940,10 +1182,7 @@ async def test_span_evidence_reads_only_authorized_saved_occurrence(
         "message-1",
     )
     assert history.message_occurrence.await_args.kwargs["occurrence_no"] == 2
-    assert (
-        history.message_occurrence.await_args.kwargs["max_bytes"]
-        == 8 * 1024 * 1024
-    )
+    assert history.message_occurrence.await_args.kwargs["max_bytes"] == 8 * 1024 * 1024
     assert callable(history.message_occurrence.await_args.kwargs["authorize"])
 
 
@@ -953,7 +1192,14 @@ async def test_span_evidence_keeps_nonavailable_states_distinct(monkeypatch):
 
     states = ("pending", "not_saved", "compacted", "unavailable", "unknown")
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-1"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-1",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1011,7 +1257,14 @@ async def test_span_evidence_rejects_cross_chat_reference(monkeypatch):
     from swe.observability.store import ObservabilityStore
 
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-1"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-1",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1062,7 +1315,14 @@ async def test_span_evidence_marks_oversize_saved_body_as_truncated(
         AsyncMock(return_value=workspace),
     )
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-a",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1102,10 +1362,6 @@ async def test_span_evidence_continues_redacted_message_chunks(
 
     from swe.observability.store import ObservabilityStore
 
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "evidence-test-secret-at-least-32-bytes",
-    )
     run_id, span_id = str(uuid4()), str(uuid4())
     safe_message = {
         "id": "message-1",
@@ -1126,7 +1382,14 @@ async def test_span_evidence_continues_redacted_message_chunks(
         AsyncMock(return_value=workspace),
     )
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-a",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1160,8 +1423,7 @@ async def test_span_evidence_continues_redacted_message_chunks(
     assert first_item["has_more"] is True
     assert first_item["next_cursor"]
     first_chunk = base64.urlsafe_b64decode(
-        first_item["message_chunk"]
-        + "=" * (-len(first_item["message_chunk"]) % 4),
+        first_item["message_chunk"] + "=" * (-len(first_item["message_chunk"]) % 4),
     )
     chunks = [first_chunk]
     cursor = first_item["next_cursor"]
@@ -1250,12 +1512,15 @@ async def test_span_evidence_continues_redacted_message_chunks(
 async def test_many_long_evidence_items_keep_continuation_cursors(monkeypatch):
     from swe.observability.store import ObservabilityStore
 
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "evidence-test-secret-at-least-32-bytes",
-    )
     store = ObservabilityStore(SimpleNamespace())
-    store.get_run = AsyncMock(return_value={"chat_key": b"chat-a"})
+    store.get_run = AsyncMock(
+        return_value={
+            "chat_key": b"chat-a",
+            "tenant_key": b"tenant-a",
+            "source_key": b"source-a",
+            "agent_key": b"agent-a",
+        },
+    )
     store.list_span_evidence_refs = AsyncMock(
         return_value=[
             {
@@ -1302,9 +1567,7 @@ async def test_many_long_evidence_items_keep_continuation_cursors(monkeypatch):
     )
 
     assert len(response.items) == 32
-    assert all(
-        item["has_more"] and item["next_cursor"] for item in response.items
-    )
+    assert all(item["has_more"] and item["next_cursor"] for item in response.items)
 
 
 @pytest.mark.asyncio
@@ -1549,9 +1812,7 @@ async def test_asset_store_uses_stable_time_and_event_cursor():
         before=(before, "event-a"),
     )
 
-    assert (
-        "(occurred_at>%s OR (occurred_at=%s AND event_id>%s))" in session.query
-    )
+    assert "(occurred_at>%s OR (occurred_at=%s AND event_id>%s))" in session.query
     assert session.params[-4:] == (
         before,
         before,
@@ -1565,10 +1826,6 @@ async def test_run_assets_cursor_is_signed_and_bound_to_scope(monkeypatch):
     from datetime import datetime, timezone
     from swe.observability.store import ObservabilityStore
 
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "asset-cursor-secret-at-least-32-bytes",
-    )
     store = ObservabilityStore(SimpleNamespace())
     store.get_run = AsyncMock(return_value={"run_id": str(uuid4())})
     occurred_at = datetime(2026, 11, 17, tzinfo=timezone.utc)
@@ -1895,10 +2152,17 @@ async def test_performance_overview_uses_nearest_rank_and_explicit_coverage():
         "rate": 1 / 2,
     }
     assert result.run_status_filter is None
-    assert result.llm["usage_known_count"] == 1
+    assert result.llm["usage_known_count"] == 0
     assert result.llm["call_count"] == 1
     assert result.llm["request_attempt_count"] == 1
-    assert result.llm["usage_coverage"] == 1
+    assert result.llm["usage_coverage"] == 0
+    assert result.llm["first_chunk_us"] == {
+        "known_count": 1,
+        "p50": 2,
+        "p95": 2,
+        "p99": 2,
+    }
+    assert result.llm["first_visible_text_us"]["known_count"] == 0
     store.count_performance_candidates.assert_awaited_once()
 
     store.count_performance_candidates.return_value = 1
@@ -1913,7 +2177,7 @@ async def test_performance_overview_uses_nearest_rank_and_explicit_coverage():
     )
     assert request_attempt.llm["call_count"] == 0
     assert request_attempt.llm["request_attempt_count"] == 1
-    assert request_attempt.llm["usage_coverage"] is None
+    assert request_attempt.llm["usage_coverage"] == 0
 
 
 @pytest.mark.asyncio
@@ -2146,7 +2410,7 @@ async def test_project_one_isolates_row_error_and_marks_rejected():
     projector = InboxProjector(SimpleNamespace(connection=SimpleNamespace()))
     session = _RecordingSession()
 
-    async def boom(_session, _event, _ingest_id):
+    async def boom(_session, _event, _ingest_id, *, dirty=None):
         raise ValueError("bad projection")
 
     projector._store_event = boom
@@ -2174,7 +2438,7 @@ async def test_project_one_reraises_infrastructure_error():
     projector = InboxProjector(SimpleNamespace(connection=SimpleNamespace()))
     session = _RecordingSession()
 
-    async def down(_session, _event, _ingest_id):
+    async def down(_session, _event, _ingest_id, *, dirty=None):
         raise errors.OperationalError("connection lost")
 
     projector._store_event = down
@@ -2259,12 +2523,77 @@ async def test_span_end_updates_run_aggregate_columns():
     await projector._project_entity(session, _span_event(context), "{}")
 
     aggregate_sql = [
-        sql
-        for sql, _ in session.calls
-        if "span_count=" in sql and "tool_calls=" in sql
+        sql for sql, _ in session.calls if "span_count=" in sql and "tool_calls=" in sql
     ]
     assert len(aggregate_sql) == 1
     assert "error_span_count=" in aggregate_sql[0]
+
+
+@pytest.mark.asyncio
+async def test_projector_backfills_while_inbox_remains_busy():
+    projector = InboxProjector(SimpleNamespace(connection=SimpleNamespace()))
+    projected = 0
+
+    async def busy_inbox():
+        nonlocal projected
+        projected += 1
+        if projected == 9:
+            projector._stopping.set()
+        return 32
+
+    projector.project_batch = busy_inbox
+    projector._backfill_diagnostics = AsyncMock(return_value=1)
+    await projector._run()
+
+    assert projected == 9
+    projector._backfill_diagnostics.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_project_batch_aggregates_each_dirty_run_once():
+    session = _RecordingSession()
+
+    @asynccontextmanager
+    async def acquire():
+        yield session
+
+    projector = InboxProjector(
+        SimpleNamespace(
+            connection=SimpleNamespace(
+                acquire=acquire,
+                transaction=acquire,
+            ),
+        ),
+    )
+    context = ObservabilityContext.new_run(
+        capture_enabled=True,
+        scope=Scope("svc", "source", "tenant", "agent"),
+    ).new_attempt()
+    span = _span_event(context)
+    events = [
+        {**span, "span_type": "LLM", "operation": "request_attempt"},
+        {**_span_event(context), "event_name": "span.started"},
+        {**_span_event(context)},
+    ]
+
+    async def fetch_all(sql, _params):
+        if "FROM swe_agentobs_inbox" in sql:
+            return events
+        return []
+
+    async def project_one(tx, event, dirty):
+        await projector._project_entity(tx, event, "{}", dirty)
+
+    session.fetch_all = fetch_all
+    projector._project_one = project_one
+
+    assert await projector._project_pending_batch() == 3
+    totals = [sql for sql, _ in session.calls if "span_count=" in sql]
+    assert len(totals) == 1
+    assert "agent_loops=" in totals[0]
+    assert "input_tokens=" in totals[0]
+    diagnostics = [args for sql, args in session.calls if "diagnostic_flags=%s" in sql]
+    assert diagnostics == [(0, context.obs_run_id)]
 
 
 @pytest.mark.asyncio
@@ -2341,3 +2670,90 @@ def test_run_where_clause_binds_tenant_when_provided():
     )
     assert "tenant_key" not in unfiltered
     assert unfiltered_params == [b"svc", b"source-a"]
+
+
+@pytest.mark.asyncio
+async def test_run_workspace_uses_authorized_run_owner():
+    from swe.config.context import resolve_runtime_tenant_id
+    from swe.observability.query import _workspace_for_run
+
+    from swe.app.conversation_storage.identity import WorkspaceScope
+
+    workspace = SimpleNamespace(
+        agent_id="agent-b",
+        conversation_scope=WorkspaceScope(
+            "tenant-b",
+            "source-a",
+            "agent-b",
+            service_unit_id="swe",
+        ),
+    )
+    manager = SimpleNamespace(get_agent=AsyncMock(return_value=workspace))
+    request = SimpleNamespace(
+        headers={"X-User-Role": "manager"},
+        state=SimpleNamespace(
+            source_id="source-a",
+            effective_tenant_id="tenant-a",
+        ),
+        app=SimpleNamespace(
+            state=SimpleNamespace(multi_agent_manager=manager),
+        ),
+    )
+    run = {
+        "source_key": b"source-a",
+        "tenant_key": b"tenant-b",
+        "agent_key": b"agent-b",
+    }
+    assert await _workspace_for_run(request, run) is workspace
+    manager.get_agent.assert_awaited_once_with(
+        "agent-b",
+        tenant_id=resolve_runtime_tenant_id("tenant-b", "source-a"),
+    )
+    with pytest.raises(HTTPException) as denied:
+        await _workspace_for_run(request, {**run, "source_key": b"other"})
+    assert denied.value.status_code == 404
+    manager.get_agent.return_value = SimpleNamespace(
+        agent_id="other-agent",
+        conversation_scope=WorkspaceScope(
+            "tenant-b", "source-a", "other-agent", service_unit_id="swe",
+        ),
+    )
+    with pytest.raises(HTTPException) as denied_agent:
+        await _workspace_for_run(request, run)
+    assert denied_agent.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_evidence_read_uses_run_tenant_context_and_restores_caller():
+    from swe.config.context import get_current_tenant_id, tenant_context
+    from swe.observability.query import _load_evidence_item
+
+    seen = []
+
+    async def read(*args, **kwargs):
+        seen.append(get_current_tenant_id())
+        return {"status": "available", "message": {"id": "message"}}
+
+    history = SimpleNamespace(message_occurrence=read)
+    workspace = SimpleNamespace()
+    run = {"chat_key": b"chat", "tenant_key": b"target", "source_key": b"source"}
+    reference = {
+        "evidence_ref": "e",
+        "chat_id": "chat",
+        "message_id": "message",
+        "occurrence_id": 1,
+        "saved_state": "available",
+    }
+    with tenant_context(tenant_id="caller", source_id="source"):
+        item, _, _ = await _load_evidence_item(
+            reference,
+            request=SimpleNamespace(),
+            run=run,
+            history=history,
+            workspace=workspace,
+            max_bytes=1024,
+            authority={"span_id": "span"},
+        )
+        assert get_current_tenant_id() == "caller"
+    assert seen == ["target"]
+    assert item["status"] == "available"

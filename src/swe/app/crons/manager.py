@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import random
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -353,6 +353,7 @@ class CronManager(
     ):
         self._repo = repo
         self._runner = runner
+        self.reset_runtime = None
         self._channel_manager = channel_manager
         self._chat_manager = chat_manager
         self._agent_id = agent_id
@@ -1402,6 +1403,26 @@ class CronManager(
         source_id: str | None = None,
         dispatch_meta: Optional[Dict[str, Any]] = None,
     ) -> bool | None:
+        lease = (
+            self.reset_runtime.work()
+            if self.reset_runtime is not None
+            else nullcontext()
+        )
+        with lease:
+            return await self._run_job(
+                job_id,
+                is_manual,
+                source_id,
+                dispatch_meta,
+            )
+
+    async def _run_job(
+        self,
+        job_id: str,
+        is_manual: bool = True,
+        source_id: str | None = None,
+        dispatch_meta: Optional[Dict[str, Any]] = None,
+    ) -> bool | None:
         """Trigger a job to run in the background (fire-and-forget).
 
         This is called either by:
@@ -1439,20 +1460,26 @@ class CronManager(
             (job.dispatch.target.user_id or "")[:40],
             (job.dispatch.target.session_id or "")[:40],
         )
-        st = self._states.get(job_id, CronJobState())
-        st.last_status = "running"
-        st.last_error = None
-        self._states[job_id] = st
         with bind_llm_workload(LLM_WORKLOAD_CRON):
-            task = asyncio.create_task(
-                self._execute_once(
+
+            def execute():
+                return self._execute_once(
                     job,
                     is_manual=is_manual,
                     source_id=source_id,
                     dispatch_meta=dispatch_meta,
-                ),
-                name=f"cron-run-{job_id}",
+                )
+
+            name = f"cron-run-{job_id}"
+            task = (
+                self.reset_runtime.create_task(execute, name=name)
+                if self.reset_runtime is not None
+                else asyncio.create_task(execute(), name=name)
             )
+        st = self._states.get(job_id, CronJobState())
+        st.last_status = "running"
+        st.last_error = None
+        self._states[job_id] = st
         task.add_done_callback(lambda t: self._task_done_cb(t, job))
         return None
 

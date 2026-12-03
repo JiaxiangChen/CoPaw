@@ -24,6 +24,18 @@ _Avoid_: successful Run, completed task, model retry
 The presentation of an Observability Attempt's actual operations and their timing within its Run. It is navigated through the Run and Attempt identities; approval continuation remains a separate Attempt, and associated background work can outlive its initiating execution.
 _Avoid_: legacy SDK Trace, new execution identity, conversation lifetime
 
+**Session Diagnosis Timeline (会话诊断时间线)**:
+The ordered view of a Chat's retained business Answer Turns, including each turn's observation status even when it has no linked Run. A re-executed question shows all linked Observability Runs under the same turn in execution order.
+
+**Turn Observation Status (轮次观测状态)**:
+The evidence state of an Answer Turn in a Session Diagnosis Timeline: linked to one or more Observability Runs, not collected, capture disabled with explicit proof, still waiting for a terminal Run, or unknown because observation storage is unavailable. It is separate from the turn's business result.
+
+**Turn Anomaly (轮次异常)**:
+A final business failure or a known technical anomaly within an Answer Turn, including model timeout, recovered model retry, tool failure, tool timeout, and a Hook handler's own failure. Expected policy blocks and user-requested stops are their own states and enter the anomaly view only when the turn also has a technical anomaly.
+
+**Unlinked Observability Run (未关联到轮次的执行)**:
+An Observability Run whose Chat is known and whose business Answer Turn cannot be established from retained records. It is inspectable separately from the Chat's business Answer Turns.
+
 **Observability Metadata Event (可观测元数据事件)**:
 A fact about an Observability Run or one of its operations, containing identity, relationships, lifecycle, measurements, or evidence references. Conversation text, model messages, tool arguments and results, and free-form exception text are not Observability Metadata.
 _Avoid_: raw prompt event, body preview, SDK span export
@@ -31,6 +43,9 @@ _Avoid_: raw prompt event, body preview, SDK span export
 **Observability Content Evidence (可观测正文证据)**:
 An existing persisted conversation fragment that an authorized operator can inspect in relation to an Observability Run. It proves only the content actually retained and available at inspection time, not the model's entire input or internal reasoning.
 _Avoid_: complete prompt reconstruction, deterministic replay, log body
+
+**Model I/O Snapshot (模型输入输出快照)**:
+The captured input or output of one observed logical model call or Provider request attempt, tied to that operation's identity and recording the capture boundary and completeness.
 
 **当日失败补跑**:
 外部按来源触发、针对当日实际确认失败的最新调度尝试进行的补偿执行。人工执行不参与这条筛选链；新失败可在后续扫描中继续补跑，但不能绕过停用、暂停、成功覆盖和在途执行等约束。
@@ -52,6 +67,9 @@ _Avoid_: 同步等待全部清理、关闭页面取消删除、删除全部包�
 The externally returned point-in-time representation of one Chat's persisted conversation and turn state. It is a read result, not a promise to wait for an active Answer Turn to finish.
 _Avoid_: live stream, wait-for-completion read, session-file view
 
+**Chat Search (会话搜索)**:
+Keyword discovery of the current user's Chats within the selected Agent by their titles and the visible text of user questions and assistant replies.
+
 **Shareable Answer Turn**:
 One completed selected Answer Turn within a Chat, consisting of its user question and the assistant output belonging to that turn. A shared view may contain any non-contiguous set of Shareable Answer Turns without exposing the Chat's unselected turns; active, stopping, and failed turns are not shareable.
 _Avoid_: individual token, whole Chat, arbitrary message fragment
@@ -59,6 +77,16 @@ _Avoid_: individual token, whole Chat, arbitrary message fragment
 **Permanent Share Link**:
 An opaque link that grants anonymous, read-only access to a fixed set of Shareable Answer Turns and neither expires based on time nor supports owner revocation.
 _Avoid_: live Chat link, expiring link, full-history link
+
+**Static File Link（静态文件链接）**:
+A link to one published Agent file. Anyone who has the link and can reach its configured network can open the file without signing in to Swe.
+_Avoid_: Permanent Share Link, authenticated workspace download link
+
+**HTML Image Source（HTML 转图源文件）**:
+The single HTML file in the current Agent's workspace selected for conversion into one image. The image captures content rendered by the page, including JavaScript output, using only embedded resources and files in that workspace.
+
+**Full-page Image（整页长图）**:
+One image of the rendered HTML document across its full scrollable extent. Nested scroll containers retain their visible area at capture time.
 
 **Shared Conversation Snapshot**:
 The immutable representation captured when a Permanent Share Link is created. It contains only the selected Shareable Answer Turns, applies the same hidden-context redaction as the ordinary Chat history view, and is independent of later changes to the source Chat.
@@ -160,6 +188,18 @@ _Avoid_: directory creation, partial initialization, workspace startup
 **Tenant Bootstrap Recovery**:
 The repair of an incomplete or unusable Tenant Bootstrap into its minimum runnable state. Its temporary rollback backup is removed immediately after successful recovery and retained when recovery fails; it is distinct from a first Tenant Bootstrap because it begins with an existing tenant scope.
 _Avoid_: silent reset, tenant recreation, best-effort startup
+
+**Tenant Workspace Reset**:
+The deliberate replacement of one tenant scope's entire working directory through a fresh **Tenant Bootstrap**. After a successful reset, every Agent in that scope starts with an empty Chat list, and the tenant retains credentials held in its separate credential store.
+_Avoid_: Tenant Bootstrap Recovery, Agent restart, single-Agent reset
+
+**Tenant Workspace Reset Eligibility**:
+A tenant scope is eligible for a **Tenant Workspace Reset** only while it has no running work. The scope stops accepting new work when reset begins and resumes service after a successful reset.
+_Avoid_: forced interruption, resetting an active tenant
+
+**Tenant Workspace Reset Failure**:
+The unavailable state of a tenant scope whose **Tenant Workspace Reset** has begun and failed. Operations repairs the cause and explicitly retries the reset to return the scope to service.
+_Avoid_: automatic rollback, request-triggered recovery
 
 **Tenant Bootstrap Lock**:
 The cross-instance exclusive ownership of one Tenant Bootstrap, keyed by that tenant scope's effective storage identity. It prevents two application instances from initializing or recovering the same tenant scope concurrently and rejects bootstrap when this lock cannot be used.

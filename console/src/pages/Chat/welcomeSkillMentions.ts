@@ -10,7 +10,6 @@ interface CreateWelcomeSkillMentionsOptions {
   contextReferencesLoading: boolean;
   isComposingRef: { current: boolean };
   loadContextReferences: (query: string) => void;
-  pendingContextReferencesRef: { current: SkillMentionItem[] };
   selectedContextReferences: SkillMentionItem[];
   setSelectedContextReferences: (items: SkillMentionItem[]) => void;
 }
@@ -21,7 +20,6 @@ export function createWelcomeSkillMentions({
   contextReferencesLoading,
   isComposingRef,
   loadContextReferences,
-  pendingContextReferencesRef,
   selectedContextReferences,
   setSelectedContextReferences,
 }: CreateWelcomeSkillMentionsOptions): {
@@ -32,9 +30,14 @@ export function createWelcomeSkillMentions({
 } {
   const beforeSubmit = async (inputData: IAgentScopeRuntimeWebUIInputData) => {
     if (isComposingRef.current) return false;
-    pendingContextReferencesRef.current = selectedContextReferences;
     setSelectedContextReferences([]);
-    return inputData;
+    return {
+      ...inputData,
+      biz_params: {
+        ...inputData.biz_params,
+        context_references: selectedContextReferences,
+      },
+    };
   };
 
   return {

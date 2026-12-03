@@ -27,11 +27,11 @@ import type {
 } from "../types";
 import type { ContextUsageSnapshot } from "../types/contextUsage";
 
-/** Response from POST /console/upload. url = filename only; agent_id from header. */
+/** Response from POST /console/upload with the stored path and assigned filename. */
 export interface ChatUploadResponse {
   url: string;
   file_name: string;
-  stored_name?: string;
+  size?: number;
 }
 
 export interface GeneratedFileItem {
@@ -231,6 +231,7 @@ export const chatApi = {
   uploadFile: async (file: File): Promise<ChatUploadResponse> => {
     const formData = new FormData();
     formData.append("file", file);
+    formData.append("original_filename", file.name);
     const response = await fetch(getApiUrl("/console/upload"), {
       method: "POST",
       headers: buildAuthHeaders(),
@@ -251,7 +252,12 @@ export const chatApi = {
     if (!filename) return "";
     if (filename.startsWith("http://") || filename.startsWith("https://"))
       return filename;
-    const path = `${FILES_PREVIEW}/${filename.replace(/^\/+/, "")}`;
+    const encodedPath = filename
+      .replace(/^\/+/, "")
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+    const path = `${FILES_PREVIEW}/${encodedPath}`;
     const url = getApiUrl(path);
 
     const token = getApiToken();

@@ -153,10 +153,6 @@ async def test_real_tool_span_statuses_reach_authorized_mysql_api(
     expected_error_type,
     expected_run_status,
 ):
-    monkeypatch.setenv(
-        "SWE_AGENTOBS_CURSOR_SECRET",
-        "integration-cursor-secret-at-least-32",
-    )
     sink = StringIO()
     emitter = JsonlEmitter(EmitterConfig(), stream=sink)
     monkeypatch.setattr(

@@ -37,7 +37,11 @@ from ..crons.manager import (
     dispatch_intents_runtime_enabled,
     is_batch_dispatch_managed_broadcast_child,
 )
-from ..workspace.bootstrap_state import SourceTemplateUnavailable
+from ..workspace.bootstrap_state import (
+    SourceTemplateUnavailable,
+    TenantBootstrapUnavailable,
+)
+from ..workspace.reset_admission import TenantWorkspaceBusy
 from ..workspace.source_template_provisioner import SourceTemplateProvisioner
 
 router = APIRouter(prefix="/internal", tags=["internal"])
@@ -701,6 +705,50 @@ def _require_internal_token(
     x_internal_token: Optional[str],
 ) -> None:
     _verify_internal_token(authorization or x_internal_token)
+
+
+class InternalWorkspaceResetRequest(BaseModel):
+    source_id: str
+    tenant_id: str
+
+
+@router.post("/tenants/workspace/reset", status_code=204)
+async def reset_tenant_workspace(
+    payload: InternalWorkspaceResetRequest,
+    request: Request,
+) -> None:
+    """Reset one ordinary tenant after its active work has finished."""
+    pool = getattr(request.app.state, "tenant_workspace_pool", None)
+    manager = getattr(request.app.state, "multi_agent_manager", None)
+    if pool is None or manager is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Tenant workspace service unavailable",
+        )
+    try:
+        await pool.reset_workspace(
+            payload.tenant_id,
+            payload.source_id,
+            manager,
+        )
+    except TenantWorkspaceBusy as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Tenant workspace is busy",
+        ) from exc
+    except ValueError as exc:
+        raise _http_400("Invalid tenant workspace identity or path") from exc
+    except (SourceTemplateUnavailable, TenantBootstrapUnavailable) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Tenant workspace unavailable",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Tenant workspace reset failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Tenant workspace reset failed",
+        ) from exc
 
 
 @router.post(
@@ -1642,6 +1690,11 @@ async def internal_cron_callback(
         return {"status": "ok", "task_type": task_type}
     except HTTPException:
         raise
+    except TenantBootstrapUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Tenant workspace unavailable",
+        ) from exc
     except Exception as e:
         logger.error(
             "Failed to run callback (type=%s, tenant=%s, agent=%s, job=%s): %s",

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import inspect
 import logging
 from pathlib import Path
@@ -96,6 +97,7 @@ class ChannelManager:
 
         # Track enqueue tasks for graceful shutdown
         self._enqueue_tasks: set[asyncio.Task] = set()
+        self.reset_runtime = None
 
     @classmethod
     def from_env(
@@ -507,10 +509,16 @@ class ChannelManager:
 
                 # Process batch (with merge logic)
                 try:
-                    await asyncio.wait_for(
-                        _process_batch(ch, batch),
-                        timeout=CHANNEL_CONSUME_TIMEOUT,
+                    lease = (
+                        self.reset_runtime.work()
+                        if self.reset_runtime is not None
+                        else nullcontext()
                     )
+                    with lease:
+                        await asyncio.wait_for(
+                            _process_batch(ch, batch),
+                            timeout=CHANNEL_CONSUME_TIMEOUT,
+                        )
                 except asyncio.TimeoutError:
                     logger.error(
                         "Consumer timeout: channel=%s session=%s "

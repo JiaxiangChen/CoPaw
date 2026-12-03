@@ -2,15 +2,17 @@
 
 目标是先拿到最短闭环证据，再收敛范围，而不是一开始就全仓搜索。
 
-## 会话迁移 source 选择与注册
+## 推荐顺序
 
-- 先按阶段指标区分 registration、automatic_review、selection；自动重审首次注册后恢复 automatic_review 阶段，避免把重审耗时归入注册。
-- 选择与预览的状态读取每块最多256个完整 source/tenant 身份；601个对象应为3次状态SQL，而最终发布仍依赖原来的权威SQL核对。
-- 同命令自动重审已注册或原子修订证据后，执行前仍完整核对job binding，但不再做第二轮完整注册；新冲突应在读取输入前失败。
-- TenantManifest 的分组位置索引共享控制索引磁盘预算；证据revision、集合替换或长度变化后重建，命令退出时关闭。容量不足须明确失败，不能退回无界内存缓存。回归入口为 test_registration_performance.py 与 test_tenant_orchestration.py。
+1. **确认现象边界**：单用户还是全租户、单接口还是全链路、新发生还是长期存在；先区分“功能失败”“超时”“数据缺失”三类。
+2. **定位第一落点**：按 [common-errors.md](common-errors.md) 的错误文案或 [location-paths.md](location-paths.md) 的域入口，找到对应的模块与函数。
+3. **取证**：按 [log-entrypoints.md](log-entrypoints.md) 拉取 `stdout/stderr` 关键日志、`RUNTIME_DIAGNOSTIC`、`AGENTOBS`、`HOOK_TELEMETRY` 或 query error dump；记录 `trace_id`、`session_id`、`tenant_id`、`source_id`。
+4. **缩小范围**：用请求级字段（tenant/source/chat/run/turn）做过滤，确认问题发生在准入、执行、持久化还是展示层。
+5. **复现与验证**：优先用现有测试入口复现；修复后同时验证成功路径、失败路径和回退路径，并确认没有把问题转移到其他租户或来源。
+6. **沉淀**：把新的错误文案、判别方法和验证入口补进 `common-errors.md` 或对应的 playbook 文档。
 
-## 会话迁移 binding 与 manifest IO
+## 注意
 
-- 先看 binding_serializations / binding_serialized_bytes / binding_serialization_seconds，判断完整作业绑定编码的实际成本；嵌套服务、workspace、tenant证据、cutoff和target仍须与SQL不可变绑定精确核对，不能凭集合身份或revision跳过。
-- manifest_write_attempts 统计尝试，manifest_writes / manifest_written_bytes 只统计完成原子替换及目录fsync的检查点；manifest_write_seconds 包含失败尝试的耗时。失败写入可能已经替换文件但目录fsync未完成，不能把未计为完成理解为文件必然未改变。
-- 当前没有放宽持久化频率或跨命令缓存。回归入口为 test_migration_progress.py 的写盘故障与UTF-8计量测试，以及 test_v3_journal.py 的嵌套绑定变化/重新加载检查；小型本地fixture不能替代真实NAS和完整迁移耗时验收。
+- 不要用进程内锁推断多 Pod 行为，跨实例一致性只能依赖数据库 CAS 或显式协调。
+- 不要把“接口返回 200”当作链路成功；需要核对持久化结果与下游投影。
+- 小型本地 fixture 不能替代真实 NAS、真实数据库或真实浏览器内核的验收。

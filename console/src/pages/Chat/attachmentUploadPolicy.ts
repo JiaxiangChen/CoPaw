@@ -81,7 +81,7 @@ type MultimodalCapabilities = {
 
 export type ChatAttachmentUploadOptions = {
   file: File;
-  onSuccess: (body: { url?: string; thumbUrl?: string }) => void;
+  onSuccess: (body: { url: string; file_name: string }) => void;
   onError?: (e: Error) => void;
   onProgress?: (e: { percent?: number }) => void;
   message: ChatAttachmentMessageApi;
@@ -148,7 +148,7 @@ export async function uploadChatAttachment(
 
     const res = await uploadFile(file);
     onProgress?.({ percent: 100 });
-    onSuccess({ url: filePreviewUrl(res.url) });
+    onSuccess({ url: filePreviewUrl(res.url), file_name: res.file_name });
   } catch (e) {
     const error = e instanceof Error ? e : new Error(String(e));
     message.error(t("chat.attachments.uploadFailed"));

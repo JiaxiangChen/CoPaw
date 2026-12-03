@@ -91,7 +91,7 @@ export default function AgentScopeRuntimeRequestCard(props: {
             data: [
               {
                 url: c.file_url,
-                name: c.file_name || c.fileName,
+                name: c.filename || c.file_name || c.fileName,
                 size: c.file_size,
               },
             ],
@@ -99,7 +99,7 @@ export default function AgentScopeRuntimeRequestCard(props: {
         } else {
           fileCard.data.push({
             url: c.file_url,
-            name: c.file_name || c.fileName,
+            name: c.filename || c.file_name || c.fileName,
             size: c.file_size,
           });
         }

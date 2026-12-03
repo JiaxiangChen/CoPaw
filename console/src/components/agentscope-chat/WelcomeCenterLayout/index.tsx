@@ -384,6 +384,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
                 ? {
                     ...f,
                     status: "done" as const,
+                    name: res.file_name,
                     percent: 100,
                     response: { url: chatApi.filePreviewUrl(res.url) },
                   }

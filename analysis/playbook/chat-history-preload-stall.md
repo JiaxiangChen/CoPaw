@@ -1,7 +1,9 @@
 # 聊天历史首次触顶不继续加载：触发状态与分页衔接
 
+> 本文记录 2026-10-19 的排查过程，修复已落地。『基线问题结论』至『修复方向』各节描述修复前实现，不能用于判断当前行为；当前行为以『已实施的修复与回归入口』和『短会话首屏结束状态』为准。
+
 分析日期：2026-10-19。代码基线：`49de0401196c9770184a4803f6097d97f6d56ff6`。
-GitNexus 绑定 `/Users/shixiangyi/code/Swe`（CoPaw），索引提交与当前 HEAD 一致。
+GitNexus 绑定仓库根（CoPaw），索引提交与当前 HEAD 一致。
 
 ## 基线问题结论与证据范围
 
@@ -122,14 +124,14 @@ pnpm test:run \
 
 第 4 项只说明缺少直接的状态变化补检查。浏览器存在 ResizeObserver 时，重新 observe 的初始通知可能补偿，
 不能将此项单独视为现场根因。测试使用受控 DOM 几何，不等同于已在用户浏览器完成端到端复现。
-临时测试已移出源码，保留在 `/private/tmp/history-preload-diagnostic.test.tsx` 供本次会话复查。
+当时的临时诊断测试未纳入仓库，现已不可用；复现请按『现场判别方法』自行记录。
 
 ## 现场判别方法
 
 应在第一轮上滑就记录以下值，区分“未触发”“本地展开”“请求中”“响应后未继续”：
 
 - `scrollTop/clientHeight/scrollHeight` 与计算出的顶部距离；
-- `wasNearStartRef/requestingRef/disabled`；
+- `isAdvancing/limitReached/disabled` 与 Hook 入参中的 `resetKey`、`isRestoringAnchor`、`isAnchorRecoveryPending`；
 - `visibleHistoryCount/historicalMessageCount/hasHiddenLocalHistory`；
 - `historyLoadState/historyCursorRef/has_more`；
 - `/chats/{chat_id}/history` 的首次请求时点与结果。

@@ -196,6 +196,7 @@ class Workspace:
         self._starting = False
         self._manager = None  # Reference to MultiAgentManager
         self._task_tracker = TaskTracker()
+        self.reset_runtime = None
         self._answer_turn_coordinator: AnswerTurnCoordinator | None = None
 
         # Register all services
@@ -204,6 +205,10 @@ class Workspace:
         logger.debug(
             f"Created Workspace: {agent_id} at {self.workspace_dir}",
         )
+
+    def bind_reset_admission(self, runtime) -> None:
+        self.reset_runtime = runtime
+        self._task_tracker.reset_runtime = runtime
 
     # Service access via properties (delegates to ServiceManager)
     @property
@@ -422,6 +427,11 @@ class Workspace:
                         ws._continuous_governance_service
                     ),
                 },
+                post_init=lambda ws, cron: setattr(
+                    cron,
+                    "reset_runtime",
+                    ws.reset_runtime,
+                ),
                 start_method="start",
                 stop_method="stop",
                 priority=40,

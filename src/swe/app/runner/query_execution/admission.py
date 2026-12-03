@@ -65,6 +65,10 @@ async def stream_admission(
                 user_id=user_id,
                 query=query,
             )
+            from ..chat_index import begin_capture
+
+            if not is_command:
+                begin_capture(session_execution, request)
             turn_id, run_context = await _admit_observed_turn(
                 owner,
                 session_execution,
@@ -73,6 +77,11 @@ async def stream_admission(
                 approval_context,
                 approval_decision,
                 is_command,
+            )
+            from ..chat_index import index_existing_chat
+
+            await index_existing_chat(
+                owner, session_execution, request, session_id, user_id,
             )
             attempt_context = (
                 start_query_attempt(run_context)
@@ -98,6 +107,7 @@ async def stream_admission(
                     run_context,
                     attempt_context,
                     waiting_for_approval=False,
+                    attempt_ref=attempt_context_ref,
                 )
             stream = _stream_admitted_query(
                 owner,
@@ -127,6 +137,7 @@ async def stream_admission(
                             identity,
                             waiting_for_approval=waiting_for_approval,
                             attempt=attempt_context_ref["value"],
+                            clear_attempt=attempt_context_ref["value"] is None,
                         )
                     else:
                         finish_query_run(
@@ -154,6 +165,7 @@ async def _admit_observed_turn(
         or approval_decision == "unresolved"
     ):
         return None, None
+    from ..chat_index import admitted
     candidate_context = prepare_query_run(owner, request, msgs)
     turn_id, is_new_turn, run_context = await admit_user_turn_with_creation(
         session_execution,
@@ -161,6 +173,7 @@ async def _admit_observed_turn(
         request=request,
         observability_context=candidate_context,
     )
+    admitted(session_execution, turn_id, is_new_turn)
     if is_new_turn:
         accept_query_run(run_context)
     if hasattr(session_execution, "observed_turn_id"):

@@ -30,7 +30,8 @@ export interface UseSkillMentionsOptions extends SkillMentionsData {
   onValueChange: (value: string) => void;
 }
 
-const trailingSkillMentionPattern = /(?:^|\s)@([^@]*)$/;
+// An @ inside a word belongs to the query, while whitespace can start a new mention.
+const trailingSkillMentionPattern = /(?:^|\s)@((?:\S|\s(?!@))*)$/;
 
 interface MentionRange {
   end: number;

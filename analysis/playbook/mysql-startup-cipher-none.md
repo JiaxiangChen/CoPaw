@@ -59,12 +59,7 @@ socket、握手、认证和会话初始化，不连接数据库。先设置模�
 | False | 有效 TLSv1.3 三元组 | connect 返回成功 |
 
 这证明末尾 TLS 警告分支的触发条件，不证明生产端认证、TLS 或 SQL 的实际状态。
-临时探针 `/private/tmp/mysql_cipher_probe.py`；复跑命令：
-
-```bash
-venv/bin/python /private/tmp/mysql_cipher_probe.py
-PYTHONPATH=/private/tmp/swe-mysql267 venv/bin/python /private/tmp/mysql_cipher_probe.py
-```
+当时的临时探针未纳入仓库，现已不可用。复现时可直接用 `src/swe/database/config.py` 构造连接并打印 `writer.get_extra_info("cipher")`，或开启驱动 TLS 告警日志。
 
 ## 部署侧核对
 

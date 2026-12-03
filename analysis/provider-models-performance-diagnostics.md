@@ -75,6 +75,10 @@ the endpoint body. This explains both `/api/models` and `/api/models/active`.
 Use the segment fields:
 
 - `ensure_ms` high:
+  - Caveat: `ensure_ms=0` means the storage step was skipped or served
+    from cache, not that it was fast. Storage ensure now runs inside
+    `get_or_create_instance`, so a high `ensure_ms` alone no longer separates
+    storage cost from manager construction.
   - Provider storage existence checks are slow.
   - Provider storage initialization/copy is slow.
   - File lock wait is slow.
@@ -219,34 +223,36 @@ Interpretation:
   - filesystem work during construction (`mkdir`, `glob`, `stat`, small JSON
     reads, `active_model.json`, freshness token recording).
 
-Additional boundary logs were added to locate non-returning segments:
+Current boundary logs and fields (2026-12-03 核对):
 
-- `provider_manager_dependency_start`
-- `provider_storage_ensure_start`
-- `provider_storage_ensure_done`
-- `provider_manager_get_instance_start`
-- `provider_manager_get_instance_done`
-- `provider_manager_instance_cache_miss`
-- `provider_manager_instance_lock_acquired`
-- `provider_manager_instance_create_start`
-- `provider_manager_instance_create_done`
-- `provider_manager_instance_reused_after_lock`
-- `provider_manager_init_start`
-- `provider_manager_init_step_start`
-- `provider_manager_init_step_done`
-- `provider_manager_init_done`
+- `provider_manager_dependency_slow` / `provider_manager_dependency_done`:
+  `total_ms`, `resolve_ms`, `ensure_ms`, `get_instance_ms`,
+  `threadpool_wait_ms`, `cache_hit_before`, and the three tenant ids.
+- `provider_storage_ensure_slow_path_start` / `_done`,
+  `provider_storage_copy_start` / `_done`,
+  `provider_storage_init_lock_start` / `_ready` / `_done`.
+- `provider_manager_instance_cache_miss`,
+  `provider_manager_instance_create_done`.
+- `provider_manager_init_start`, `provider_manager_init_step_start` / `_done`,
+  `provider_manager_init_done`.
+
+Note: when storage ensure is skipped or served from cache, `ensure_ms=0` is
+reported. `0` means "not measured", not "fast". Storage ensure now runs inside
+`get_or_create_instance`, so a high `ensure_ms` no longer proves the storage
+step was the slow part.
 
 ### How To Diagnose The Next Reproduction
 
 For a timed-out `GET /api/models` request, find the last log line for the same
 tenant/source/scope and apply this decision tree.
 
-If the last line is `provider_manager_dependency_start`, the request entered the
-provider dependency but did not finish the first provider storage operation.
-Check whether a subsequent `provider_storage_ensure_start` is missing because
-logging was interrupted or the process terminated.
+If the last line is `provider_manager_dependency` without a following boundary
+log, the request entered the provider dependency but did not finish the first
+provider storage operation. Check whether a subsequent
+`provider_storage_ensure_slow_path_start` is missing because logging was
+interrupted or the process terminated.
 
-If the last line is `provider_storage_ensure_start`, the request is stuck in
+If the last line is `provider_storage_ensure_slow_path_start`, the request is stuck in
 `ProviderManager.ensure_tenant_provider_storage(...)`.
 
 Likely causes:
@@ -266,12 +272,12 @@ Next evidence to collect:
 - any `Waiting for concurrent provider initialization` or
   `Failed to initialize provider config` logs.
 
-If the last line is `provider_storage_ensure_done` or
-`provider_manager_get_instance_start`, the request finished storage ensure and
-is entering `ProviderManager.get_instance(...)`.
+If the last line is `provider_storage_ensure_slow_path_done` or a
+`provider_manager_instance_*` line, the request finished storage ensure and is
+entering `ProviderManager.get_instance(...)`.
 
 If the last line is `provider_manager_instance_cache_miss` and there is no
-`provider_manager_instance_lock_acquired`, the request is waiting on the global
+`provider_manager_init_step_start`, the request is waiting on the global
 `ProviderManager._instances_lock`. This means another request/thread is
 currently constructing a ProviderManager instance. Capture a stack dump from the
 same process to identify the lock holder.
@@ -295,9 +301,8 @@ Look for another thread inside:
 - `Path.stat`
 - `json.load`
 
-If the last line is `provider_manager_instance_lock_acquired` or
-`provider_manager_instance_create_start`, the request acquired the global lock
-and is constructing the manager. The next `provider_manager_init_step_start`
+If the last line is `provider_manager_init_step_start`, the request acquired the
+global lock and is constructing the manager. The next `provider_manager_init_step_start`
 line identifies the current constructor phase.
 
 Constructor phase interpretation:
@@ -330,8 +335,9 @@ Interpret them separately:
 
 - `/api/models` uses `get_provider_manager()` and can block on the manager
   cache/lock/constructor path.
-- `/api/models/active` reads `active_model.json` directly and does not use the
-  `get_provider_manager()` dependency.
+- `/api/models/active` does not use the `get_provider_manager()` dependency, but
+  its handler still calls `ensure_tenant_provider_storage()` synchronously and
+  then reads `active_model.json`; slow storage can block this endpoint too.
 
 If only `/api/models` times out and `/api/models/active` is fast, focus on
 `ProviderManager.get_instance(...)` and manager construction.

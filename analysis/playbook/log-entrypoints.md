@@ -4,15 +4,9 @@
 
 ## 运行时日志主入口
 
-当前运行时日志以进程 `stdout/stderr` 为主入口。默认情况下，运维排查应优先查看容器日志、Supervisor 日志、systemd journal，或直接查看进程标准输出/标准错误。
+当前运行时日志以进程 `stdout/stderr` 为主入口。运维排查应优先查看容器日志、Supervisor 日志、systemd journal，或直接查看进程标准输出/标准错误。
 
-## `WORKING_DIR/swe.log` 条件
-
-`WORKING_DIR/swe.log` 仅在 `SWE_FILE_LOG_ENABLED=true` 时生成并持续写入。未开启该开关时，不应将 `swe.log` 视为稳定日志来源。
-
-## daemon 日志命令行为
-
-`/daemon logs` 与 `swe daemon logs` 仅在文件日志启用时读取 `swe.log`。当 `SWE_FILE_LOG_ENABLED` 未开启时，这两个入口不会返回运行时日志内容，只会提示运维改为检查容器日志、Supervisor 日志、systemd journal 或进程 `stdout/stderr`。
+文件日志（`WORKING_DIR/swe.log`、`SWE_FILE_LOG_ENABLED`）与 `/daemon logs`、`swe daemon logs` 已由 ADR 0007 移除，不要再作为排查入口；旧现场若仍看到这些名称，说明运行的是旧镜像。
 
 ## Hook telemetry
 
@@ -32,9 +26,9 @@ Hook 机制的埋点以运行时日志为入口，不写入 `swe_tracing_spans`�
 
 日志采集下游应以注册和诊断事件续租实例状态，租约为 75 分钟；注销事件立即将实例置为无效。诊断流水保留 30 天。Swe 本身不直接写诊断数据库，也不负责 Kafka 消费。
 
-## 独立 Agent 可观测（设计中）
+## 独立 Agent 可观测
 
-独立 Agent 可观测尚未实施。其设计使用专用logger向stdout输出受限单行JSON，与现有Tracing、Hook telemetry、Runtime Diagnostic分别独立；不得把这些日志的trace_id视为新Run/Attempt身份。排查设计中的数据缺口时，区分未入库/未投影、父节点尚未加载、确实缺失以及NAS正文未保存；缺少事件不能判定业务失败。入口见[实施设计](../../docs/superpowers/specs/2026-11-15-independent-agent-observability-design.md)第10节和[Trace视图对照](../../.scratch/agent-observability/trace-view-review.md)。
+独立 Agent 可观测事件在 stdout 中以固定前缀 `AGENTOBS `（末尾一个空格）开头，后接单行 JSON。采集器解开容器日志封装后按 `^AGENTOBS ` 过滤，移除前缀并把 JSON 写入 `swe_agentobs_inbox.payload_text`。执行链路使用 `obs_run_id` 和 `obs_attempt_id` 定位。排查时分别核对入库状态、父节点关联和 NAS 正文保存状态。部署和恢复步骤见[正文证据运维](../../docs/deployment/agent-observability-operations.md)。
 
 ## query error dump
 
