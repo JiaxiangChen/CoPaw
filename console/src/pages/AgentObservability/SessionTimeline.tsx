@@ -161,9 +161,17 @@ function TimelineView({
   const agentId = tenantId ? params.get("agent_id") || "" : "";
   const [page, setPage] = useState<TurnPage | null>(null);
   const focusedTurn = useRef<HTMLLIElement>(null);
-  const [unlinkedOpen, setUnlinkedOpen] = useState(false);
+  const unlinkedFocus = params.get("unlinked_focus");
+  const focusedUnlinked = useRef<HTMLLIElement>(null);
+  const [unlinkedOpen, setUnlinkedOpen] = useState(Boolean(unlinkedFocus));
   const [unlinked, setUnlinked] = useState<UnlinkedRuns | null>(null);
-  const [unlinkedCursor, setUnlinkedCursor] = useState("");
+  const [unlinkedCursor, setUnlinkedCursor] = useState(
+    params.get("unlinked_cursor") || "",
+  );
+  useEffect(() => {
+    if (unlinked && unlinkedFocus)
+      focusedUnlinked.current?.scrollIntoView?.({ block: "nearest" });
+  }, [unlinked, unlinkedFocus]);
   const [unlinkedLoading, setUnlinkedLoading] = useState(false);
   const [unlinkedError, setUnlinkedError] = useState(false);
   const [unlinkedRetry, setUnlinkedRetry] = useState(0);
@@ -269,8 +277,10 @@ function TimelineView({
   const updateQuery = (next: URLSearchParams) => {
     if (tenantId) next.set("tenant_id", tenantId);
     if (agentId) next.set("agent_id", agentId);
-    if (params.has("list_search"))
-      next.set("list_search", params.get("list_search") || "");
+    for (const key of ["list_search", "list_focus"]) {
+      const value = params.get(key);
+      if (value) next.set(key, value);
+    }
     navigate({
       pathname: `/agent-observability/sessions/${encodeURIComponent(chatId)}`,
       search: next.toString(),
@@ -283,9 +293,18 @@ function TimelineView({
     next.set("focus", questionId);
     updateQuery(next);
   };
+  const timelineReturn = (key: "focus" | "unlinked_focus", id: string) => {
+    const backQuery = new URLSearchParams(location.search);
+    backQuery.set(key, id);
+    if (key === "unlinked_focus" && unlinkedCursor)
+      backQuery.set("unlinked_cursor", unlinkedCursor);
+    else backQuery.delete("unlinked_cursor");
+    if (key === "focus") backQuery.delete("unlinked_focus");
+    return { timelineReturn: location.pathname + "?" + backQuery };
+  };
   const back = (
     <Link
-      state={{ preventAutoOpen: true }}
+      state={{ preventAutoOpen: true, sessionFocus: params.get("list_focus") }}
       to={`/agent-observability/sessions${
         params.get("list_search") || embedded
       }`}
@@ -480,17 +499,13 @@ function TimelineView({
                       span: node.span_id,
                     });
                     if (embedded) query.set("hideMenu", "true");
-                    const backQuery = new URLSearchParams(location.search);
-                    backQuery.set("focus", turn.question_id);
                     return (
                       <p key={`${node.obs_run_id}-${node.span_id}`}>
                         <Link
                           to={`/agent-observability/runs/${encodeURIComponent(
                             node.obs_run_id,
                           )}?${query}`}
-                          state={{
-                            timelineReturn: `${location.pathname}?${backQuery}`,
-                          }}
+                          state={timelineReturn("focus", turn.question_id)}
                         >
                           {ANOMALY_LABEL[node.kind] || node.kind} · {node.name}
                           {node.duration_us != null &&
@@ -507,9 +522,7 @@ function TimelineView({
                         <Link
                           key={run.obs_run_id}
                           className={styles.runLink}
-                          state={{
-                            timelineReturn: `${location.pathname}${location.search}`,
-                          }}
+                          state={timelineReturn("focus", turn.question_id)}
                           to={`/agent-observability/runs/${encodeURIComponent(
                             run.obs_run_id,
                           )}${embedded}`}
@@ -601,9 +614,17 @@ function TimelineView({
               </p>
               <ul>
                 {unlinked?.items.map((run) => (
-                  <li key={run.obs_run_id}>
+                  <li
+                    key={run.obs_run_id}
+                    ref={
+                      run.obs_run_id === unlinkedFocus
+                        ? focusedUnlinked
+                        : undefined
+                    }
+                  >
                     <Link
                       className={styles.runLink}
+                      state={timelineReturn("unlinked_focus", run.obs_run_id)}
                       to={`/agent-observability/runs/${encodeURIComponent(
                         run.obs_run_id,
                       )}${embedded}`}

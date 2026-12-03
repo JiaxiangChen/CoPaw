@@ -369,7 +369,12 @@ it("shows terminal observations separately from the business result", async () =
     items: [
       { ...turn, observation_status: "terminal_unobserved" },
       { ...turn, question_id: "q2", order: 1, observation_status: "partial" },
-      { ...turn, question_id: "q3", order: 2, observation_status: "projection_pending" },
+      {
+        ...turn,
+        question_id: "q3",
+        order: 2,
+        observation_status: "projection_pending",
+      },
     ],
   });
   mount();
@@ -377,4 +382,15 @@ it("shows terminal observations separately from the business result", async () =
   expect(screen.getByText("部分记录")).toBeInTheDocument();
   expect(screen.getByText("等待投影")).toBeInTheDocument();
   expect(screen.getAllByText("成功")).toHaveLength(3);
+});
+
+it("returns from a regular Run to its turn on the same page", async () => {
+  mockApi();
+  mount(
+    "/agent-observability/sessions/chat-1?cursor=next&anomaly=true&hideMenu=true",
+  );
+  fireEvent.click(await screen.findByRole("link", { name: /run-1/ }));
+  const returned = await screen.findByText(/focus=q1/);
+  expect(returned).toHaveTextContent("cursor=next");
+  expect(returned).toHaveTextContent("anomaly=true");
 });

@@ -336,3 +336,44 @@ it("keeps unsubmitted filter drafts when observation filter changes", async () =
     expect.stringContaining("agent_id=agent-x"),
   );
 });
+
+it("drops the old Source cursor before fetching under the new Source", async () => {
+  let resolveOld!: (value: unknown) => void;
+  request.mockImplementation((path: string) => {
+    if (path.endsWith("/tenants")) return Promise.resolve({ items: [] });
+    if (state.source === "source-a")
+      return new Promise((resolve) => {
+        resolveOld = resolve;
+      });
+    expect(path).not.toContain("cursor=");
+    return Promise.resolve({
+      items: [{ ...session, title: "新 Source" }],
+      next_cursor: null,
+    });
+  });
+  function Root() {
+    return (
+      <MemoryRouter
+        initialEntries={[
+          "/agent-observability/sessions?cursor=old&previous=&hideMenu=true",
+        ]}
+      >
+        <Page />
+      </MemoryRouter>
+    );
+  }
+  const view = render(<Root />);
+  await waitFor(() => expect(resolveOld).toBeTypeOf("function"));
+  state.source = "source-b";
+  try {
+    view.rerender(<Root />);
+    expect(await screen.findByText("新 Source")).toBeInTheDocument();
+    resolveOld({ items: [session], next_cursor: null });
+    await waitFor(() =>
+      expect(screen.queryByText(session.title)).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
+  } finally {
+    state.source = "source-a";
+  }
+});
