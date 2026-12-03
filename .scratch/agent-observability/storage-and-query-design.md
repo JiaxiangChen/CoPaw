@@ -118,4 +118,4 @@ start/end可乱序，终态事件携带完整且有界的该操作结束摘要�
 
 ### 终态待投影索引部署
 
-新建观测数据库时使用 [schema-draft.sql](schema-draft.sql) 中的 inbox 定义。已有数据库由 DBA 在对应观测库执行一次 [upgrade-inbox-pending-run.sql](upgrade-inbox-pending-run.sql)，并在目标 MySQL/TDSQL 版本验证生成列和索引后启用。升级前时间线仍可读取，终态显示为未观测。查询以已授权的 Run 为起点，读取有界 inbox 候选并校验完整事件身份。未命中或超过查询范围时保留未观测状态。
+新建观测数据库时使用 [schema-draft.sql](schema-draft.sql) 中的 inbox 定义。已有数据库由 DBA 在对应观测库执行一次 [upgrade-inbox-pending-run.sql](upgrade-inbox-pending-run.sql)，并在目标 MySQL/TDSQL 版本验证普通列、联合索引和采集 INSERT。采集器写入索引键，投影器在处理后清空该键后启用。升级前时间线仍可读取，终态显示为未观测。查询以已授权的 Run 为起点，读取有界 inbox 候选并校验完整事件身份。未命中或超过查询范围时保留未观测状态。

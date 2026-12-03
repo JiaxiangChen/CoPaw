@@ -68,7 +68,7 @@ async def _assert_search_results(client, chat_id):
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not environ.get("SWE_TEST_CONTENT_ES_URL"),
-    reason="requires isolated ES 6.6 with the shared mapping installed",
+    reason="requires an isolated ES platform with the shared template",
 )
 async def test_runner_visible_messages_reach_search_endpoint(
     conversation_test_database,
@@ -90,6 +90,11 @@ async def test_runner_visible_messages_reach_search_endpoint(
         "SWE_CONTENT_ELASTICSEARCH_URL",
         environ["SWE_TEST_CONTENT_ES_URL"],
     )
+    if template := environ.get("SWE_TEST_CONTENT_ES_INDEX_TEMPLATE"):
+        monkeypatch.setenv(
+            "SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE",
+            template,
+        )
     root = _create_agent_workspace(tmp_path, monkeypatch)
     model = _install_deterministic_provider(monkeypatch, streaming=True)
     answer = "Committed teal violin"

@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 import logging
 import os
+import re
 from time import monotonic
 from typing import Any, ClassVar
 
@@ -18,7 +19,7 @@ import httpx
 
 from swe.performance_metrics import METRICS
 
-INDEX_PREFIX = "swe-content-v1-"
+DEFAULT_INDEX_TEMPLATE = "swe-content-v1"
 _MIB = 1024 * 1024
 _BASE_RESERVATION = 1024
 # Account for the retained snapshot, JSON string and HTTP request bytes.
@@ -41,16 +42,16 @@ class _Document:
     kind: ClassVar[str]
 
     @property
-    def path(self) -> str:
+    def document_id(self) -> str:
         digest = sha256()
         for value in self.key:
             encoded = value.encode("utf-8")
             digest.update(len(encoded).to_bytes(4, "big"))
             digest.update(encoded)
-        return f"/{index_for_day(self.index_at)}/_doc/{digest.hexdigest()}"
+        return digest.hexdigest()
 
     @property
-    def index_at(self) -> datetime:
+    def partition_at(self) -> datetime:
         return self.occurred_at
 
     @property
@@ -110,7 +111,7 @@ class ChatDocument(_Document):
     body_limit: ClassVar[int] = 1 * _MIB
 
     @property
-    def index_at(self) -> datetime:
+    def partition_at(self) -> datetime:
         return self.initial_occurred_at or self.occurred_at
 
     @property
@@ -134,10 +135,6 @@ class ChatDocument(_Document):
 
 
 Document = ModelDocument | ChatDocument
-
-
-def index_for_day(occurred_at: datetime) -> str:
-    return f"{INDEX_PREFIX}{occurred_at.astimezone(timezone.utc):%Y.%m.%d}"
 
 
 class ContentUnavailable(RuntimeError):
@@ -276,6 +273,9 @@ class _Write:
         for part in _json_parts(
             {
                 **document.identity,
+                "partition_at": document.partition_at.astimezone(
+                    timezone.utc,
+                ).isoformat(),
                 "occurred_at": document.occurred_at.astimezone(
                     timezone.utc,
                 ).isoformat(),
@@ -298,11 +298,13 @@ class ContentStore:
         self,
         client: httpx.AsyncClient,
         *,
+        index_template: str = DEFAULT_INDEX_TEMPLATE,
         budget_bytes: int = 64 * _MIB,
         chat_reserve_bytes: int = 8 * _MIB,
         timeout: float = 2.0,
     ):
         self._client = client
+        self._document_endpoint = f"/{index_template}/_doc"
         self._budget = budget_bytes
         self._model_budget = budget_bytes - chat_reserve_bytes
         self._timeout = timeout
@@ -316,6 +318,9 @@ class ContentStore:
         self._accepting = False
         self._visibility_probe = None
         self._next_visibility_probe = 0.0
+
+    def _document_path(self, document: Document) -> str:
+        return f"{self._document_endpoint}/{document.document_id}"
 
     async def __aenter__(self) -> "ContentStore":
         self._accepting = True
@@ -402,7 +407,7 @@ class ContentStore:
                 raise asyncio.TimeoutError
             response = await asyncio.wait_for(
                 self._client.put(
-                    document.path,
+                    self._document_path(document),
                     params=document.write_params,
                     content=body,
                     headers={"Content-Type": "application/json"},
@@ -455,7 +460,7 @@ class ContentStore:
                 await asyncio.sleep(0.25)
                 response = await asyncio.wait_for(
                     self._client.get(
-                        document.path,
+                        self._document_path(document),
                         params={"realtime": "false", "_source": "false"},
                     ),
                     max(0, deadline - monotonic()),
@@ -480,6 +485,7 @@ class ContentStore:
         return await search_messages(
             self._client,
             self._timeout,
+            f"{self._document_endpoint}/_search",
             scope,
             user_id,
             query,
@@ -495,7 +501,7 @@ class ContentStore:
         try:
             response = await asyncio.wait_for(
                 self._client.get(
-                    document.path,
+                    self._document_path(document),
                     params={
                         "stored_fields": "model_media_manifest",
                         "_source": "false",
@@ -537,7 +543,7 @@ class ContentStore:
     async def read_model(self, document: ModelDocument) -> dict | None:
         try:
             response = await asyncio.wait_for(
-                self._client.get(document.path),
+                self._client.get(self._document_path(document)),
                 self._timeout,
             )
             body = response.json()
@@ -570,13 +576,7 @@ def _model_identity_digest(document: ModelDocument) -> str:
 
 
 def _is_missing(body: Any) -> bool:
-    if not isinstance(body, dict):
-        return False
-    error = body.get("error")
-    return body.get("found") is False or (
-        isinstance(error, dict)
-        and error.get("type") == "index_not_found_exception"
-    )
+    return isinstance(body, dict) and body.get("found") is False
 
 
 _content_store: ContentStore | None = None
@@ -600,6 +600,15 @@ async def start_content_store() -> ContentStore | None:
     if parsed_url.scheme not in ("http", "https") or not parsed_url.host:
         logger.warning("Invalid SWE_CONTENT_ELASTICSEARCH_URL")
         return None
+    index_template = os.getenv(
+        "SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE",
+        DEFAULT_INDEX_TEMPLATE,
+    )
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", index_template) or (
+        index_template in {".", "..", "_all"}
+    ):
+        logger.warning("Invalid SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE")
+        return None
     username = os.getenv("SWE_CONTENT_ELASTICSEARCH_USERNAME")
     auth = (
         None
@@ -616,7 +625,10 @@ async def start_content_store() -> ContentStore | None:
         follow_redirects=False,
         trust_env=False,
     )
-    _content_store = await ContentStore(client).__aenter__()
+    _content_store = await ContentStore(
+        client,
+        index_template=index_template,
+    ).__aenter__()
     return _content_store
 
 

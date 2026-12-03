@@ -28,7 +28,7 @@ Priority: P0
 
 ## Answer
 
-已实现独立 `SWE_AGENTOBS_DB_*` 配置、五表只读 readiness（校验关键列与索引定义）、READ COMMITTED 有界 inbox projector、白名单与 DDL 字段约束、幂等事件及Run/Attempt/Span投影、授权查询 API、签名稳定游标、Console Run 列表和生命周期连接关闭。子代理完成两轮只读代码检视，发现问题均已修复。
+已实现观测池复用 `SWE_DB_*`、五表只读 readiness（校验关键列与索引定义）、READ COMMITTED 有界 inbox projector、白名单与 DDL 字段约束、幂等事件及Run/Attempt/Span投影、授权查询 API、签名稳定游标、Console Run 列表和生命周期连接关闭。子代理完成两轮只读代码检视，发现问题均已修复。
 
 代码验证：`venv/bin/python -m pytest tests/unit/observability -q`（23 passed）；`tests/integrated/observability/test_mysql_pipeline.py` 在远端 MySQL 8.0.46 测试库通过；相邻后端回归（35 passed）；Console TypeScript、ESLint、4 项 Vitest 与生产 build 通过。Build 有既有 Rollup chunk/circular-dependency 体积警告。
 

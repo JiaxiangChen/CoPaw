@@ -23,24 +23,6 @@ from .models import ObservabilityContext, Scope
 _OBSERVABILITY = Observability()
 
 
-def _trusted_workspace_binding(owner):
-    from pathlib import Path
-    from ..app.conversation_storage.runtime import storage_authority
-
-    workspace_dir = getattr(owner, "workspace_dir", None)
-    if workspace_dir is None:
-        return None
-    try:
-        # Evidence capture compares this configured path to the canonical root
-        # validated by background registration. Never resolve NAS on this path.
-        return (
-            str(Path(workspace_dir).expanduser().absolute()),
-            storage_authority(),
-        )
-    except (OSError, RuntimeError, ValueError):
-        return None
-
-
 _APPROVAL_RESOLUTION_OBSERVER: ContextVar[
     Callable[[ObservabilityContext | None, str, bool], None] | None
 ] = ContextVar("agentobs_approval_resolution_observer", default=None)
@@ -120,9 +102,7 @@ def prepare_query_run(
             business_ref=business_ref,
         )
         if context is not None:
-            context = context.with_updates(
-                workspace_binding=_trusted_workspace_binding(owner),
-            )
+            context = context.with_updates()
         return context
     except Exception:
         return None
@@ -225,9 +205,7 @@ def restore_approval_context(
         )
         if actual_scope != carrier_scope:
             return None
-        return context.with_updates(
-            workspace_binding=_trusted_workspace_binding(owner),
-        )
+        return context.with_updates()
     except Exception:
         return None
 

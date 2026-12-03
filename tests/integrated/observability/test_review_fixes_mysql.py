@@ -534,7 +534,7 @@ async def test_real_sql_row_rejection_rolls_back_failed_event_only(
     ):
         if event["event_id"] == failed_id:
             await session.execute(
-                "INSERT INTO swe_agentobs_inbox (processing_state) VALUES (42)",
+                "INSERT INTO swe_agentobs_inbox (processing_state) VALUES (NULL)",
             )
         await original(session, event, metadata, dirty)
 
@@ -549,7 +549,7 @@ async def test_real_sql_row_rejection_rolls_back_failed_event_only(
     states = [await harness.inbox_state(ingest_id) for ingest_id in ids]
     assert [state["processing_state"] for state in states] == [1, 2, 2, 1]
     assert states[1]["reason_code"] == "field_too_long"
-    assert states[2]["reason_code"] == "projection_sql_error:3819"
+    assert states[2]["reason_code"] == "projection_sql_error:1048"
     async with harness.connection.acquire() as session:
         row = await session.fetch_one(
             "SELECT event_id FROM swe_agentobs_events WHERE event_id=%s",
