@@ -8,11 +8,5 @@ export type FilePreviewDrawerProps = Omit<
 >;
 
 export default function FilePreviewDrawer(props: FilePreviewDrawerProps) {
-  return (
-    <FilePreviewModal
-      {...props}
-      presentation="drawer"
-      enableAnnotations={false}
-    />
-  );
+  return <FilePreviewModal {...props} presentation="drawer" />;
 }

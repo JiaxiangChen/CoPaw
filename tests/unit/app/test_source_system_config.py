@@ -55,6 +55,7 @@ from swe.app.source_system_config.store import (
 DEFAULT_EXPECTED_SOURCE_CONFIG = {
     "feature_switches": {
         "chat_task_progress_enabled": True,
+        "chat_reply_browser_notifications_enabled": False,
         "database_access_guard_enabled": True,
         "normal_mode_plan_interaction_tools_enabled": False,
         "subagent_expert_discovery_enabled": False,
@@ -173,11 +174,8 @@ class TestSourceSystemConfigModels:
         assert config.merged_with_defaults().as_dict() == {
             **DEFAULT_EXPECTED_SOURCE_CONFIG,
             "feature_switches": {
+                **DEFAULT_EXPECTED_SOURCE_CONFIG["feature_switches"],
                 "chat_task_progress_enabled": False,
-                "database_access_guard_enabled": True,
-                "normal_mode_plan_interaction_tools_enabled": False,
-                "subagent_expert_discovery_enabled": False,
-                "expert_as_main_enabled": False,
             },
             "provider_policy": {"default_model": "qwen-max"},
         }
@@ -477,6 +475,19 @@ def test_expert_main_defaults_off():
     assert defaults["feature_switches"]["expert_as_main_enabled"] is False
     assert is_expert_as_main_enabled(None) is False
     assert is_expert_as_main_enabled({}) is False
+
+
+def test_chat_reply_browser_notifications_remain_opt_in():
+    switch_key = "chat_reply_browser_notifications_enabled"
+    config = SourceSystemConfig.model_validate(
+        {"feature_switches": {switch_key: True}},
+    )
+
+    assert config.as_dict()["feature_switches"][switch_key] is True
+    assert (
+        config.merged_with_defaults().as_dict()["feature_switches"][switch_key]
+        is True
+    )
 
 
 @pytest.mark.parametrize(
