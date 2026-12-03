@@ -43,18 +43,19 @@ async def _workspace_for_run(request: Request, run: dict[str, Any]):
     from ..app.conversation_storage.runtime import resolved_scope
     from ..app.runner.api import get_workspace
     from ..config.context import resolve_runtime_tenant_id, tenant_context
-    from .identity import same_tenant_scope
+    from .identity import logical_run_tenant, same_tenant_scope
 
     source = _population_identity(run.get("source_key"))
     tenant = _population_identity(run.get("tenant_key"))
     agent = _population_identity(run.get("agent_key"))
     if source not in _authorized_sources(request, None) or not tenant or not agent:
         raise HTTPException(status_code=404, detail="Not found")
+    logical_tenant = logical_run_tenant(tenant, source)
     if same_tenant_scope(tenant, _request_tenant_id(request), source):
         return await get_workspace(request, agent_id=agent)
-    with tenant_context(tenant_id=tenant, source_id=source):
+    with tenant_context(tenant_id=logical_tenant, source_id=source):
         workspace = await request.app.state.multi_agent_manager.get_agent(
-            agent, tenant_id=resolve_runtime_tenant_id(tenant, source),
+            agent, tenant_id=resolve_runtime_tenant_id(logical_tenant, source),
         )
     scope = resolved_scope(workspace, service_unit_id=service_unit_id())
     if (
@@ -2474,53 +2475,49 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
         raise HTTPException(status_code=404, detail="Not found")
     from ..config.context import tenant_context
 
-    with tenant_context(
-        tenant_id=_population_identity(run.get("tenant_key")),
-        source_id=_population_identity(run.get("source_key")),
-    ):
-        ancestors = await store.list_span_ancestors(
-            run_id=run_id,
-            span_id=span_id,
-            limit=1,
+    ancestors = await store.list_span_ancestors(
+        run_id=run_id,
+        span_id=span_id,
+        limit=1,
+    )
+    spans = ancestors["items"]
+    if not spans or spans[0].get("span_type") != "LLM":
+        raise HTTPException(status_code=404, detail="Not found")
+    span = spans[0]
+
+    def text(value):
+        return value.decode("utf-8") if isinstance(value, bytes) else value
+
+    try:
+        workspace = await _workspace_for_run(request, run)
+        scope = resolved_scope(
+            workspace,
+            service_unit_id=text(run.get("service_unit_key")),
         )
-        spans = ancestors["items"]
-        if not spans or spans[0].get("span_type") != "LLM":
-            raise HTTPException(status_code=404, detail="Not found")
-        span = spans[0]
-
-        def text(value):
-            return value.decode("utf-8") if isinstance(value, bytes) else value
-
-        try:
-            workspace = await _workspace_for_run(request, run)
-            scope = resolved_scope(
-                workspace,
-                service_unit_id=text(run.get("service_unit_key")),
+        if any(
+            getattr(scope, field) != text(run.get(column))
+            for field, column in (
+                ("service_unit_id", "service_unit_key"),
+                ("source_id", "source_key"),
+                ("agent_id", "agent_key"),
             )
-            if any(
-                getattr(scope, field) != text(run.get(column))
-                for field, column in (
-                    ("service_unit_id", "service_unit_key"),
-                    ("source_id", "source_key"),
-                    ("agent_id", "agent_key"),
-                )
-            ) or not same_tenant_scope(
-                scope.tenant_id,
-                text(run.get("tenant_key")),
-                scope.source_id,
-            ):
-                raise KeyError("scope mismatch")
-            chat_id = text(run.get("chat_key"))
-            session_id = text(run.get("session_key"))
-            chat = await _authorized_model_chat(
-                request,
-                workspace,
-                chat_id,
-                session_id,
-            )
-            owner = chat.user_id
-        except Exception as exc:
-            raise HTTPException(status_code=404, detail="Not found") from exc
+        ) or not same_tenant_scope(
+            scope.tenant_id,
+            text(run.get("tenant_key")),
+            scope.source_id,
+        ):
+            raise KeyError("scope mismatch")
+        chat_id = text(run.get("chat_key"))
+        session_id = text(run.get("session_key"))
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    with tenant_context(
+        tenant_id=scope.tenant_id,
+        source_id=scope.source_id,
+        workspace_dir=getattr(workspace, "workspace_dir", None),
+    ):
+        chat = await _authorized_model_chat(request, workspace, chat_id, session_id)
+        owner = chat.user_id
         started_at = _population_time(span.get("started_at"))
         if started_at is None or not span.get("attempt_id"):
             raise HTTPException(status_code=404, detail="Not found")

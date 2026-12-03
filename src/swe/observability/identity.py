@@ -23,6 +23,25 @@ def service_unit_id() -> str:
     return DEFAULT_SERVICE_UNIT
 
 
+def logical_run_tenant(tenant: str, source: str) -> str:
+    """Normalize stored tenant identities before binding a tenant context."""
+    from ..config.context import decode_scope_id, is_valid_identity_value
+
+    if tenant.startswith("default_"):
+        if tenant != f"default_{source}":
+            raise ValueError("Invalid Run tenant scope")
+        return "default"
+    try:
+        logical, encoded_source = decode_scope_id(tenant)
+    except (ValueError, UnicodeError):
+        if tenant.startswith("scope.v1.") or not is_valid_identity_value(tenant):
+            raise ValueError("Invalid Run tenant") from None
+        return tenant
+    if encoded_source != source or not is_valid_identity_value(logical):
+        raise ValueError("Invalid Run tenant scope")
+    return logical
+
+
 def tenant_scope_aliases(tenant: str, source: str) -> set[str]:
     """Return the stored forms of a logical tenant within a Source."""
     from ..config.context import resolve_runtime_tenant_id
