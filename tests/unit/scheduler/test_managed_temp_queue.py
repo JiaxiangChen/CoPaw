@@ -88,6 +88,153 @@ async def test_single_push_of_fresh_task_does_not_read_retry_policy(target):
     assert response.json()["outcome"] == "enqueued"
 
 
+@pytest.mark.asyncio
+async def test_push_job_allows_owner_and_checks_task_access(target):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from scheduler.app.routers import temp_queue as api
+
+    db, caller, key = target
+    app = FastAPI()
+    app.state.managed_cron_worker = SimpleNamespace(retry_overrides=None)
+    app.dependency_overrides[api.management_database] = lambda: db
+    app.include_router(api.router, prefix="/api")
+    url = f"/api/scheduler/cron/temp-queue/jobs/{key[-1]}/push"
+    headers = {
+        "X-User-Id": caller.actor_id,
+        "X-Source-Id": caller.source_id,
+    }
+    body = {"request_id": "owner-push", "expected_definition_version": 1}
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        owner = await client.post(url, headers=headers, json=body)
+        assert owner.status_code == 200
+        assert owner.json()["outcome"] == "enqueued"
+        unauthorized = await client.post(
+            url,
+            headers={
+                **headers,
+                "X-User-Id": "other-user",
+                "X-Tenant-Id": caller.tenant_id,
+            },
+            json=body,
+        )
+        assert unauthorized.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_push_job_uses_run_request_and_child_identity(
+    target,
+    execution_setup,
+    monkeypatch,
+):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from scheduler.app.routers import temp_queue as api
+    from scheduler.app.services.cron.managed import temp_queue as queue
+    from scheduler.app.services.cron.managed.dependency_gate import (
+        DependencyAdmission,
+    )
+
+    db, _, parent = target
+    _, caller, management = execution_setup
+    child_owner = replace(
+        caller,
+        tenant_id="child-owner",
+        actor_id="child-owner",
+    )
+    child = await management.create(child_owner, create_payload("child"))
+    db.conn.execute(
+        "UPDATE swe_cron_jobs_v2 SET parent_tenant_id=?, parent_source_id=?, "
+        "parent_agent_id=?, parent_job_id=? WHERE job_id=?",
+        (*parent, child["job_id"]),
+    )
+
+    async def blocked(_db, definition):
+        assert definition["job_id"] == child["job_id"]
+        return DependencyAdmission(configured=True, ready=False)
+
+    monkeypatch.setattr(queue, "check_job_dependencies", blocked)
+    app = FastAPI()
+    app.state.managed_cron_worker = SimpleNamespace(retry_overrides=None)
+    app.dependency_overrides[api.management_database] = lambda: db
+    app.include_router(api.router, prefix="/api")
+    url = f"/api/scheduler/cron/temp-queue/jobs/{child['job_id']}/push"
+    headers = {
+        "X-User-Id": caller.actor_id,
+        "X-Tenant-Id": child_owner.tenant_id,
+        "X-Source-Id": caller.source_id,
+        "X-Agent-Id": caller.agent_id,
+        "X-User-Role": "manager",
+        "X-B3-Traceid": "child-push-trace",
+    }
+    body = {"request_id": "child-push", "expected_definition_version": 1}
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            url,
+            headers={**headers, "X-User-Role": "user"},
+            json=body,
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"] == "cron_dependency_not_ready"
+        response = await client.post(
+            url,
+            headers=headers,
+            json={"request_id": "stale", "expected_definition_version": 2},
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"] == "cron_definition_version_conflict"
+        forced = {
+            **body,
+            "request_id": "child-push-forced",
+            "ignore_dependencies": True,
+        }
+        response = await client.post(
+            url,
+            headers={**headers, "X-User-Role": "user"},
+            json=forced,
+        )
+        assert response.status_code == 403
+        response = await client.post(url, headers=headers, json=forced)
+        assert response.status_code == 200
+        result = response.json()
+        assert result["outcome"] == "enqueued"
+        replay = await client.post(url, headers=headers, json=forced)
+        assert replay.json() == result
+        conflict = await client.post(
+            url,
+            headers=headers,
+            json={**forced, "expected_definition_version": 2},
+        )
+        assert conflict.status_code == 409
+        assert (
+            conflict.json()["detail"] == "cron_temp_request_content_conflict"
+        )
+        duplicate = await client.post(
+            url,
+            headers=headers,
+            json={**forced, "request_id": "child-push-duplicate"},
+        )
+        assert duplicate.status_code == 200
+        assert duplicate.json()["outcome"] == "dropped"
+        assert duplicate.json()["execution_id"] == result["execution_id"]
+
+    rows = await db.fetch_all(
+        "SELECT tenant_id,job_id,dispatch_meta_json FROM swe_cron_execution_runs",
+    )
+    assert [(row["tenant_id"], row["job_id"]) for row in rows] == [
+        (child_owner.tenant_id, child["job_id"]),
+    ]
+    meta = json.loads(rows[0]["dispatch_meta_json"])
+    assert meta["b3_trace_id"] == "child-push-trace"
+    assert meta["dependency_forced_by"] == caller.actor_id
+
+
 async def _failed_temp_execution(db, caller, key):
     from scheduler.app.services.cron.managed import temp_queue as queue
     from swe.app.crons.managed_results import ExecutionOutcome, ExecutionWriter

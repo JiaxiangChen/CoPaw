@@ -31,6 +31,7 @@ Scheduler 根据请求记录和项序号派生稳定的回执 ID、批次 ID、�
 | --- | --- |
 | `POST /scheduler/cron/temp-queue/push` | 唯一可信外部入口，沿用既定无业务凭证的接入方式。`{request_id, items:[{tenant_id,source_id,agent_id,job_id}]}`。持久受理后返回 `202 {request_id, accepted_at, item_count}`。 |
 | `POST /scheduler/cron/temp-queue/items` | 平台内 manager。`request_id` 加目标四元组，返回单项结果。业务拒绝按现有错误映射返回 `404` 或 `409`，身份字段非法返回 `422`。 |
+| `POST /scheduler/cron/temp-queue/jobs/{job_id}/push` | JSON 请求体、可信网关 Header 和任务权限沿用 Scheduler 的 `POST /scheduler/cron/jobs/{job_id}/run`。从 Header 和 `job_id` 定位目标，校验定义版本及依赖。返回 `200` 和单项入队或丢弃结果，业务拒绝返回 `404` 或 `409`。 |
 | `GET /scheduler/cron/temp-queue/control` | 返回当前渠道的暂停状态与最近清空代号。 |
 | `PUT /scheduler/cron/temp-queue/control` | `{paused: boolean}`，返回已提交的状态。重复设同值幂等。 |
 | `POST /scheduler/cron/temp-queue/clear` | 返回 `202 {clear_generation}`。响应前清空边界已经生效，状态和事件可由后续清扫补齐。 |
