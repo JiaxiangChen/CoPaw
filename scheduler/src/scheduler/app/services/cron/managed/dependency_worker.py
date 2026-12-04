@@ -35,11 +35,36 @@ class DependencyWorker:
         self.limit = limit
         self.clock = clock
 
+    async def expire_due(self) -> int:
+        """收尾已到截止时间的批次，包括仍有探测在途的批次。"""
+        now = self.clock()
+        rows = await self.db.fetch_all(
+            f"SELECT batch_id,source_id,version FROM {BATCHES} WHERE status=%s "
+            "AND deadline_at<=%s ORDER BY deadline_at,batch_id LIMIT %s",
+            (WAITING, now, self.limit),
+        )
+        expired = 0
+        for row in rows:
+            try:
+                expired += await self._finish(
+                    row,
+                    row["version"],
+                    now,
+                    reason=WAIT_TIMEOUT_REASON,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "依赖等待超时收尾失败 batch_id=%s error_type=%s",
+                    row["batch_id"],
+                    type(exc).__name__,
+                )
+        return expired
+
     async def tick(self) -> int:
         now = self.clock()
         rows = await self.db.fetch_all(
             f"SELECT * FROM {BATCHES} WHERE status=%s "
-            "AND (deadline_at<=%s OR next_check_at<=%s) "
+            "AND deadline_at>%s AND next_check_at<=%s "
             "ORDER BY next_check_at,batch_id LIMIT %s",
             (WAITING, now, now, self.limit),
         )
@@ -56,7 +81,6 @@ class DependencyWorker:
         return checked
 
     async def _check(self, row, now) -> int:
-        snapshot = json.loads(row["snapshot_json"])
         deadline = _time(row["deadline_at"])
         version = row["version"]
         if now >= deadline:
@@ -67,6 +91,7 @@ class DependencyWorker:
                 reason=WAIT_TIMEOUT_REASON,
             )
 
+        snapshot = json.loads(row["snapshot_json"])
         # 探测中用 next_check_at 保留崩溃恢复时间，完成后再设置正常检查周期。
         claimed = await self.db.execute(
             f"UPDATE {BATCHES} SET next_check_at=%s,updated_at=%s,version=version+1 "

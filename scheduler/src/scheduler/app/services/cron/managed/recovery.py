@@ -109,6 +109,10 @@ class ManagedRecoveryWorker:
                     "dependency_cleanup",
                     self.dependency_cleanup.tick,
                 ),
+                self._isolated(
+                    "dependency_timeouts",
+                    self.dependencies.expire_due,
+                ),
                 self._isolated("dependencies", self.dependencies.tick),
                 self._isolated("dispatched", self._dispatch),
                 self._isolated("direct_dispatched", self._dispatch_direct),
@@ -326,6 +330,7 @@ class ManagedRecoveryWorker:
             self._modes,
             self._cleanup,
             self.dependency_cleanup.tick,
+            self.dependencies.expire_due,
             self.dependencies.tick,
             self._dispatch,
             self._dispatch_direct,

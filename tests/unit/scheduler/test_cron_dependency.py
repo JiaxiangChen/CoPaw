@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Scheduler 依赖配置校验与等待批次重查的单元测试。"""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,8 @@ from scheduler.app.services.cron.managed.dependency_worker import (
     DependencyWorker,
 )
 from scheduler.app.services.cron.managed.identity import CallerIdentity
+from scheduler.app.services.cron.managed.recovery import ManagedRecoveryWorker
+from scheduler.app.services.cron.managed.storage import insert
 from tests.unit.scheduler.test_managed_cron_callbacks import (
     body,
     callback_setup,
@@ -162,7 +165,7 @@ async def test_worker_exhausts_after_deadline():
     row = _waiting_row(deadline_at=_utcnow() - timedelta(minutes=1))
     db = _FakeDB([row])
     worker = DependencyWorker(db)
-    assert await worker.tick() == 1
+    assert await worker.expire_due() == 1
     sqls = [call[1] for call in db.calls if call[0] == "execute"]
     assert any("status='skipped'" in sql for sql in sqls)
     assert any("UPDATE swe_cron_batch_dependencies" in sql for sql in sqls)
@@ -170,6 +173,83 @@ async def test_worker_exhausts_after_deadline():
         "UPDATE swe_cron_execution_runs" in sql and "status='skipped'" in sql
         for sql in sqls
     )
+
+
+async def test_slow_probe_does_not_delay_batch_expiry(
+    callback_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed import dependency_worker
+
+    db, caller, management = callback_setup
+    parent = await create_source(callback_setup, "batch_enabled")
+    now = _utcnow()
+    deadline = now + timedelta(minutes=1)
+    for batch_id, next_check in (("slow", now), ("other", deadline)):
+        await insert(
+            db,
+            "swe_cron_batch_dependencies",
+            _waiting_row(
+                batch_id=batch_id,
+                tenant_id=caller.tenant_id,
+                source_id=caller.source_id,
+                parent_job_id=parent["job_id"],
+                next_check_at=next_check,
+                deadline_at=deadline,
+            ),
+        )
+
+    entered, release, stop = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow_probe(*_args, batch_id, **_kwargs):
+        assert batch_id == "slow"
+        entered.set()
+        await release.wait()
+        return [{"dependency_id": "dep_1", "ready": True}]
+
+    monkeypatch.setattr(
+        dependency_worker,
+        "probe_frozen_dependencies",
+        slow_probe,
+    )
+    runtime = ManagedRecoveryWorker(
+        db,
+        management.resources,
+        management.platform,
+        AsyncMock(),
+    )
+    runtime.dependencies.clock = lambda: now
+
+    async def batch_states():
+        return await db.fetch_all(
+            "SELECT batch_id,status,last_reason,version "
+            "FROM swe_cron_batch_dependencies ORDER BY batch_id",
+        )
+
+    async def wait_for_expiry():
+        while True:
+            states = await batch_states()
+            if all(row["status"] != "waiting" for row in states):
+                return states
+            await asyncio.sleep(0.01)
+
+    task = asyncio.create_task(
+        runtime.run_loop(stop_event=stop, interval_seconds=0.01),
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        now = deadline
+        expired = await asyncio.wait_for(wait_for_expiry(), 2)
+        assert [row["status"] for row in expired] == ["exhausted", "exhausted"]
+        assert {row["last_reason"] for row in expired} == {
+            "cron_dependency_wait_timeout",
+        }
+    finally:
+        stop.set()
+        release.set()
+        await asyncio.wait_for(task, 2)
+
+    assert await batch_states() == expired
 
 
 async def test_worker_cancels_disabled_job():
