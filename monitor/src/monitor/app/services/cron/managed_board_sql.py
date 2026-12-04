@@ -73,6 +73,8 @@ LEFT JOIN swe_cron_job_states ps ON {identity_join('c', 'ps')}
 """
 BATCH_FROM = (
     "FROM board_receipts c "
+    "LEFT JOIN swe_cron_batch_dependencies bd ON c.batch_id=bd.batch_id COLLATE utf8mb4_bin "
+    "AND c.source_id=bd.source_id COLLATE utf8mb4_bin "
     f"LEFT JOIN {MEMBERS} m ON c.batch_id=m.batch_id AND c.source_id=m.source_id AND c.source_id COLLATE utf8mb4_bin=m.source_id "
     f"LEFT JOIN {RUNS} r ON m.current_execution_id=r.execution_id AND {identity_join('m', 'r')} "
     f"LEFT JOIN swe_cron_jobs_v2 d ON {identity_join('m', 'd')} "
@@ -96,6 +98,9 @@ MAX(CASE WHEN c.origin='temp_queue' AND r.status IN ('queued','dispatch_failed')
 SUM(CASE WHEN r.status='cancelled' THEN 1 ELSE 0 END) AS cancelled_count,
 MAX(c.batch_worker_ratio) AS batch_worker_ratio,
 MAX(c.batch_worker_ratio_editable) AS batch_worker_ratio_editable,
+MAX(bd.status) AS dependency_status,
+MAX(bd.ready_at) AS dependency_ready_at,
+MAX(bd.next_check_at) AS dependency_next_check_at,
 COUNT(m.member_id) AS member_count,
 SUM(CASE WHEN {DONE} THEN 1 ELSE 0 END) AS done_count,
 SUM(CASE WHEN {FAILED} THEN 1 ELSE 0 END) AS failed_count,
@@ -223,12 +228,23 @@ def aggregate_query(where):
     return f"{_aggregate_ctes(where)} SELECT * FROM board_batches"
 
 
-def batch_list_filter(filtered, has_members, *, include_unavailable=False):
+def batch_list_filter(
+    filtered,
+    has_members,
+    *,
+    include_unavailable=False,
+    dependency_status=None,
+):
     conditions = ["status=%s"] if filtered else []
     if has_members is not None:
         conditions.append(
             "member_count>0" if has_members else "member_count=0",
         )
+    if dependency_status == "none":
+        conditions.append("dependency_status IS NULL")
+    elif dependency_status in {"waiting", "ready", "exhausted"}:
+        # 枚举白名单直接拼接，避免改变统计与分页的参数顺序。
+        conditions.append(f"dependency_status='{dependency_status}'")
     if not conditions:
         return ""
     predicate = " AND ".join(conditions)
@@ -237,13 +253,25 @@ def batch_list_filter(filtered, has_members, *, include_unavailable=False):
     return f"WHERE {predicate}"
 
 
-def list_query(where, filtered, has_members=None, *, temporary=False):
+def list_query(
+    where,
+    filtered,
+    has_members=None,
+    *,
+    temporary=False,
+    dependency_status=None,
+):
     stats_filter = batch_list_filter(
         filtered,
         has_members,
         include_unavailable=True,
+        dependency_status=dependency_status,
     )
-    page_filter = batch_list_filter(filtered, has_members)
+    page_filter = batch_list_filter(
+        filtered,
+        has_members,
+        dependency_status=dependency_status,
+    )
     origin = "temp_queue" if temporary else "cron"
     origin_filter = (
         page_filter + " AND " if page_filter else "WHERE "

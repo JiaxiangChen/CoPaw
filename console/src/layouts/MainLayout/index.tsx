@@ -17,6 +17,7 @@ import SessionsPage from "../../pages/Control/Sessions";
 import CronJobsPage from "../../pages/Control/CronJobs";
 import ChannelCronMigration from "../../pages/Control/ChannelCronMigration";
 import SchedulerCronJobsPage from "../../pages/Control/SchedulerCronJobs";
+import TaskDependenciesPage from "../../pages/Control/TaskDependencies";
 import FeaturedCasesPage from "../../pages/Control/FeaturedCases";
 import ScenarioPresetsPage from "../../pages/Control/ScenarioPresets";
 import GreetingPage from "../../pages/Control/Greeting";
@@ -192,6 +193,10 @@ export default function MainLayout() {
               <Route
                 path="/scheduler-cron-jobs"
                 element={<SchedulerCronJobsPage />}
+              />
+              <Route
+                path="/task-dependencies"
+                element={<TaskDependenciesPage />}
               />
               <Route path="/greeting-management" element={<GreetingPage />} />
               <Route

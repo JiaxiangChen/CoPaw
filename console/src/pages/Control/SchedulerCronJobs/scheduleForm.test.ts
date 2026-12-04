@@ -35,6 +35,31 @@ it("round trips an Agent recheck and explicitly clears it when disabled", () => 
   ).toBeNull();
 });
 
+it("clears the last dependency and sends wait settings only for batch jobs", () => {
+  const job = {
+    ...jobWithCron("0 10 * * *"),
+    dependencies: [{ dependency_id: "dep-1", version: 2 }],
+    dependency_poll_interval_seconds: 600,
+    dependency_max_wait_seconds: 1800,
+  };
+  const values = buildManagedCronFormValues(job);
+  expect(buildManagedCronSubmitPayload(values, job)).not.toHaveProperty(
+    "dependency_poll_interval_seconds",
+  );
+  expect(buildManagedCronSubmitPayload(values, job, true)).toMatchObject({
+    dependencies: job.dependencies,
+    dependency_poll_interval_seconds: 600,
+    dependency_max_wait_seconds: 1800,
+  });
+  const cleared = buildManagedCronSubmitPayload(
+    { ...values, dependencies: [] },
+    job,
+    true,
+  );
+  expect(cleared.dependencies).toEqual([]);
+  expect(cleared).not.toHaveProperty("dependency_max_wait_seconds");
+});
+
 it.each([
   ["0 10 * * *", "10:00"],
   ["0 0 * * *", "00:00"],

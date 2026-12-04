@@ -16,6 +16,48 @@ from tests.unit.scheduler.test_managed_cron_distribution import payload
 
 PATH = "/api/scheduler/external/cron/batch/run"
 HEADERS = {"X-User-Id": "alice", "X-Source-Id": "bank"}
+
+
+async def test_external_batch_respects_dependencies_and_audits_force(
+    callback_setup,
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from scheduler.app.services.cron.managed import scheduling
+    from scheduler.app.services.cron.managed.dependency_gate import (
+        DependencyAdmission,
+    )
+
+    db, _, _ = callback_setup
+    parent = await create_source(callback_setup, "batch_enabled")
+    probe = AsyncMock(
+        return_value=DependencyAdmission(configured=True, ready=False),
+    )
+    monkeypatch.setattr(scheduling, "check_dependencies", probe)
+    command = {"jobId": parent["job_id"]}
+    forced = {**command, "ignore_dependencies": True}
+    async with batch_client(db) as client:
+        skipped = await client.post(PATH, json=command, headers=HEADERS)
+        assert skipped.status_code == 409
+        assert skipped.json()["detail"] == "cron_dependency_not_ready"
+        assert (
+            await db.fetch_one("SELECT * FROM swe_cron_execution_runs") is None
+        )
+        denied = await client.post(PATH, json=forced, headers=HEADERS)
+        assert denied.status_code == 403
+        accepted = await client.post(
+            PATH,
+            json=forced,
+            headers={**HEADERS, "X-User-Role": "manager"},
+        )
+        assert accepted.status_code == 202
+        assert accepted.json()["batch_id"]
+        assert accepted.json()["dependency_forced_by"] == "alice"
+        assert accepted.json()["dependency_forced_at"]
+    probe.assert_awaited_once()
+
+
 NOW = datetime(2026, 11, 8, 3, tzinfo=timezone.utc)  # Sunday
 
 

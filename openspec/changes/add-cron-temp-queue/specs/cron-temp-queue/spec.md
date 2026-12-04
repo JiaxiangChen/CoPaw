@@ -27,6 +27,13 @@ Scheduler SHALL 向唯一可信的外部入口提供批量异步推送。返回 
 
 平台内 manager SHALL 能同步提交完整任务身份和 `request_id`，得到入队、丢弃或拒绝结果。同步单条和批量逐项处理 SHALL 使用同一任务级去重规则。Scheduler SHALL 在锁定任务定义后检查同一 `(tenant_id, source_id, agent_id, job_id)` 的未完成工作，再登记单成员临时批。
 
+#### Scenario: 沿用 Scheduler 手动执行的请求格式推送单条任务
+
+- **WHEN** 用户使用与 Scheduler `/jobs/{job_id}/run` 相同的可信网关 Header 和请求体提交单条临时推送
+- **THEN** Scheduler SHALL 用 Header 和路径 `job_id` 定位目标，按手动执行的任务访问权限鉴权，校验 `expected_definition_version`，并默认检查任务依赖
+- **AND** 只有 manager 和 admin SHALL 能用 `ignore_dependencies=true` 强制入队
+- **AND** 同号同内容重放 SHALL 返回原结果，改变任务身份、定义版本或依赖选项 SHALL 返回 `409`
+
 #### Scenario: 推送父任务或分发子任务
 
 - **WHEN** 调用方推送一个有效的父任务或分发子任务

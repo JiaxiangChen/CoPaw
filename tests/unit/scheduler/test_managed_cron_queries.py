@@ -34,7 +34,7 @@ class QueryDatabase:
 
     is_connected = True
 
-    def __init__(self):
+    def __init__(self, *, include_execution_runs=True):
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.create_collation(
@@ -88,6 +88,13 @@ class QueryDatabase:
             );
             """,
         )
+        if include_execution_runs:
+            self.conn.execute(
+                "CREATE TABLE swe_cron_execution_runs ("
+                "execution_id TEXT PRIMARY KEY, tenant_id TEXT, source_id TEXT,"
+                "agent_id TEXT, job_id TEXT, status TEXT, kind TEXT,"
+                "error_code TEXT, created_at TEXT)",
+            )
 
     async def fetch_all(self, query, params=None):
         if self.broken:
@@ -338,6 +345,60 @@ def test_invalid_schedule_is_not_exposed_as_a_successful_empty_preview(
 
 
 PATH = "/api/scheduler/cron/jobs"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "last_run_at,expected_skip",
+    [
+        (None, "2026-11-03T01:03:00+00:00"),
+        ("2026-11-03 01:02:00", "2026-11-03T01:03:00+00:00"),
+        ("2026-11-03 01:03:00", None),
+        ("2026-11-03 01:04:00", None),
+    ],
+)
+async def test_task_views_include_dependency_skip_after_last_run(
+    client,
+    database,
+    last_run_at,
+    expected_skip,
+):
+    database.add(
+        "report",
+        last_status="success" if last_run_at else None,
+        last_run_at=last_run_at,
+    )
+    dependency_error = "cron_dependency_not_ready"
+    date = "2026-11-03"
+    database.conn.executemany(
+        "INSERT INTO swe_cron_execution_runs "
+        "(execution_id,tenant_id,source_id,agent_id,job_id,status,kind,"
+        "error_code,created_at) VALUES (?,'alice',?,'default','report',"
+        "'skipped',?,?,?)",
+        [
+            ("old", "bank", "ordinary", dependency_error, f"{date} 01:01:00"),
+            ("new", "bank", "ordinary", dependency_error, f"{date} 01:03:00"),
+            ("case", "BANK", "ordinary", dependency_error, f"{date} 01:10:00"),
+            (
+                "off",
+                "bank",
+                "ordinary",
+                "cron_job_disabled",
+                f"{date} 01:11:00",
+            ),
+            ("batch", "bank", "batch", dependency_error, f"{date} 01:12:00"),
+        ],
+    )
+    listed = await client.get(PATH, headers=HEADERS)
+    detail = await client.get(f"{PATH}/report", headers=HEADERS)
+    assert listed.status_code == detail.status_code == 200
+    for item in (listed.json()["items"][0], detail.json()):
+        assert item.get("dependency_skipped_at") == expected_skip
+        assert item["state"]["last_run_at"] == last_run_at
+        assert item["state"]["last_status"] == (
+            "success" if last_run_at else None
+        )
+    assert database.writes == 0
 
 
 @pytest.mark.asyncio

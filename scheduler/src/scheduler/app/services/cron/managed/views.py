@@ -198,10 +198,14 @@ def job_view(row: dict, actor_id: str, *, next_times=None) -> dict:
         )
     state["next_run_times"] = next_times
     state["next_run_at"] = next_times[0] if next_times else None
+    skipped_at = _definition_time(row.get("dependency_skipped_at"))
     return {
         "spec": spec,
         "state": state,
         "task": task_view(row, actor_id),
+        "dependency_skipped_at": (
+            skipped_at.isoformat() if skipped_at else None
+        ),
         "management_owner": "scheduler",
         "agent_id": row["agent_id"],
         "definition_version": row["definition_version"],

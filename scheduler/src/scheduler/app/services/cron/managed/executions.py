@@ -53,6 +53,7 @@ class ExecutionRequest:
     dispatch_meta: dict | None = None
     not_before_at: datetime | None = None
     temp_queue_generation: int | None = None
+    dependency_error: str | None = None
 
 
 def execution_summary(row):
@@ -224,6 +225,8 @@ class ExecutionStore:
         existing = await self._manual_pending(tx, key, command)
         if existing is not None:
             return existing, True
+        if command.dependency_error:
+            raise ExecutionConflict(command.dependency_error)
         spec, meta, when = await _snapshot(
             tx,
             current,

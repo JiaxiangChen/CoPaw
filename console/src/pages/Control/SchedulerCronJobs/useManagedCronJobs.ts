@@ -29,6 +29,9 @@ const BATCH_RUN_ERRORS: Record<string, string> = {
   cron_batch_delete_in_progress: "子任务删除中，请在删除处理结束后重试",
   cron_managed_runtime_not_ready: "Scheduler 后台未就绪",
   cron_batch_run_unavailable: "批调度服务暂不可用",
+  cron_dependency_not_ready: "任务依赖尚未就绪",
+  cron_dependency_reference_unavailable: "任务引用的依赖已停用或不可用",
+  cron_batch_manager_required: "需要任务管理权限",
 };
 
 function batchRunMessage(error: unknown): string {
@@ -345,7 +348,7 @@ export function useManagedCronJobs(
           operationId,
         ),
       ),
-    run: (job: ManagedJob, requestId: string) =>
+    run: (job: ManagedJob, requestId: string, ignoreDependencies = false) =>
       runExecution(
         async (ctx) => {
           const result = await schedulerCronApi.run(
@@ -353,15 +356,20 @@ export function useManagedCronJobs(
             job.id,
             job.definition_version,
             requestId,
+            ignoreDependencies,
           );
           return result.execution;
         },
-        { record: setExecution },
+        { record: setExecution, errorMessage: batchRunMessage },
       ),
-    runBatch: (job: ManagedJob) =>
+    runBatch: (job: ManagedJob, ignoreDependencies = false) =>
       runExecution(
         (ctx) =>
-          schedulerCronApi.runBatch(targetManagedContext(ctx, job), job.id),
+          schedulerCronApi.runBatch(
+            targetManagedContext(ctx, job),
+            job.id,
+            ignoreDependencies,
+          ),
         { errorMessage: batchRunMessage },
       ),
     pushTemp: (job: ManagedJob, requestId: string) =>

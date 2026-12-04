@@ -166,6 +166,11 @@ export function createSidebarNavigation(
           icon: <SparkDateLine size={size} />,
         },
         {
+          key: "task-dependencies",
+          label: t("nav.taskDependencies", "任务依赖管理"),
+          icon: <SparkRefreshLine size={size} />,
+        },
+        {
           key: "channels",
           label: t("nav.channels"),
           icon: <SparkWifiLine size={size} />,

@@ -55,6 +55,9 @@ async def cleanup(db, tenant):
         (tenant,),
     )
     for table in (
+        "swe_cron_dependency_checks",
+        "swe_cron_batch_dependencies",
+        "swe_cron_dependencies",
         "swe_cron_managed_dispatch_events",
         "swe_cron_managed_batch_members",
         "swe_cron_managed_trigger_receipts",
@@ -355,15 +358,16 @@ async def test_mysql_broadcast_mode_callback_and_queue_survive_mode_change(
     assert not replay["accepted"]
     assert replay["status"] == "skipped"
     assert "batch_id" not in replay
-    rows = await ManagedWorkQuery(db, 10).rows(
-        running=False,
-        scope={
-            "source_id": SOURCE,
-            "provider_id": "default",
-            "model_id": "default",
-        },
+    members = await db.fetch_all(
+        "SELECT current_execution_id FROM swe_cron_managed_batch_members WHERE batch_id=%s",
+        (accepted["batch_id"],),
     )
-    assert len(rows) == 3, "模式切换不取消已经入队的批工作"
+    rows = await ManagedWorkQuery(db, 10).rows(running=False)
+    expected = {member["current_execution_id"] for member in members}
+    assert len(expected) == 3
+    assert expected <= {
+        row["execution_id"] for row in rows
+    }, "模式切换不取消已经入队的批工作"
 
 
 @pytest.mark.asyncio

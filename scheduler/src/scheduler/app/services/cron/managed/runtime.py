@@ -18,7 +18,11 @@ from .batch_retry_policy import BatchRetryPolicy
 from .capacity import ManagedCapacityGate
 from .dispatcher import ManagedSweExecutionClient
 from .platform import ManagedPlatformClient, platform_config
-from .recovery import MANAGED_RECOVERY_LIMIT_MAX, ManagedRecoveryWorker
+from .recovery import (
+    MANAGED_DISPATCH_BUDGET_DEFAULT,
+    MANAGED_RECOVERY_LIMIT_MAX,
+    ManagedRecoveryWorker,
+)
 from .schema import assert_managed_schema_ready
 from .swe_client import ManagedSweClient
 from .feedback import ManagedCapacityFeedback
@@ -34,6 +38,8 @@ MANAGED_RECOVERY_LIMIT_DEFAULT = 32
 MANAGED_RECOVERY_INTERVAL_ENV = "SCHEDULER_MANAGED_RECOVERY_INTERVAL_SECONDS"
 MANAGED_RECOVERY_INTERVAL_DEFAULT = 2
 MANAGED_RECOVERY_INTERVAL_MAX = 60
+MANAGED_DISPATCH_BUDGET_ENV = "SCHEDULER_MANAGED_DISPATCH_BUDGET_SECONDS"
+MANAGED_DISPATCH_BUDGET_MAX = 60
 
 
 def _bounded_int_env(name, default, maximum):
@@ -74,6 +80,15 @@ def managed_recovery_interval():
     )
 
 
+def managed_dispatch_budget():
+    """每个模型池单轮补派预算，单位为秒。"""
+    return _bounded_int_env(
+        MANAGED_DISPATCH_BUDGET_ENV,
+        MANAGED_DISPATCH_BUDGET_DEFAULT,
+        MANAGED_DISPATCH_BUDGET_MAX,
+    )
+
+
 async def _fetch_batch_retry_overrides():
     client = SystemSweClient(os.environ.get(SWE_INTERNAL_API_BASE_URL_ENV, ""))
     return await client.get_batch_retry_overrides(
@@ -101,6 +116,7 @@ async def create_managed_worker(db):
         platform,
         execution,
         limit=managed_recovery_limit(),
+        dispatch_budget_seconds=managed_dispatch_budget(),
         capacity=ManagedCapacityGate(legacy),
         rechecks_enabled=rechecks_enabled,
         retry_overrides=retry_policy.read_overrides,

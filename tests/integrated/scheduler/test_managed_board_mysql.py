@@ -92,6 +92,105 @@ async def failed_mysql_batch(pair):
 
 
 @pytest.mark.asyncio
+async def test_mysql_dependency_wait_uses_batch_fence_and_board_filter(
+    mysql_pair,
+    monkeypatch,
+):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+
+    from monitor.app.services.cron.managed_board import ManagedBoardQuery
+    from scheduler.app.services.cron.managed import (
+        dependency_gate,
+        dependency_worker,
+    )
+    from scheduler.app.services.cron.managed.management import (
+        ManagementService,
+    )
+    from scheduler.app.services.cron.managed.scheduling import (
+        ManagedSchedulingService,
+    )
+    from scheduler.app.services.cron.managed.work_query import ManagedWorkQuery
+    from swe.app.crons.dependency_models import DependencySpec
+    from swe.app.crons.dependency_store import CronDependencyStore
+
+    db, caller = mysql_pair.scheduler, mysql_pair.caller
+    definition = await CronDependencyStore(mysql_pair.swe).create(
+        DependencySpec(
+            name="dependency",
+            url="https://status.example",
+            success={"path": ["ready"], "equals": True},
+        ),
+        tenant_id=caller.tenant_id,
+        source_id=caller.source_id,
+        actor=caller.actor_id,
+    )
+    dep_id = definition.dependency_id
+    payload = create_payload("dependency-mysql", task_type="text", text="run")
+    payload["dispatch_state"] = "batch_enabled"
+    payload["spec"]["dependencies"] = [{"dependency_id": dep_id}]
+    created = await ManagementService(
+        db,
+        ResourceClient(),
+        PlatformClient(),
+    ).create(
+        caller,
+        payload,
+    )
+    job_id = created["job_id"]
+    binding = await db.fetch_one(
+        "SELECT batch_external_job_id FROM swe_cron_job_states "
+        "WHERE tenant_id=%s AND job_id=%s",
+        (caller.tenant_id, job_id),
+    )
+    initial = AsyncMock(
+        return_value=[{"dependency_id": dep_id, "ready": False}],
+    )
+    monkeypatch.setattr(dependency_gate, "probe_frozen_dependencies", initial)
+    now = datetime(2026, 10, 16, 1, tzinfo=timezone.utc)
+    result = await ManagedSchedulingService(db, clock=lambda: now).accept(
+        caller,
+        {
+            "job_id": job_id,
+            "external_job_id": binding["batch_external_job_id"],
+            "operation_id": created["operation_id"],
+            "callback_protocol": "scheduler_managed_v1",
+            "scheduled_fire_at": now.isoformat(),
+        },
+        "batch",
+    )
+    batch_id = result["batch_id"]
+    work = ManagedWorkQuery(db, 10)
+    assert not await work.rows(running=False, direct=True)
+    board = ManagedBoardQuery(db)
+    waiting = await board.batches(
+        caller.source_id,
+        dependency_status="waiting",
+    )
+    assert [item["batch_id"] for item in waiting["items"]] == [batch_id]
+    recheck = AsyncMock(
+        return_value=[{"dependency_id": dep_id, "ready": True}],
+    )
+    monkeypatch.setattr(
+        dependency_worker,
+        "probe_frozen_dependencies",
+        recheck,
+    )
+    due = now.replace(tzinfo=None) + timedelta(minutes=5)
+    workers = [
+        dependency_worker.DependencyWorker(db, clock=lambda: due)
+        for _ in (0, 1)
+    ]
+    assert sorted(
+        await asyncio.gather(*(worker.tick() for worker in workers)),
+    ) == [0, 1]
+    recheck.assert_awaited_once()
+    assert await work.rows(running=False, direct=True)
+    ready = await board.batches(caller.source_id, dependency_status="ready")
+    assert [item["batch_id"] for item in ready["items"]] == [batch_id]
+
+
+@pytest.mark.asyncio
 async def test_mysql_failure_summary_matches_details_and_latest_retry(
     mysql_pair,
 ):

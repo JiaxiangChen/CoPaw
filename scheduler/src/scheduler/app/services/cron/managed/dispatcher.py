@@ -38,7 +38,7 @@ from .dispatch_events import (
 from .date_policy import reason as date_reason
 from .batch_follow import read_batch_follow_level
 from .batch_worker_ratio import read_ratio_state
-from .capacity import BatchWorkerQuotaReached
+from .capacity import BatchWorkerQuotaReached, ModelPoolFull
 from .temp_queue_control import (
     GENERATION,
     WATERMARK,
@@ -47,6 +47,7 @@ from .temp_queue_control import (
 )
 from .batch_pause import batch_for_execution, lock_batch
 from .definition import canonical
+from .dependency_gate import DEPENDENCY_BLOCKED_SQL
 
 logger = logging.getLogger(__name__)
 DISPATCH_RETRY_DELAYS_SECONDS = (5, 10, 20, 30, 60)
@@ -170,7 +171,7 @@ class ExecutionDispatcher:
         execution_id,
         *,
         capacity_permit=None,
-        report_quota=False,
+        report_capacity=False,
     ):
         registered = await self._registered(execution_id)
         if registered is None:
@@ -182,9 +183,10 @@ class ExecutionDispatcher:
                 caller,
                 retry=True,
                 capacity_permit=capacity_permit,
+                report_capacity=report_capacity,
             )
         except BatchWorkerQuotaReached:
-            if report_quota:
+            if report_capacity:
                 raise
             return row
 
@@ -207,12 +209,21 @@ class ExecutionDispatcher:
         # HTTP 内容不能替代共库事实，更不能把恢复失败转成另一次业务执行。
         return await self._settle(claimed, recovery=True)
 
-    async def _dispatch(self, row, caller, *, retry, capacity_permit=None):
+    async def _dispatch(
+        self,
+        row,
+        caller,
+        *,
+        retry,
+        capacity_permit=None,
+        report_capacity=False,
+    ):
         execution_id, job_id = row["execution_id"], row["job_id"]
         claimed = await self._claim(
             row,
             retry,
             capacity_permit=capacity_permit,
+            report_capacity=report_capacity,
         )
         if claimed is None:
             logger.debug(
@@ -260,6 +271,7 @@ class ExecutionDispatcher:
         *,
         recovery=False,
         capacity_permit=None,
+        report_capacity=False,
     ):
         direct = row["kind"] in DIRECT_DISPATCH_KINDS and not recovery
         receipt = await batch_for_execution(self.db, row) if direct else None
@@ -278,14 +290,19 @@ class ExecutionDispatcher:
             receipt = await batch_for_execution(self.db, row)
         if self._missing_batch_receipt(row, receipt, recovery):
             return None
-        return await self._claim_transaction(
-            row,
-            retry,
-            recovery,
-            permit,
-            receipt,
-            check_job_limit=batch_text,
-        )
+        try:
+            return await self._claim_transaction(
+                row,
+                retry,
+                recovery,
+                permit,
+                receipt,
+                check_job_limit=batch_text,
+            )
+        except ModelPoolFull:
+            if report_capacity:
+                raise
+            return None
 
     @staticmethod
     def _missing_batch_receipt(row, receipt, recovery):
@@ -351,7 +368,11 @@ class ExecutionDispatcher:
             )
             if not self._claimable(current, retry, recovery, control=control):
                 return None
-            if not recovery and not self._due(current, definition):
+            if not recovery and not await self._ready_to_dispatch(
+                tx,
+                current,
+                definition,
+            ):
                 return None
             if await self._accepted_retries_exhausted(tx, current):
                 return await self._fail_accepted(tx, current)
@@ -373,6 +394,17 @@ class ExecutionDispatcher:
             ):
                 return None
             return await self._record_claim(tx, current, recovery)
+
+    async def _ready_to_dispatch(self, tx, current, definition):
+        if not self._due(current, definition):
+            return False
+        if current["status"] not in {"queued", "dispatch_failed"}:
+            return True
+        return not await tx.fetch_one(
+            f"SELECT 1 FROM {RUN_TABLE} r WHERE r.execution_id=%s "
+            f"AND {DEPENDENCY_BLOCKED_SQL}",
+            (current["execution_id"],),
+        )
 
     @staticmethod
     async def _batch_link_is_current(
@@ -536,7 +568,7 @@ class ExecutionDispatcher:
                 )
                 <= 0
             ):
-                return False
+                raise ModelPoolFull
         # 尚未开始的同任务周期不提前占满模型池，让其他任务仍有机会运行。
         key = tuple(current[name] for name in IDENTITY_FIELDS)
         where = " AND ".join(f"{name}=%s" for name in IDENTITY_FIELDS)

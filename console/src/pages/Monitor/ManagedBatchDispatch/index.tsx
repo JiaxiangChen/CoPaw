@@ -28,7 +28,7 @@ import { DEFAULT_SOURCE_ID } from "../../../constants/identity";
 import { getUserId } from "../../../utils/identity";
 import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import styles from "../CronBatchDispatch/index.module.less";
-import { batchPriority, statusTag, timeText } from "./format";
+import { batchPriority, batchStatusTag, timeText } from "./format";
 import { followLevelOptions } from "@/constants/batchFollow";
 import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
 import { useBoardResource } from "./useBoardResource";
@@ -84,6 +84,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
   const [status, setStatus] = useState("");
   const [memberPresence, setMemberPresence] = useState("");
   const [followFilter, setFollowFilter] = useState("");
+  const [dependencyFilter, setDependencyFilter] = useState("");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState("");
@@ -118,8 +119,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
       has_members: memberPresence ? memberPresence === "true" : undefined,
       query,
       ...followRange(followFilter),
+      dependency_status: dependencyFilter || undefined,
     }),
-    [start, end, status, memberPresence, query, followFilter],
+    [start, end, status, memberPresence, query, followFilter, dependencyFilter],
   );
   const loadBatches = useCallback(
     (signal: AbortSignal) => {
@@ -332,6 +334,22 @@ function Board({ source, actor }: { source: string; actor: string }) {
             setPage(1);
           }}
         />
+        <Select
+          aria-label="依赖状态筛选"
+          value={dependencyFilter}
+          className={styles.statusSelect}
+          options={[
+            { value: "", label: "全部依赖状态" },
+            { value: "waiting", label: "等待依赖" },
+            { value: "ready", label: "依赖已就绪" },
+            { value: "exhausted", label: "等待超时" },
+            { value: "none", label: "无依赖" },
+          ]}
+          onChange={(value) => {
+            setDependencyFilter(value);
+            setPage(1);
+          }}
+        />
       </section>
       <section className={styles.summaryStrip} aria-label="新版批调度概览">
         {metrics.map(([title, value]) => (
@@ -508,7 +526,29 @@ function Board({ source, actor }: { source: string; actor: string }) {
                       </small>
                     </span>
                     <span className={styles.batchProgress}>
-                      {statusTag(item.status)}
+                      {batchStatusTag(item)}
+                      {item.dependency_status === "waiting" &&
+                        item.dependency_next_check_at && (
+                          <small
+                            className={styles.batchDependencyTime}
+                            title={`下次检查 ${timeText(item.dependency_next_check_at)}`}
+                          >
+                            下次{" "}
+                            {dayjs(item.dependency_next_check_at).format(
+                              "HH:mm:ss",
+                            )}
+                          </small>
+                        )}
+                      {item.dependency_status === "ready" &&
+                        item.dependency_ready_at && (
+                          <small
+                            className={styles.batchDependencyTime}
+                            title={`依赖就绪 ${timeText(item.dependency_ready_at)}`}
+                          >
+                            就绪{" "}
+                            {dayjs(item.dependency_ready_at).format("HH:mm:ss")}
+                          </small>
+                        )}
                       {item.batch_paused && (
                         <Tag color="warning">本批已暂停</Tag>
                       )}

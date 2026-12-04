@@ -139,6 +139,12 @@ def _error(exc):
     if isinstance(exc, ManagedCronNotFound):
         return HTTPException(404, "cron_job_or_operation_not_found")
     if isinstance(exc, ValueError):
+        if str(exc) in {
+            "cron_dependency_reference_unavailable",
+            "cron_child_dependencies_inherited",
+            "invalid_cron_dependency_wait",
+        }:
+            return HTTPException(400, str(exc))
         return HTTPException(400, "invalid_cron_management_request")
     return HTTPException(503, "cron_management_storage_unavailable")
 

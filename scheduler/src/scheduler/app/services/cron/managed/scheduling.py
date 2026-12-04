@@ -23,12 +23,18 @@ from .batch_order import ordered_members
 from .repository import ManagedCronRepository
 from .storage import insert, transaction
 from .batch_members import active_batch_id, record_batch_members
+from .dependency_gate import REFERENCE_UNAVAILABLE, check_dependencies
 from .date_policy import reason as date_reason
 from .calendar_policy import TriggerObservation, admission
 from ..workday_calendar import CalendarService, CalendarStore
 
 RECEIPTS = "swe_cron_managed_trigger_receipts"
+BATCH_DEPENDENCIES = "swe_cron_batch_dependencies"
 logger = logging.getLogger(__name__)
+
+
+def _batch_id(receipt_id):
+    return str(uuid5(NAMESPACE_URL, "managed-batch:" + receipt_id))
 
 
 def _allows_empty_batch(targets, kind):
@@ -138,13 +144,31 @@ class ManagedSchedulingService:
         now = self.clock().astimezone(timezone.utc)
         logical, physical, time_basis = trigger_times(body, binding, now)
         # 上游 HTTP 和日期缓存写入不能占用用户任务事务或批次行锁。
+        spec = json.loads(root["spec_json"])
         decision = await admission(
-            json.loads(root["spec_json"]),
+            spec,
             logical,
             self.calendar,
             root["definition_version"],
         )
         decision["time_basis"] = time_basis
+        dependency = None
+        if (
+            decision["allowed"]
+            and not self._gate(root, binding, physical, now)
+            and (
+                kind != "ordinary" or not _member_skip_reason(root, kind, now)
+            )
+        ):
+            dependency = await check_dependencies(
+                self.db,
+                spec,
+                caller=caller,
+                job_id=job_id,
+                now=now,
+                batch_id=_batch_id(receipt_id) if kind == "batch" else None,
+                receipt_id=receipt_id,
+            )
         observation = TriggerObservation(
             binding,
             kind,
@@ -154,10 +178,20 @@ class ManagedSchedulingService:
             now,
             decision,
             b3_trace_id=b3_trace_id,
+            dependency=dependency,
         )
         return await self._record_trigger(caller, key, observation, identifier)
 
-    async def run_batch(self, caller, job_id, *, b3_trace_id=None):
+    async def run_batch(
+        self,
+        caller,
+        job_id,
+        *,
+        ignore_dependencies=False,
+        b3_trace_id=None,
+    ):
+        if ignore_dependencies and not caller.is_manager:
+            raise PermissionError("cron_batch_manager_required")
         root = await ManagedCronRepository(self.db)._authorized_row(
             caller,
             job_id,
@@ -165,6 +199,17 @@ class ManagedSchedulingService:
         )
         now = self.clock().astimezone(timezone.utc)
         receipt_id = str(uuid4())
+        dependency = None
+        if not ignore_dependencies:
+            dependency = await check_dependencies(
+                self.db,
+                json.loads(root["spec_json"]),
+                caller=caller,
+                job_id=job_id,
+                now=now,
+                batch_id=_batch_id(receipt_id),
+                receipt_id=receipt_id,
+            )
         observation = TriggerObservation(
             {
                 "definition_version": root["definition_version"],
@@ -179,6 +224,10 @@ class ManagedSchedulingService:
             now,
             {"allowed": True, "time_basis": "manual"},
             b3_trace_id=b3_trace_id,
+            dependency=dependency,
+            dependency_forced_by=(
+                caller.actor_id if ignore_dependencies else None
+            ),
         )
         return await self._record_trigger(
             caller,
@@ -248,6 +297,14 @@ class ManagedSchedulingService:
                 },
             )
             await record_batch_members(tx, response.get("batch_id"), now=now)
+            if kind == "batch" and response.get("batch_id"):
+                await self._record_batch_dependency(
+                    tx,
+                    root,
+                    observation,
+                    response["batch_id"],
+                    now,
+                )
         logger.info(
             "%s触发已持久处理 receipt_id=%s job_id=%s kind=%s accepted=%s",
             "手动批调度" if time_basis == "manual" else "平台",
@@ -269,7 +326,10 @@ class ManagedSchedulingService:
         receipt_id = observation.receipt_id
         now = observation.now
         manual = observation.calendar["time_basis"] == "manual"
-        reason = await self._trigger_gate(tx, root, observation)
+        dependency = observation.dependency
+        reason = await self._trigger_gate(tx, root, observation) or (
+            self._dependency_rejection(dependency, manual)
+        )
         if reason:
             return (
                 {
@@ -280,6 +340,35 @@ class ManagedSchedulingService:
                     "reason": reason,
                 },
                 [],
+                [],
+            )
+        if (
+            kind == "ordinary"
+            and dependency is not None
+            and dependency.configured
+            and not dependency.ready
+            and not _member_skip_reason(root, kind, now)
+        ):
+            members = await self._enqueue_members(
+                tx,
+                caller,
+                root,
+                [root],
+                None,
+                observation,
+                skip_reason="cron_dependency_not_ready",
+            )
+            return (
+                {
+                    "job_id": root["job_id"],
+                    "execution_id": members[0]["execution_id"],
+                    "definition_version": members[0]["definition_version"],
+                    "accepted": False,
+                    "reused": members[0]["reused"],
+                    "status": "skipped",
+                    "reason": "cron_dependency_not_ready",
+                },
+                members,
                 [],
             )
         targets = [root]
@@ -305,11 +394,7 @@ class ManagedSchedulingService:
                 [],
                 [],
             )
-        batch_id = (
-            str(uuid5(NAMESPACE_URL, "managed-batch:" + receipt_id))
-            if kind == "batch"
-            else None
-        )
+        batch_id = _batch_id(receipt_id) if kind == "batch" else None
         members = await self._enqueue_members(
             tx,
             caller,
@@ -339,10 +424,97 @@ class ManagedSchedulingService:
                 "reused": False,
                 "enqueued_intents": len(members),
                 "status": "queued",
+                **self._forced_dependency_audit(observation),
             },
             members,
             skipped,
         )
+
+    @staticmethod
+    def _dependency_rejection(dependency, manual):
+        if dependency is None:
+            return None
+        if dependency.reason == REFERENCE_UNAVAILABLE:
+            return REFERENCE_UNAVAILABLE
+        if manual and not dependency.ready:
+            return "cron_dependency_not_ready"
+        return None
+
+    async def _record_batch_dependency(
+        self,
+        tx,
+        root,
+        observation,
+        batch_id,
+        now,
+    ):
+        """批次受理即冻结依赖等待状态；未就绪成员推迟到下一检查周期。"""
+        dependency = observation.dependency
+        if dependency is None or not dependency.configured:
+            return
+        when = now.astimezone(timezone.utc).replace(tzinfo=None)
+        next_check = (
+            None
+            if dependency.ready
+            else when + timedelta(seconds=dependency.poll_seconds)
+        )
+        deadline = when + timedelta(seconds=dependency.max_wait_seconds)
+        await insert(
+            tx,
+            BATCH_DEPENDENCIES,
+            {
+                "batch_id": batch_id,
+                "tenant_id": root["tenant_id"],
+                "source_id": root["source_id"],
+                "parent_job_id": root["job_id"],
+                "status": "ready" if dependency.ready else "waiting",
+                "snapshot_json": canonical(
+                    {
+                        "business_date": dependency.business_date,
+                        "poll_seconds": dependency.poll_seconds,
+                        "max_wait_seconds": dependency.max_wait_seconds,
+                        "dependencies": dependency.snapshot,
+                        "agent_id": root["agent_id"],
+                        "actor_id": json.loads(root["spec_json"])["dispatch"][
+                            "target"
+                        ]["user_id"],
+                        "parent_definition_version": root[
+                            "definition_version"
+                        ],
+                        "parent_invalidation_version": root.get(
+                            "state_queue_invalidation_version",
+                        )
+                        or 0,
+                    },
+                ),
+                "ready_at": when if dependency.ready else None,
+                "next_check_at": next_check,
+                "deadline_at": deadline,
+                "last_reason": dependency.reason,
+                "version": 1,
+                "created_at": when,
+                "updated_at": when,
+            },
+        )
+        if dependency.ready:
+            return
+        await tx.execute(
+            "UPDATE swe_cron_execution_runs "
+            "SET not_before_at=%s,updated_at=%s,version=version+1 "
+            "WHERE status='queued' AND execution_id IN "
+            "(SELECT current_execution_id FROM swe_cron_managed_batch_members "
+            "WHERE batch_id=%s AND source_id=%s)",
+            (next_check, when, batch_id, root["source_id"]),
+        )
+
+    @staticmethod
+    def _forced_dependency_audit(observation):
+        if observation.dependency_forced_by is None:
+            return {}
+        return {
+            "dependency_forced_by": observation.dependency_forced_by,
+            "dependency_forced_at": observation.now.isoformat(),
+        }
 
     async def _trigger_gate(self, tx, root, observation):
         reason = self._gate(
@@ -413,6 +585,8 @@ class ManagedSchedulingService:
         selected,
         batch_id,
         observation,
+        *,
+        skip_reason=None,
     ):
         logical = observation.logical
         receipt_id = observation.receipt_id
@@ -431,6 +605,17 @@ class ManagedSchedulingService:
         result = []
         first_order = None
         follow_level = 0
+        dependency_failures = (
+            [
+                {
+                    "dependency_id": item["dependency_id"],
+                    "reason": item.get("reason"),
+                }
+                for item in observation.dependency.failing
+            ]
+            if skip_reason
+            else []
+        )
         if kind == "batch":
             state = await tx.fetch_one(
                 "SELECT batch_follow_level FROM swe_cron_job_states "
@@ -460,6 +645,7 @@ class ManagedSchedulingService:
                 "dispatch_order": entry["dispatch_order"],
                 "viewer_heat_score": entry["viewer_heat_score"],
                 "calendar_admission": observation.calendar,
+                **self._forced_dependency_audit(observation),
             }
             if kind == "batch":
                 metadata["batch_created_at"] = (
@@ -483,6 +669,25 @@ class ManagedSchedulingService:
                 row["job_id"],
                 command,
             )
+            if skip_reason and not reused:
+                when = observation.now.astimezone(timezone.utc).replace(
+                    tzinfo=None,
+                )
+                await tx.execute(
+                    "UPDATE swe_cron_execution_runs SET status='skipped',"
+                    "error_code=%s,result_json=%s,finished_at=%s,updated_at=%s,"
+                    "version=version+1 WHERE execution_id=%s",
+                    (
+                        skip_reason,
+                        canonical(
+                            {"dependency_failures": dependency_failures},
+                        ),
+                        when,
+                        when,
+                        run["execution_id"],
+                    ),
+                )
+                run["status"] = "skipped"
             if first_order is None and kind == "batch":
                 initial = await tx.fetch_one(
                     "SELECT queue_order FROM swe_cron_execution_runs WHERE execution_id=%s",

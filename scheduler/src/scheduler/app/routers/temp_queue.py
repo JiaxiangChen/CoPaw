@@ -7,13 +7,15 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from .managed_cron import caller_identity
+from .managed_cron_controls import RunRequest
 from .managed_cron_management import (
     management_database,
     require_managed_runtime,
 )
 from ..services.cron.managed import temp_queue
 from ..services.cron.managed.batch_failures import require_manager
-from ..services.cron.managed.identity import identity_value
+from ..services.cron.managed.executions import incoming_b3_trace_id
+from ..services.cron.managed.identity import CallerIdentity, identity_value
 from ..services.cron.managed.temp_queue_control import (
     TempQueueConflict,
     read_control,
@@ -98,15 +100,51 @@ async def push_single(
     db=Depends(management_database),
 ):
     """在来源内同步取得临时任务的入队、丢弃或拒绝结果。"""
+    return await _push_one(request, db, caller, body.request_id, body.key())
+
+
+@router.post(
+    "/jobs/{job_id}/push",
+    summary="按任务 ID 同步推送单个临时任务",
+    dependencies=[Depends(require_managed_runtime)],
+)
+async def push_job(
+    job_id: Identity,
+    body: RunRequest,
+    request: Request,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    """将路径指定的任务提交到临时队列。
+
+    请求体、可信网关 Header 和任务权限沿用 Scheduler 手动执行接口。
+    返回单项入队或丢弃结果，后续派发由临时队列处理。
+    """
+    return await _push_one(
+        request,
+        db,
+        caller,
+        body.request_id,
+        caller.job_key(job_id),
+        run=temp_queue.JobPushOptions(
+            expected_definition_version=body.expected_definition_version,
+            ignore_dependencies=body.ignore_dependencies,
+            b3_trace_id=incoming_b3_trace_id(request.headers),
+        ),
+    )
+
+
+async def _push_one(request, db, caller, request_id, target, *, run=None):
     worker = getattr(request.app.state, "managed_cron_worker", None)
     try:
         result = await temp_queue.accept_single(
             db,
             caller,
-            body.request_id,
-            body.key(),
+            request_id,
+            target,
             _remote(request),
             read_retry_overrides=getattr(worker, "retry_overrides", None),
+            run=run,
         )
     except Exception as exc:
         raise _error(exc) from exc

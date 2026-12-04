@@ -3,6 +3,7 @@
 
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from httpx import HTTPError
@@ -13,6 +14,7 @@ from .batch_members import MEMBERS, RECEIPTS, record_batch_members
 from .batch_retry_policy import BatchRetryPolicyUnavailable, max_batch_attempts
 from .contracts import ManagedCronNotFound
 from .definition import canonical, request_hash
+from .dependency_gate import REFERENCE_UNAVAILABLE, check_job_dependencies
 from .executions import (
     JOB_WHERE,
     RUN_TABLE,
@@ -48,6 +50,20 @@ PUSH_RETRY_DELAY = timedelta(seconds=30)
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class JobPushOptions:
+    expected_definition_version: int
+    ignore_dependencies: bool
+    b3_trace_id: str | None
+
+
+@dataclass(frozen=True)
+class _PreparedTarget:
+    version: int | None = None
+    model: dict | Exception | None = None
+    dependency_error: str | None = None
+
+
 class _RetryPolicyRequired(Exception):
     """可能存在自动重试，需要在事务外获取配置。"""
 
@@ -74,8 +90,13 @@ class _TargetGrant:
         return await _target(db, caller.job_key(job_id))
 
 
-async def _target(db, key):
-    row = await ManagedCronRepository(db)._get_row(key, include_deleted=True)
+async def _target(db, key, caller=None):
+    repository = ManagedCronRepository(db)
+    if caller is not None:
+        if key != caller.job_key(key[-1]):
+            raise ManagedCronNotFound("cron_temp_task_not_found")
+        return await repository._authorized_row(caller, key[-1], True)
+    row = await repository._get_row(key, include_deleted=True)
     if row["management_owner"] != "scheduler":
         raise ManagedCronNotFound("cron_temp_task_not_found")
     return row
@@ -191,15 +212,32 @@ async def _item(db, request_pk, index):
     )
 
 
-async def _prepare(db, target):
+async def _prepare(db, target, run=None):
     try:
         row = await _target(db, target)
         _ready(
             row,
-            ExecutionRequest("batch", TEMP_ORIGIN, temp_queue_generation=0),
+            ExecutionRequest(
+                "batch",
+                TEMP_ORIGIN,
+                expected_definition_version=(
+                    run.expected_definition_version if run else None
+                ),
+                temp_queue_generation=0,
+            ),
         )
     except (ManagedCronNotFound, ExecutionConflict):
-        return None, None
+        return _PreparedTarget()
+    version = row["definition_version"]
+    if run is not None and not run.ignore_dependencies:
+        admission = await check_job_dependencies(db, row)
+        if not admission.ready:
+            error = (
+                REFERENCE_UNAVAILABLE
+                if admission.reason == REFERENCE_UNAVAILABLE
+                else "cron_dependency_not_ready"
+            )
+            return _PreparedTarget(version, dependency_error=error)
     spec = json.loads(row["spec_json"])
     try:
         model = (
@@ -210,7 +248,7 @@ async def _prepare(db, target):
     except (HTTPError, ValueError) as exc:
         # 模型服务不可用时仍可判定丢弃，经去重后才要求解析成功。
         model = exc
-    return row["definition_version"], model
+    return _PreparedTarget(version, model)
 
 
 def _outcome(outcome, reason=None, row=None, batch_id=None):
@@ -291,7 +329,7 @@ async def _in_flight(tx, key, definition, generation, overrides):
     return None
 
 
-async def _enqueue(tx, definition, item, request, state, prepared):
+async def _enqueue(tx, definition, item, request, state, prepared, run):
     key = _identity(item)
     actor = (
         definition["creator_user_id"]
@@ -311,21 +349,28 @@ async def _enqueue(tx, definition, item, request, state, prepared):
         f"SELECT batch_follow_level FROM swe_cron_job_states WHERE {JOB_WHERE}",
         follow_key,
     )
+    dispatch_meta = {
+        "batch_id": batch_id,
+        "batch_created_at": now.isoformat(" "),
+        "batch_follow_level": follow["batch_follow_level"] if follow else 0,
+    }
+    if run is not None:
+        dispatch_meta["b3_trace_id"] = run.b3_trace_id
+        if run.ignore_dependencies:
+            forced_at = now.replace(tzinfo=timezone.utc).isoformat()
+            dispatch_meta.update(
+                dependency_forced_by=actor,
+                dependency_forced_at=forced_at,
+            )
     command = ExecutionRequest(
         "batch",
         batch_id,
         scheduled_at=now.replace(tzinfo=timezone.utc),
-        expected_definition_version=prepared[0],
+        expected_definition_version=prepared.version,
         temp_queue_generation=state["generation"],
-        dispatch_meta={
-            "batch_id": batch_id,
-            "batch_created_at": now.isoformat(" "),
-            "batch_follow_level": (
-                follow["batch_follow_level"] if follow else 0
-            ),
-        },
+        dispatch_meta=dispatch_meta,
     )
-    run, _ = await ExecutionStore(
+    execution, _ = await ExecutionStore(
         tx,
         grant=_TargetGrant(),
     ).enqueue_in_transaction(
@@ -333,7 +378,7 @@ async def _enqueue(tx, definition, item, request, state, prepared):
         caller,
         key[-1],
         command,
-        resolved_model=prepared[1],
+        resolved_model=prepared.model,
     )
     await insert(
         tx,
@@ -353,19 +398,34 @@ async def _enqueue(tx, definition, item, request, state, prepared):
             "created_at": now,
             "response_json": "{}",
             "members_json": canonical(
-                [{"identity": list(key), "execution_id": run["execution_id"]}],
+                [
+                    {
+                        "identity": list(key),
+                        "execution_id": execution["execution_id"],
+                    },
+                ],
             ),
         },
     )
     await record_batch_members(tx, batch_id, now=now)
     return _outcome(
         "enqueued",
-        row={**run, "business_attempt": 1},
+        row={**execution, "business_attempt": 1},
         batch_id=batch_id,
     )
 
 
-async def _decide(tx, record, item, state, prepared, overrides):
+async def _decide(
+    tx,
+    record,
+    item,
+    state,
+    prepared,
+    overrides,
+    *,
+    run=None,
+    caller=None,
+):
     if record["accepted_generation"] < state["generation"]:
         return _outcome("cancelled", "cancelled_by_clear")
     key = _identity(item)
@@ -374,12 +434,15 @@ async def _decide(tx, record, item, state, prepared, overrides):
         key,
     )
     try:
-        definition = await _target(tx, key)
+        definition = await _target(tx, key, caller)
         _ready(
             definition,
             ExecutionRequest(
                 "batch",
                 TEMP_ORIGIN,
+                expected_definition_version=(
+                    run.expected_definition_version if run else None
+                ),
                 temp_queue_generation=state["generation"],
             ),
         )
@@ -394,11 +457,13 @@ async def _decide(tx, record, item, state, prepared, overrides):
     )
     if active:
         return active
-    if prepared[0] != definition["definition_version"]:
+    if prepared.version != definition["definition_version"]:
         raise TempQueueConflict("cron_temp_definition_changed")
-    if isinstance(prepared[1], Exception):
-        raise prepared[1]
-    return await _enqueue(tx, definition, item, record, state, prepared)
+    if prepared.dependency_error:
+        return _outcome("rejected", prepared.dependency_error)
+    if isinstance(prepared.model, Exception):
+        raise prepared.model
+    return await _enqueue(tx, definition, item, record, state, prepared, run)
 
 
 async def _finish(tx, record, item, result):
@@ -449,15 +514,28 @@ async def accept_single(
     remote_ip=None,
     *,
     read_retry_overrides=None,
+    run: JobPushOptions | None = None,
 ):
-    require_manager(caller)
+    if run is None or run.ignore_dependencies:
+        require_manager(caller)
     if target[1] != caller.source_id:
         raise ManagedCronNotFound("cron_temp_task_not_found")
+    target_caller = caller if run is not None else None
+    if target_caller is not None:
+        await _target(db, target, target_caller)
     record = _request_record(request_id, [target], SINGLE, caller, remote_ip)
+    if run is not None:
+        record["request_hash"] = request_hash(
+            [
+                target,
+                run.expected_definition_version,
+                run.ignore_dependencies,
+            ],
+        )
     if await _existing(db, record):
         saved = await _item(db, record["request_pk"], 0)
         return {name: saved[name] for name in _outcome("pending")}
-    prepared = await _prepare(db, target)
+    prepared = await _prepare(db, target, run)
     item = {
         **dict(zip(IDENTITY_FIELDS, target)),
         "request_pk": record["request_pk"],
@@ -472,7 +550,16 @@ async def accept_single(
         record["accepted_generation"] = state["generation"]
         await insert(tx, REQUESTS, record)
         await _insert_items(tx, record["request_pk"], [target])
-        result = await _decide(tx, record, item, state, prepared, overrides)
+        result = await _decide(
+            tx,
+            record,
+            item,
+            state,
+            prepared,
+            overrides,
+            run=run,
+            caller=target_caller,
+        )
         await _finish(tx, record, item, result)
         return result, False
 
@@ -498,7 +585,7 @@ async def _lease(db, pk, owner):
 async def _process_item(db, record, owner, read_retry_overrides):
     item = await _item(db, record["request_pk"], record["next_item_index"])
     state = await read_control(db, item["source_id"])
-    prepared = (None, None)
+    prepared = _PreparedTarget()
     if record["accepted_generation"] >= state["generation"]:
         prepared = await _prepare(db, _identity(item))
 

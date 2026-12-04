@@ -4,10 +4,11 @@
 import asyncio
 import json
 import logging
+from time import monotonic
 
 from .dispatcher import ExecutionDispatcher
 from .temp_queue import recover_pushes, sweep_cleared
-from .capacity import BatchWorkerQuotaReached
+from .capacity import BatchWorkerQuotaReached, ModelPoolFull
 from .dispatch_state import DispatchStateService
 from .distribution import TASKS
 from .distribution_worker import BroadcastProcessor
@@ -24,9 +25,12 @@ from .daily_retry_service import DailyFailureRetry
 from .auto_retry import AutoBatchRetry
 from .pause_group import PauseGroupService
 from .recheck_worker import RecheckWorker, TABLE as RECHECK_TABLE
+from .dependency_cleanup import DependencyCheckCleanup
+from .dependency_worker import DependencyWorker
 
 logger = logging.getLogger(__name__)
 MANAGED_RECOVERY_LIMIT_MAX = 200
+MANAGED_DISPATCH_BUDGET_DEFAULT = 5
 
 
 class ManagedRecoveryWorker:
@@ -38,6 +42,7 @@ class ManagedRecoveryWorker:
         execution_client,
         *,
         limit=32,
+        dispatch_budget_seconds=MANAGED_DISPATCH_BUDGET_DEFAULT,
         capacity=None,
         rechecks_enabled=False,
         retry_overrides=None,
@@ -49,6 +54,7 @@ class ManagedRecoveryWorker:
             raise ValueError("invalid_managed_recovery_limit")
         self.db = db
         self.limit = limit
+        self.dispatch_budget_seconds = dispatch_budget_seconds
         self.retry_overrides = retry_overrides
         self.dispatcher = ExecutionDispatcher(
             db,
@@ -79,6 +85,8 @@ class ManagedRecoveryWorker:
             if rechecks_enabled
             else None
         )
+        self.dependency_cleanup = DependencyCheckCleanup(db)
+        self.dependencies = DependencyWorker(db, limit=limit)
 
     async def tick(self):
         """执行一次恢复巡检，分开报告各类已有工作的处理数量。"""
@@ -97,6 +105,15 @@ class ManagedRecoveryWorker:
                 self._isolated("pauses", self._pauses),
                 self._isolated("modes", self._modes),
                 self._isolated("cleanup", self._cleanup),
+                self._isolated(
+                    "dependency_cleanup",
+                    self.dependency_cleanup.tick,
+                ),
+                self._isolated(
+                    "dependency_timeouts",
+                    self.dependencies.expire_due,
+                ),
+                self._isolated("dependencies", self.dependencies.tick),
                 self._isolated("dispatched", self._dispatch),
                 self._isolated("direct_dispatched", self._dispatch_direct),
                 self._isolated("recovered", self._recover),
@@ -225,10 +242,12 @@ class ManagedRecoveryWorker:
             parent for parent, slots in quota_slots.items() if slots <= 0
         }
         with_parent = bool(quota_slots)
+        pool_full = False
         attempted = set()
         checked = 0
-        while checked < self.limit:
-            # 配额路径扩大读取页，在内存跳过满额积压，领取次数仍受配置限制。
+        deadline = monotonic() + self.dispatch_budget_seconds
+        while monotonic() < deadline:
+            # 配额路径保留较大的候选页，减少满额父任务积压导致的回查。
             page_size = (
                 MANAGED_RECOVERY_LIMIT_MAX if with_parent else self.limit
             )
@@ -238,9 +257,12 @@ class ManagedRecoveryWorker:
                 full_parents=full_parents,
                 attempted=attempted,
                 limit=page_size,
-                with_parent=with_parent,
+                with_parent=with_parent and not pool_full,
+                pool_full=pool_full,
             )
             for row in rows:
+                if monotonic() >= deadline:
+                    return checked
                 if (
                     full_parents
                     and row.get("needs_worker")
@@ -256,8 +278,12 @@ class ManagedRecoveryWorker:
                     await self.dispatcher.dispatch_registered(
                         execution_id,
                         capacity_permit=permit,
-                        report_quota=True,
+                        report_capacity=True,
                     )
+                except ModelPoolFull:
+                    # 满池时仍需投递已有占位并清理失效工作。
+                    pool_full = True
+                    break
                 except BatchWorkerQuotaReached as exc:
                     full_parents.add(exc.parent)
                     if not with_parent:
@@ -265,8 +291,6 @@ class ManagedRecoveryWorker:
                         break
                 else:
                     checked += 1
-                    if checked == self.limit:
-                        return checked
             else:
                 if len(rows) < page_size:
                     break
@@ -305,6 +329,9 @@ class ManagedRecoveryWorker:
             self._pauses,
             self._modes,
             self._cleanup,
+            self.dependency_cleanup.tick,
+            self.dependencies.expire_due,
+            self.dependencies.tick,
             self._dispatch,
             self._dispatch_direct,
             self._recover,

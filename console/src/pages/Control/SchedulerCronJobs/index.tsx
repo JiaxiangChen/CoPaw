@@ -53,7 +53,13 @@ const SCHEDULING_OPTIONS = [
   },
 ];
 
-function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
+function SchedulerCronWorkspace({
+  context,
+  canForceDependencies,
+}: {
+  context: ManagedCronContext;
+  canForceDependencies: boolean;
+}) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
   const [includeDeleted, setIncludeDeleted] = useState(false);
@@ -81,13 +87,17 @@ function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
   const requests = useRef(new Map<string, RequestIdentity>());
   const refresh = () => void data.reload();
   const close = () => setPanel(null);
-  const perform = async (kind: ManagedJobAction, job: ManagedJob) => {
+  const perform = async (
+    kind: ManagedJobAction,
+    job: ManagedJob,
+    ignoreDependencies = false,
+  ) => {
     setActionError(null);
     if (kind === "runBatch") {
-      const result = await data.runBatch(job);
+      const result = await data.runBatch(job, ignoreDependencies);
       if (result)
         message.success(
-          `整批运行已受理，已登记 ${result.enqueued_intents} 条执行`,
+          `${result.dependency_forced_by ? "强制运行" : "整批运行"}已受理，已登记 ${result.enqueued_intents} 条执行`,
         );
       return;
     }
@@ -113,13 +123,14 @@ function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
     const identity = requests.current.get(key) ?? new RequestIdentity();
     requests.current.set(key, identity);
     try {
-      const result = await data[kind](
-        job,
-        identity.for({
+      const requestId = identity.for({
           definition: job.definition_version,
           management: job.management_version,
-        }),
-      );
+          ...(kind === "run" ? { ignoreDependencies } : {}),
+      });
+      const result = kind === "run"
+        ? await data.run(job, requestId, ignoreDependencies)
+        : await data[kind](job, requestId);
       if (result) {
         identity.reset();
         setPanel({ kind: "progress", job });
@@ -129,6 +140,7 @@ function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
     }
   };
   const columns = createManagedColumns({
+    canForceDependencies,
     t,
     models,
     message,
@@ -253,7 +265,7 @@ function SchedulerCronWorkspace({ context }: { context: ManagedCronContext }) {
           rowKey={(job) =>
             JSON.stringify([job.tenant_id, job.source_id, job.agent_id, job.id])
           }
-          scroll={{ x: 1771 }}
+          scroll={{ x: 1621 }}
           locale={
             hasFilters
               ? {
@@ -375,7 +387,12 @@ export default function SchedulerCronJobsPage() {
           {
             key: "jobs",
             label: "定时任务",
-            children: <SchedulerCronWorkspace context={context} />,
+            children: (
+              <SchedulerCronWorkspace
+                context={context}
+                canForceDependencies={manager || admin}
+              />
+            ),
           },
           {
             key: "rechecks",

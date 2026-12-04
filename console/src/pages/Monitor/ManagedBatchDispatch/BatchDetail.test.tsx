@@ -13,6 +13,7 @@ import type { ManagedBatch } from "@/api/modules/managedBatchBoard";
 const api = vi.hoisted(() => ({
   detail: vi.fn(),
   pause: vi.fn(),
+  dependencies: vi.fn(),
 }));
 vi.mock("../../../api/modules/managedBatchBoard", () => ({
   managedBatchBoard: api,
@@ -22,6 +23,64 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
+
+it.each(["waiting", null] as const)(
+  "按批次依赖状态决定是否显示检查明细 %s",
+  async (dependencyStatus) => {
+    const batch = {
+      batch_id: "batch-dependency",
+      job_id: "parent",
+      member_count: 1,
+      status: "pending",
+      dependency_status: dependencyStatus,
+    } as ManagedBatch;
+    api.detail.mockResolvedValue({
+      batch,
+      members: [],
+      member_total: 0,
+      events: [],
+      event_total: 0,
+    });
+    api.dependencies.mockResolvedValue({
+      items: [
+        {
+          check_id: 1,
+          dependency_id: "upstream",
+          ready: false,
+          reason: "value_mismatch",
+          http_status: 200,
+        },
+      ],
+      total: 1,
+    });
+    render(
+      <BatchDetail
+        source="bank"
+        actor="manager"
+        batch={batch}
+        refresh={0}
+        onQueued={() => {}}
+      />,
+    );
+    await screen.findByRole("tab", { name: "执行成员 (0)" });
+    const tab = screen.queryByRole("tab", { name: "依赖" });
+    expect(api.dependencies).not.toHaveBeenCalled();
+    if (!dependencyStatus) {
+      expect(tab).not.toBeInTheDocument();
+      return;
+    }
+    expect(tab).toBeInTheDocument();
+    fireEvent.click(tab!);
+    expect(await screen.findByText("取值不匹配")).toBeInTheDocument();
+    expect(api.dependencies).toHaveBeenCalledWith(
+      "bank",
+      "batch-dependency",
+      1,
+      20,
+      expect.any(AbortSignal),
+    );
+  },
+);
 
 it("当前批次可按异步子任务状态查询成员", async () => {
   const batch = {

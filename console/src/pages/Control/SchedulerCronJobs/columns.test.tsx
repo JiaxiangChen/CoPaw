@@ -56,7 +56,7 @@ function column(key: string): ColumnType<ManagedJob> {
   }).find((item) => item.key === key)! as ColumnType<ManagedJob>;
 }
 
-it("管理列包括可排序的创建时间和更新时间", () => {
+it("按任务管理顺序排列，并保留创建时间和更新时间排序", () => {
   const columns = createManagedColumns({
     t: ((key: string) => key) as TFunction,
     models: { options: [], tenantDefaultLabel: "默认模型" },
@@ -68,15 +68,15 @@ it("管理列包括可排序的创建时间和更新时间", () => {
   expect(columns.map((item) => item.key)).toEqual([
     "name",
     "run_date_range",
-    "cron",
-    "enabled",
     "dispatch_state",
-    "management_status",
-    "last_status",
     "created_at",
     "updated_at",
+    "enabled",
+    "management_status",
+    "last_status",
     "action",
   ]);
+  expect(column("run_date_range").title).toBe("可执行日期/时间");
   expect(typeof column("created_at").sorter).toBe("function");
   expect(typeof column("updated_at").sorter).toBe("function");
 });
@@ -182,7 +182,24 @@ it("失败悬浮同时包含北京时间和完整错误", async () => {
   expect(tip).toHaveTextContent("workflow sapId does not match target user");
 });
 
-it("列表展示可执行时间区间，未配置时显示不限日期段", () => {
+it("较新的依赖跳过显示原因和北京时间，运行中仍优先展示", async () => {
+  const record = {
+    ...job("ordinary", false),
+    dependency_skipped_at: "2026-11-03T01:03:00+00:00",
+    state: { last_status: "success", last_run_at: "2026-11-03T01:02:00" },
+  } as ManagedJob;
+  const result = column("last_status");
+  const { rerender } = render(<>{result.render?.(null, record, 0)}</>);
+  fireEvent.mouseEnter(screen.getByText("已跳过"));
+  const tooltip = await screen.findByRole("tooltip");
+  expect(tooltip).toHaveTextContent("跳过时间：2026-11-03 09:03:00");
+  expect(tooltip).toHaveTextContent("跳过原因：任务依赖未就绪");
+  const running = { ...record, task: { is_running: true } } as ManagedJob;
+  rerender(<>{result.render?.(null, running, 0)}</>);
+  expect(screen.getByText("运行中")).toBeVisible();
+});
+
+it("同一列展示可执行日期和执行时间，未配置日期时显示不限日期段", () => {
   const record = {
     ...job("ordinary", false),
     run_date_range: { start_date: "2026-11-01", end_date: "2026-11-30" },
@@ -191,10 +208,12 @@ it("列表展示可执行时间区间，未配置时显示不限日期段", () =
   expect(dateColumn).toBeDefined();
   const view = render(<>{dateColumn.render?.(null, record, 0)}</>);
   expect(screen.getByText(/2026-11-01.*2026-11-30/)).toBeVisible();
+  expect(screen.getByText(/09:00/)).toBeVisible();
   view.unmount();
   render(<>{dateColumn.render?.(null, job("ordinary", true), 0)}</>);
   expect(screen.getByText("不限日期段")).toBeVisible();
   expect(screen.getByText("继承父任务")).toBeVisible();
+  expect(screen.getByText(/10:30/)).toBeVisible();
 });
 
 it.each(["batch_enabled", "batch_paused"] as const)(
@@ -203,7 +222,7 @@ it.each(["batch_enabled", "batch_paused"] as const)(
     for (const child of [false, true]) {
       const record = job(mode, child);
       const view = render(
-        <>{column("cron").render?.(record.schedule.cron, record, 0)}</>,
+        <>{column("run_date_range").render?.(null, record, 0)}</>,
       );
       const badge = screen.getByText("批调度");
       expect(badge).toHaveClass("ant-tag-processing");
@@ -219,7 +238,7 @@ it.each(["batch_enabled", "batch_paused"] as const)(
 it("普通任务即使残留旧批标记也不显示，普通子任务保留自己的时间", () => {
   const record = job("ordinary", true);
   record.meta!.broadcast_dispatch_intents_enabled = true;
-  render(<>{column("cron").render?.(record.schedule.cron, record, 0)}</>);
+  render(<>{column("run_date_range").render?.(null, record, 0)}</>);
   expect(screen.queryByText("批调度")).toBeNull();
   expect(screen.getByText(/10:30/)).toBeVisible();
 });
