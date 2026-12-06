@@ -63,6 +63,12 @@ class SubtaskModel(BaseModel):
         le=1,
         description="是否有关联主任务: 0-否, 1-是",
     )
+    has_plan_task: int = Field(
+        default=1,
+        ge=0,
+        le=1,
+        description="list是否含plan子任务: 0-否, 1-是",
+    )
     status: Optional[str] = Field(
         default=None,
         description="子任务状态: SUC/FAIL/PART_SUC/TIMEOUT",
@@ -142,6 +148,12 @@ class SubtaskCreateRequest(BaseModel):
         ge=0,
         le=1,
         description="是否有关联主任务: 0-否, 1-是",
+    )
+    has_plan_task: int = Field(
+        default=1,
+        ge=0,
+        le=1,
+        description="list是否含plan子任务: 0-否, 1-是",
     )
     template_id: Optional[int] = Field(
         default=None,

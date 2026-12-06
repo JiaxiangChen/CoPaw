@@ -350,6 +350,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_subtasks (
     notification_content_zhaohu VARCHAR(5000) DEFAULT NULL COMMENT '招乎渠道通知消息内容',
     need_notification TINYINT(1) DEFAULT 1 COMMENT '是否需要通知: 0-否, 1-是',
     has_main_task TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否有关联主任务: 0-否, 1-是',
+    has_plan_task TINYINT(1) NOT NULL DEFAULT 1 COMMENT 'list是否含plan子任务: 0-否, 1-是',
     status       VARCHAR(16) DEFAULT NULL COMMENT '子任务状态: SUC/FAIL/PART_SUC/TIMEOUT',
     error_type   VARCHAR(128) DEFAULT NULL COMMENT '错误类型',
     error_reason VARCHAR(2048) DEFAULT NULL COMMENT '错误原因',
@@ -824,6 +825,13 @@ COMMENT '是否有关联主任务: 0-否, 1-是'
 AFTER need_notification
 """
 
+ALTER_CRON_SUBTASKS_HAS_PLAN_TASK = """
+ALTER TABLE swe_cron_subtasks
+ADD COLUMN has_plan_task TINYINT(1) NOT NULL DEFAULT 1
+COMMENT 'list是否含plan子任务: 0-否, 1-是'
+AFTER has_main_task
+"""
+
 ALTER_CRON_EXECUTIONS_NEED_NOTIFICATION = """
 ALTER TABLE swe_cron_executions
 ADD COLUMN need_notification TINYINT(1) DEFAULT 1
@@ -973,6 +981,7 @@ async def init_database_tables() -> None:
             "ALTER TABLE swe_cron_executions ADD COLUMN error_type LONGTEXT DEFAULT NULL COMMENT '子任务错误类型，逗号分隔'",
             ALTER_CRON_SUBTASKS_NEED_NOTIFICATION,
             ALTER_CRON_SUBTASKS_HAS_MAIN_TASK,
+            ALTER_CRON_SUBTASKS_HAS_PLAN_TASK,
             ALTER_CRON_EXECUTIONS_NEED_NOTIFICATION,
         ]:
             try:

@@ -66,6 +66,7 @@ class QueryService:
         notification_content_zhaohu: Optional[str] = None,
         need_notification: int = 1,
         has_main_task: int = 1,
+        has_plan_task: int = 1,
         template_id: Optional[int] = None,
         result_id: Optional[str] = None,
         status: Optional[str] = None,
@@ -85,6 +86,7 @@ class QueryService:
             notification_content_zhaohu: Zhaohu channel notification content
             need_notification: Whether notification is needed (0 or 1)
             has_main_task: Whether the subtask has a main task (0 or 1)
+            has_plan_task: Whether a list includes plan subtasks (0 or 1)
             template_id: Template ID for html content rendering
             result_id: ES document ID for reference
             status: Subtask status (SUC/FAIL/TIMEOUT)
@@ -128,6 +130,7 @@ class QueryService:
                 notification_content_zhaohu,
                 need_notification,
                 has_main_task,
+                has_plan_task,
                 status,
                 info,
                 created_at,
@@ -137,7 +140,7 @@ class QueryService:
             )
             VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, NULL, %s, %s
+                %s, %s, %s, %s, %s, %s, NULL, %s, %s
             )
         """
         now = datetime.now()
@@ -155,6 +158,7 @@ class QueryService:
                 notification_content_zhaohu,
                 need_notification,
                 has_main_task,
+                has_plan_task,
                 status,
                 info,
                 now,
@@ -824,7 +828,8 @@ class QueryService:
                 template_id,
                 result_id,
                 status,
-                created_at
+                created_at,
+                has_plan_task
             FROM swe_cron_subtasks
             WHERE trace_id IN ({placeholders})
               AND status = 'SUC'
@@ -840,11 +845,23 @@ class QueryService:
         for row in rows:
             trace_id = row.get("trace_id") or ""
             grouped.setdefault(trace_id, []).append(row)
-        return {
-            trace_id: self._dedupe_success_subtasks(subtasks)
-            for trace_id, subtasks in grouped.items()
-            if any(subtask.get("task_type") == "plan" for subtask in subtasks)
-        }
+        eligible_by_trace: dict[str, list[dict]] = {}
+        for trace_id, subtasks in grouped.items():
+            has_successful_plan = any(
+                subtask.get("task_type") == "plan" for subtask in subtasks
+            )
+            eligible_subtasks = [
+                subtask
+                for subtask in subtasks
+                if subtask.get("task_type") == "plan"
+                or subtask.get("has_plan_task", 1) == 0
+                or has_successful_plan
+            ]
+            if eligible_subtasks:
+                eligible_by_trace[trace_id] = self._dedupe_success_subtasks(
+                    eligible_subtasks,
+                )
+        return eligible_by_trace
 
     async def _mark_previous_result_index_stale(
         self,

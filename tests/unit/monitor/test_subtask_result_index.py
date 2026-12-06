@@ -399,29 +399,38 @@ def test_success_lists_require_success_plan_in_same_trace():
             """CREATE TABLE swe_cron_subtasks (
                 id INTEGER, trace_id TEXT, task_id TEXT, filename TEXT,
                 task_type TEXT, custuid TEXT, cust_nm TEXT, bbk_org_id TEXT,
-                template_id INTEGER, result_id TEXT, status TEXT, created_at TEXT
+                template_id INTEGER, result_id TEXT, status TEXT, created_at TEXT,
+                has_plan_task INTEGER NOT NULL DEFAULT 1
             )""",
         )
         cases = [
-            ("plan-only", "plan", "SUC", 1, "doc"),
-            ("list-only", "list", "SUC", 1, "doc"),
-            ("both", "list", "SUC", 1, "list-doc"),
-            ("both", "plan", "SUC", 1, "plan-doc"),
-            ("failed-plan", "list", "SUC", 1, "doc"),
-            ("failed-plan", "plan", "FAIL", 1, "doc"),
-            ("pending-plan", "list", "SUC", 1, "doc"),
-            ("pending-plan", "plan", None, 1, "doc"),
-            ("unindexed-plan", "list", "SUC", 1, "doc"),
-            ("unindexed-plan", "plan", "SUC", None, None),
-            ("failed-list", "list", "FAIL", 1, "doc"),
-            ("failed-list", "plan", "SUC", 1, "doc"),
+            ("plan-only", "plan", "SUC", 1, "doc", 1),
+            ("list-only", "list", "SUC", 1, "doc", 0),
+            ("list-only-default", "list", "SUC", 1, "doc", 1),
+            ("both", "list", "SUC", 1, "list-doc", 1),
+            ("both", "plan", "SUC", 1, "plan-doc", 1),
+            ("failed-plan", "list", "SUC", 1, "doc", 1),
+            ("failed-plan", "plan", "FAIL", 1, "doc", 1),
+            ("pending-plan", "list", "SUC", 1, "doc", 1),
+            ("pending-plan", "plan", None, 1, "doc", 1),
+            ("unindexed-plan", "list", "SUC", 1, "doc", 1),
+            ("unindexed-plan", "plan", "SUC", None, None, 1),
+            ("failed-list", "list", "FAIL", 1, "doc", 1),
+            ("failed-list", "plan", "SUC", 1, "doc", 1),
         ]
-        for number, (trace, kind, status, template, result) in enumerate(
+        for number, (
+            trace,
+            kind,
+            status,
+            template,
+            result,
+            has_plan,
+        ) in enumerate(
             cases,
         ):
             connection.execute(
                 """INSERT INTO swe_cron_subtasks
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     number,
                     trace,
@@ -435,6 +444,7 @@ def test_success_lists_require_success_plan_in_same_trace():
                     result,
                     status,
                     "2026-12-01 00:00:00",
+                    has_plan,
                 ),
             )
         grouped = asyncio.run(
@@ -449,6 +459,7 @@ def test_success_lists_require_success_plan_in_same_trace():
             for trace, rows in grouped.items()
         } == {
             "plan-only": {"plan"},
+            "list-only": {"list"},
             "both": {"list", "plan"},
             "failed-list": {"plan"},
         }

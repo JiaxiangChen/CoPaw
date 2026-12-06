@@ -102,6 +102,8 @@ def test_create_subtask_defaults_has_main_task_to_one():
     insert_sql, insert_params = db.execute_calls[0]
     assert "has_main_task" in insert_sql
     assert insert_params[10] == 1
+    assert "has_plan_task" in insert_sql
+    assert insert_params[11] == 1
 
 
 def test_standalone_success_writes_index_and_status_in_one_transaction():

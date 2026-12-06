@@ -68,6 +68,7 @@ async def create_subtask(
             notification_content_zhaohu=request.notification_content_zhaohu,
             need_notification=request.need_notification,
             has_main_task=request.has_main_task,
+            has_plan_task=request.has_plan_task,
             template_id=request.template_id,
             result_id=request.result_id,
             status=request.status,
