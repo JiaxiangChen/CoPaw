@@ -145,6 +145,12 @@ CREATE TABLE IF NOT EXISTS swe_cron_executions (
     -- 执行状态
     status          VARCHAR(16) NOT NULL COMMENT '状态: success/error/cancelled/timeout/skipped',
     async_status    VARCHAR(16) DEFAULT NULL COMMENT '异步任务执行状态: success/error',
+    factory_trace_id VARCHAR(64) DEFAULT NULL COMMENT '智能工场trace ID',
+    inTime          DATETIME DEFAULT NULL COMMENT '智能工场最早开始时间',
+    outTime         DATETIME DEFAULT NULL COMMENT '智能工场最晚结束时间',
+    usedTokens      BIGINT DEFAULT NULL COMMENT '智能工场总token消耗',
+    inputToken      BIGINT DEFAULT NULL COMMENT '智能工场输入token消耗',
+    outputToken     BIGINT DEFAULT NULL COMMENT '智能工场输出token消耗',
     error_type      VARCHAR(64) DEFAULT NULL COMMENT '异步失败原始类型，例如 Prompt',
     need_notification TINYINT(1) DEFAULT 0 COMMENT '是否需要通知: 0-否, 1-是',
     error_message   VARCHAR(2048) DEFAULT '' COMMENT '错误信息',
@@ -352,6 +358,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_subtasks (
     has_main_task TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否有关联主任务: 0-否, 1-是',
     has_plan_task TINYINT(1) NOT NULL DEFAULT 1 COMMENT 'list是否含plan子任务: 0-否, 1-是',
     status       VARCHAR(16) DEFAULT NULL COMMENT '子任务状态: SUC/FAIL/PART_SUC/TIMEOUT',
+    factory_trace_id VARCHAR(64) DEFAULT NULL COMMENT '智能工场trace ID',
     error_type   VARCHAR(128) DEFAULT NULL COMMENT '错误类型',
     error_reason VARCHAR(2048) DEFAULT NULL COMMENT '错误原因',
     info         VARCHAR(2048) DEFAULT '' COMMENT '预留扩展信息',
@@ -737,6 +744,16 @@ ALTER_CRON_EXECUTIONS_ASYNC_STATUS = [
     """,
 ]
 
+ALTER_FACTORY_TRACE_COLUMNS = [
+    "ALTER TABLE swe_cron_subtasks ADD COLUMN factory_trace_id VARCHAR(64) DEFAULT NULL COMMENT '智能工场trace ID'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN factory_trace_id VARCHAR(64) DEFAULT NULL COMMENT '智能工场trace ID'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN inTime DATETIME DEFAULT NULL COMMENT '智能工场最早开始时间'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN outTime DATETIME DEFAULT NULL COMMENT '智能工场最晚结束时间'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN usedTokens BIGINT DEFAULT NULL COMMENT '智能工场总token消耗'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN inputToken BIGINT DEFAULT NULL COMMENT '智能工场输入token消耗'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN outputToken BIGINT DEFAULT NULL COMMENT '智能工场输出token消耗'",
+]
+
 # SQL for adding filename column to cron_subtasks table
 ALTER_CRON_SUBTASKS_FILENAME = """
 ALTER TABLE swe_cron_subtasks
@@ -958,6 +975,15 @@ async def init_database_tables() -> None:
                 if "duplicate" not in message and "exists" not in message:
                     raise
         logger.info("Ensured cron execution async_status column")
+
+        for statement in ALTER_FACTORY_TRACE_COLUMNS:
+            try:
+                await db.execute(statement)
+            except Exception as exc:  # pylint: disable=broad-except
+                message = str(exc).lower()
+                if "duplicate" not in message and "exists" not in message:
+                    raise
+        logger.info("Ensured factory trace and statistics columns")
 
         try:
             await db.execute(ALTER_CRON_SUBTASKS_FILENAME)

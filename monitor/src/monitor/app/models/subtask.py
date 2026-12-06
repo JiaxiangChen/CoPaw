@@ -27,6 +27,10 @@ class SubtaskModel(BaseModel):
     id: Optional[int] = Field(default=None, description="主键ID")
     trace_id: str = Field(..., description="主任务trace_id")
     task_id: str = Field(..., description="子任务task_id")
+    factory_trace_id: Optional[str] = Field(
+        default=None,
+        description="智能工场trace ID",
+    )
     filename: str = Field(..., description="文件名")
     task_type: Optional[str] = Field(
         default=None,
@@ -217,6 +221,15 @@ class ExecutionAsyncStatusResponse(BaseModel):
     total_updated: int = Field(default=0, description="更新总数")
     total_success: int = Field(default=0, description="成功数")
     total_error: int = Field(default=0, description="错误数")
+
+
+class FactoryStatisticsSyncResponse(BaseModel):
+    """Response for factory execution statistics sync."""
+
+    success: bool = Field(default=True, description="是否成功")
+    total_scanned: int = Field(default=0, description="扫描总数")
+    total_updated: int = Field(default=0, description="统计更新数")
+    total_failed: int = Field(default=0, description="查询失败数")
 
 
 class FailedExecutionRerunRequest(BaseModel):

@@ -19,6 +19,9 @@ from ....config.constant import (
     ASYNC_TASK_APP_KEY,
     ASYNC_TASK_ENV_TAG,
     ASYNC_TASK_API_KEY,
+    FACTORY_LOG_QUERY_URL,
+    FACTORY_LOG_QUERY_API_KEY,
+    FACTORY_LOG_QUERY_LIMIT,
     RESULT_INDEX_PUSH_PLUGIN_ID,
     RESULT_INDEX_PUSH_PLUGIN_NAME,
     RESULT_INDEX_PUSH_QUESTION,
@@ -30,6 +33,7 @@ from ...models.subtask import (
     SubtaskSyncStatusResponse,
     SubtaskSyncDetailItem,
     ExecutionAsyncStatusResponse,
+    FactoryStatisticsSyncResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -251,6 +255,14 @@ class SyncService:
                 return None, f"API returned {api_response.status_code}"
 
             data = api_response.json()
+            body = data.get("body")
+            if subtask is not None and isinstance(body, dict):
+                factory_trace_id = body.get("traceId")
+                if (
+                    isinstance(factory_trace_id, str)
+                    and factory_trace_id.strip()
+                ):
+                    subtask.factory_trace_id = factory_trace_id.strip()
             status, error = self._parse_api_response(data)
             if subtask is not None and status:
                 subtask.error_type, subtask.error_reason = (
@@ -377,6 +389,7 @@ class SyncService:
                     error or "",
                     error_type=subtask.error_type,
                     error_reason=subtask.error_reason,
+                    factory_trace_id=subtask.factory_trace_id,
                 )
             detail.new_status = status
             logger.info(
@@ -471,6 +484,122 @@ class SyncService:
             total_success=success_count,
             total_error=error_count,
         )
+
+    async def sync_factory_execution_statistics(
+        self,
+    ) -> FactoryStatisticsSyncResponse:
+        """Fetch and persist factory log statistics for recent executions."""
+        if not FACTORY_LOG_QUERY_URL or not FACTORY_LOG_QUERY_API_KEY:
+            raise RuntimeError("Factory log query API is not configured")
+
+        executions = await self.query_service.get_pending_factory_statistics(
+            FACTORY_LOG_QUERY_LIMIT,
+        )
+        response = FactoryStatisticsSyncResponse(total_scanned=len(executions))
+        client = await self._get_client()
+
+        for execution in executions:
+            try:
+                records = await self._query_factory_logs(
+                    client,
+                    execution["factory_trace_id"],
+                )
+                if not records:
+                    continue
+                statistics = self._aggregate_factory_logs(records)
+                if statistics is None:
+                    continue
+                await self.query_service.update_factory_execution_statistics(
+                    execution["id"],
+                    statistics,
+                )
+                response.total_updated += 1
+            except Exception as exc:
+                response.total_failed += 1
+                logger.warning(
+                    "Factory log statistics query failed: execution_id=%s error=%s",
+                    execution["id"],
+                    exc,
+                )
+        return response
+
+    async def _query_factory_logs(
+        self,
+        client: httpx.AsyncClient,
+        factory_trace_id: str,
+    ) -> list[dict]:
+        """Fetch every page of logs associated with one factory trace."""
+        records = []
+        current = 1
+        total_pages = 1
+        while current <= total_pages:
+            response = await client.post(
+                FACTORY_LOG_QUERY_URL,
+                headers={"API-Key": FACTORY_LOG_QUERY_API_KEY},
+                json={
+                    "current": current,
+                    "pageSize": 500,
+                    "withDetail": False,
+                    "skipLargeFieldRestore": False,
+                    "withMetadataName": False,
+                    "traceIds": [factory_trace_id],
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+            if data.get("returnCode") != "SUC0000":
+                raise ValueError(
+                    f"Factory log API returnCode={data.get('returnCode')}",
+                )
+            body = data.get("body")
+            if not isinstance(body, dict):
+                raise ValueError("Factory log API response has no body")
+            page_records = body.get("list")
+            if not isinstance(page_records, list):
+                raise ValueError("Factory log API response has invalid list")
+            records.extend(
+                row for row in page_records if isinstance(row, dict)
+            )
+            total_pages = int(body.get("totalPage") or 1)
+            current += 1
+        return records
+
+    @staticmethod
+    def _aggregate_factory_logs(records: list[dict]) -> Optional[dict]:
+        """Aggregate time bounds and token usage across factory log rows."""
+        from_times = []
+        to_times = []
+        used_tokens = 0
+        input_tokens = 0
+        output_tokens = 0
+        for record in records:
+            in_time = SyncService._parse_factory_time(record.get("inTime"))
+            out_time = SyncService._parse_factory_time(record.get("outTime"))
+            if in_time is None or out_time is None:
+                return None
+            from_times.append(in_time)
+            to_times.append(out_time)
+            used_tokens += int(record.get("usedTokens") or 0)
+            input_tokens += int(record.get("inputToken") or 0)
+            output_tokens += int(record.get("outputToken") or 0)
+        if not from_times or not to_times:
+            return None
+        return {
+            "inTime": min(from_times),
+            "outTime": max(to_times),
+            "usedTokens": used_tokens,
+            "inputToken": input_tokens,
+            "outputToken": output_tokens,
+        }
+
+    @staticmethod
+    def _parse_factory_time(value: object) -> Optional[datetime]:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            return datetime.fromisoformat(value.strip())
+        except ValueError:
+            return datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S")
 
 
 # Global service instance

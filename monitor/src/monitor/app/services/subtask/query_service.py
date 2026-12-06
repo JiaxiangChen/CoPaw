@@ -207,7 +207,8 @@ class QueryService:
             SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
-                   bbk_org_id, template_id, result_id, created_at, updated_at
+                   bbk_org_id, template_id, result_id, created_at, updated_at,
+                   factory_trace_id
             FROM swe_cron_subtasks
             WHERE trace_id = %s AND task_id = %s
         """
@@ -236,6 +237,7 @@ class QueryService:
             result_id=row.get("result_id"),
             created_at=row.get("created_at"),
             updated_at=row.get("updated_at"),
+            factory_trace_id=row.get("factory_trace_id"),
         )
 
     async def get_pending_subtasks(
@@ -257,7 +259,8 @@ class QueryService:
             SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
-                   bbk_org_id, template_id, result_id, created_at, updated_at
+                   bbk_org_id, template_id, result_id, created_at, updated_at,
+                   factory_trace_id
             FROM swe_cron_subtasks
             WHERE status IS NULL OR status = ''
             ORDER BY created_at ASC
@@ -290,6 +293,7 @@ class QueryService:
                 result_id=row.get("result_id"),
                 created_at=row.get("created_at"),
                 updated_at=row.get("updated_at"),
+                factory_trace_id=row.get("factory_trace_id"),
             )
             for row in rows
         ]
@@ -316,7 +320,8 @@ class QueryService:
             SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
-                   bbk_org_id, template_id, result_id, created_at, updated_at
+                   bbk_org_id, template_id, result_id, created_at, updated_at,
+                   factory_trace_id
             FROM swe_cron_subtasks
             WHERE status IS NULL OR status = ''
             ORDER BY created_at ASC
@@ -349,6 +354,7 @@ class QueryService:
                 result_id=row.get("result_id"),
                 created_at=row.get("created_at"),
                 updated_at=row.get("updated_at"),
+                factory_trace_id=row.get("factory_trace_id"),
             )
             for row in rows
         ]
@@ -415,6 +421,7 @@ class QueryService:
         error_msg: str,
         error_type: Optional[str] = None,
         error_reason: Optional[str] = None,
+        factory_trace_id: Optional[str] = None,
     ) -> bool:
         """Update subtask status.
 
@@ -433,7 +440,8 @@ class QueryService:
         query = """
             UPDATE swe_cron_subtasks
             SET status = %s, updated_at = %s, info = %s,
-                error_type = %s, error_reason = %s
+                error_type = %s, error_reason = %s,
+                factory_trace_id = COALESCE(%s, factory_trace_id)
             WHERE task_id = %s AND trace_id = %s
         """
         now = datetime.now()
@@ -445,6 +453,7 @@ class QueryService:
                 error_msg,
                 error_type,
                 error_reason,
+                factory_trace_id,
                 task_id,
                 trace_id,
             ),
@@ -503,10 +512,11 @@ class QueryService:
         await self.db.execute(
             """
                 UPDATE swe_cron_subtasks
-                SET status = %s, updated_at = %s
+                SET status = %s, updated_at = %s,
+                    factory_trace_id = COALESCE(%s, factory_trace_id)
                 WHERE id = %s
             """,
-            (status, datetime.now(), subtask.id),
+            (status, datetime.now(), subtask.factory_trace_id, subtask.id),
         )
 
     async def complete_standalone_success_subtask(
@@ -705,6 +715,55 @@ class QueryService:
             "Updated execution async_status: id=%s async_status=%s",
             execution_id,
             async_status,
+        )
+        return True
+
+    async def get_pending_factory_statistics(
+        self,
+        limit: int,
+    ) -> list[dict]:
+        """Get recent executions with a factory trace and no statistics."""
+        if not self.db:
+            return []
+        return await self.db.fetch_all(
+            """
+                SELECT id, factory_trace_id
+                FROM swe_cron_executions
+                WHERE factory_trace_id IS NOT NULL
+                  AND factory_trace_id <> ''
+                  AND actual_time >= DATE_SUB(NOW(), INTERVAL 10 HOUR)
+                  AND actual_time <= NOW()
+                  AND inTime IS NULL
+                  AND outTime IS NULL
+                ORDER BY actual_time ASC
+                LIMIT %s
+            """,
+            (limit,),
+        )
+
+    async def update_factory_execution_statistics(
+        self,
+        execution_id: int,
+        statistics: dict,
+    ) -> bool:
+        """Persist aggregated factory log statistics once per execution."""
+        if not self.db:
+            return False
+        await self.db.execute(
+            """
+                UPDATE swe_cron_executions
+                SET inTime = %s, outTime = %s, usedTokens = %s,
+                    inputToken = %s, outputToken = %s
+                WHERE id = %s AND inTime IS NULL AND outTime IS NULL
+            """,
+            (
+                statistics["inTime"],
+                statistics["outTime"],
+                statistics["usedTokens"],
+                statistics["inputToken"],
+                statistics["outputToken"],
+                execution_id,
+            ),
         )
         return True
 
@@ -1482,6 +1541,12 @@ class QueryService:
             UPDATE swe_cron_executions e
             SET
                 async_status = 'success',
+                factory_trace_id = (
+                    SELECT s.factory_trace_id FROM swe_cron_subtasks s
+                    WHERE s.trace_id = e.trace_id
+                    AND s.task_type = 'list'
+                    LIMIT 1
+                ),
                 need_notification = COALESCE(
                     (
                         SELECT s.need_notification
@@ -1546,6 +1611,11 @@ class QueryService:
             """
                 UPDATE swe_cron_executions
                 SET async_status = 'error', error_type = %s,
+                    factory_trace_id = (
+                        SELECT s.factory_trace_id FROM swe_cron_subtasks s
+                        WHERE s.trace_id = swe_cron_executions.trace_id
+                        ORDER BY s.id LIMIT 1
+                    ),
                     need_notification = %s
                 WHERE id = %s AND (async_status IS NULL OR async_status = '')
             """,

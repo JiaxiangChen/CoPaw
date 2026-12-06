@@ -338,6 +338,20 @@ ASYNC_TASK_APP_KEY = EnvVarLoader.get_str("MONITOR_ASYNC_TASK_APP_KEY", "")
 ASYNC_TASK_ENV_TAG = EnvVarLoader.get_str("MONITOR_ASYNC_TASK_ENV_TAG", "")
 ASYNC_TASK_API_KEY = EnvVarLoader.get_str("MONITOR_ASYNC_TASK_API_KEY", "")
 
+FACTORY_LOG_QUERY_URL = EnvVarLoader.get_str(
+    "MONITOR_FACTORY_LOG_QUERY_URL",
+    "",
+)
+FACTORY_LOG_QUERY_API_KEY = EnvVarLoader.get_str(
+    "MONITOR_FACTORY_LOG_QUERY_API_KEY",
+    "",
+)
+FACTORY_LOG_QUERY_LIMIT = EnvVarLoader.get_int(
+    "MONITOR_FACTORY_LOG_QUERY_LIMIT",
+    100,
+    min_value=1,
+)
+
 RESULT_INDEX_PUSH_URL = EnvVarLoader.get_str(
     "MONITOR_RESULT_INDEX_PUSH_URL",
     "",
