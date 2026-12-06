@@ -757,11 +757,11 @@ def _message_sort_key(message: ChatMessage) -> tuple[int, datetime]:
     return (1, datetime.max.replace(tzinfo=timezone.utc))
 
 
-async def get_workspace(request: Request):
+async def get_workspace(request: Request, agent_id: str | None = None):
     """Get the workspace for the active agent."""
     from ..agent_context import get_agent_for_request
 
-    return await get_agent_for_request(request)
+    return await get_agent_for_request(request, agent_id=agent_id)
 
 
 async def get_chat_manager(
@@ -1107,6 +1107,50 @@ def _slice_answer_turn(
             end_index = index
             break
     return messages[anchor_index:end_index]
+
+
+class ChatSearchRequest(BaseModel):
+    query: str = Field(max_length=200)
+    limit: int = Field(default=20, ge=1, le=100)
+    cursor: str | None = Field(default=None, max_length=4096)
+
+
+@router.get("/-/search-capability")
+async def chat_search_capability():
+    from .chat_search import chat_search_enabled
+
+    return {"enabled": chat_search_enabled()}
+
+
+@router.post("/-/search")
+async def search_chats(
+    request: Request,
+    body: ChatSearchRequest,
+    mgr: ChatManager = Depends(get_chat_manager),
+    workspace=Depends(get_workspace),
+):
+    from .chat_search import chat_search_enabled, search_page
+
+    if not chat_search_enabled():
+        raise HTTPException(status_code=404, detail="Chat search is disabled")
+    user_id = _request_user_id(request)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="User identity required")
+    query = body.query.strip()
+    try:
+        return await _storage_call(
+            search_page,
+            mgr,
+            workspace,
+            query=query,
+            user_id=user_id,
+            source_id=_request_source_id(request),
+            agent_id=_request_agent_id(request, workspace),
+            limit=body.limit,
+            cursor=body.cursor,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.get("/-/summaries", response_model=ChatSummaryPage)

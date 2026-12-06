@@ -35,6 +35,8 @@ async def lock_batch(tx, receipt):
 
 async def set_batch_paused(db, caller, batch_id, paused):
     receipt = await read_batch(db, caller, batch_id)
+    if receipt.get("origin", "cron") != "cron":
+        raise LookupError("cron_batch_not_found")
     async with transaction(db) as tx:
         await lock_batch(tx, receipt)
         # Recheck ownership and receipt state after the lock.

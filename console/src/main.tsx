@@ -16,6 +16,7 @@ import { isExternalTokenEnabled, ensureValidToken } from "./api/externalToken";
 import { applyConsoleDesignTokens } from "./config/consoleDesignTokens";
 import { initializeChatPresentationFromUrl } from "./stores/chatPresentationStore";
 import AccessDeniedPage from "./access/AccessDeniedPage";
+import { isChatNotificationPermissionPage } from "./utils/chatReplyBrowserNotifications";
 import {
   getConsoleAccessDecision,
   runAccessControlledInitialization,
@@ -72,6 +73,13 @@ async function initializeAllowedApp(
 
 async function initializeApp(): Promise<void> {
   const root = createRoot(document.getElementById("root")!);
+  if (isChatNotificationPermissionPage()) {
+    // Render the permission-only page without opening a Console session.
+    const { default: ChatNotificationPermission } =
+      await import("./pages/ChatNotificationPermission");
+    root.render(<ChatNotificationPermission />);
+    return;
+  }
   const decision = getConsoleAccessDecision();
 
   await runAccessControlledInitialization({

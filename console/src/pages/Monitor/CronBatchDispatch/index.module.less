@@ -306,6 +306,17 @@
   margin: 0 0 7px;
 }
 
+.batchDependencyTime {
+  margin-bottom: 4px;
+  overflow: hidden;
+  color: #475467;
+  font-size: 11px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .batchProgress > strong {
   margin-bottom: 2px;
   color: #475467;
@@ -474,6 +485,20 @@
   align-items: center;
   margin-top: 3px;
   color: #f5b301;
+}
+
+.batchWorkerRatio {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  color: #475467;
+  font-size: 11px;
+  white-space: nowrap;
+
+  .followStars {
+    margin-top: 0;
+  }
 }
 
 .eventTab {

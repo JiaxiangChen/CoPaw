@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from ..calendar_schedule import allows, calendar_rule, candidate_cron
 
@@ -19,6 +20,8 @@ class TriggerObservation:
     now: datetime
     calendar: dict
     b3_trace_id: str | None = None
+    dependency: Any = None
+    dependency_forced_by: str | None = None
 
 
 async def admission(spec, logical, calendar, definition_version):

@@ -1,13 +1,13 @@
 # SubAgent 会话展示与自动刷新检查
 
-核对日期：2026-10-27。源码基线：`ab5d8ad12b65ea5464bd238e1e30e9987662929a`，工作区现有文档改动保留。GitNexus 绑定 `/Users/shixiangyi/code/Swe`（CoPaw），索引 commit 与 HEAD 一致。图谱未解析 JSX 对监控组件的调用边，相关关系以源码为准。
+核对日期：2026-10-27。源码基线：`ab5d8ad12b65ea5464bd238e1e30e9987662929a`，工作区现有文档改动保留。GitNexus 绑定仓库根（CoPaw），索引 commit 与 HEAD 一致。图谱未解析 JSX 对监控组件的调用边，相关关系以源码为准。
 
 ## 结论与正常链路
 
 原实现存在请求失败后停轮询、切换空会话接收旧响应、下一轮隐藏运行中任务三项缺陷。2026-10-27 已实施修复；下文保留原始复现，最新实现与验收见“修复落地”。
 
 1. `console/src/pages/Chat/index.tsx` 提交 `selected_expert_id`，本轮提交后清空专家选择并增加 `subAgentMonitorResetKey`。
-2. `runner.py::_selected_expert_start_tool_call` 将管理 UUID 解析为启用专家的运行名称，生成强制 `start_subagent`；Tool Guard 接受启动后继续发出 wait/get，直到选定 Run 终态。Plan/Goal 请求不会走普通专家选择路径。
+2. （修复前链路，仅作历史复现）旧 `_selected_expert_start_tool_call` 会在 Runner 侧生成强制 `start_subagent`；该符号已在 `0348bf315` 删除。当前选中专家只缩小可用目录，是否启动由 Main 决定，Monitor 依据实际发生的 start/wait/get/cancel 事件刷新。
 3. `runner/utils.py` 将工具调用/结果转换为包含 `content[].data.name` 的流帧；`useChatRequest.tsx:565` 将帧交给 `emitSubAgentRunsRefreshIfPresent`。
 4. 事件识别 start/wait/get/cancel 四种工具名。Monitor 收到事件立即 GET，再于 400ms 后确认一次；发现非终态可见 Run 后每 10 秒 GET，全部终态停止轮询。这里不是后台 worker 主动推送状态。
 5. `/subagents/runs?chat_id=...` 先解析 backend chat，再按 `chat.session_id` 过滤持久化 Run。Monitor 使用 `feedbackChatId`，不是直接使用逻辑 session_id。

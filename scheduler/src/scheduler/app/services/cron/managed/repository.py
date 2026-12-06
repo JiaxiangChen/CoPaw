@@ -26,9 +26,23 @@ _JOIN = " AND ".join(
 _STATE_SELECT = ", ".join(
     f"s.`{key}` AS `state_{key}`" for key in ("job_id", *STATE_COLUMNS)
 )
-_SELECT = (
-    f"SELECT d.*, {_STATE_SELECT} FROM swe_cron_jobs_v2 d "
-    f"LEFT JOIN swe_cron_job_states s ON {_JOIN}"
+_FROM = (
+    "FROM swe_cron_jobs_v2 d " f"LEFT JOIN swe_cron_job_states s ON {_JOIN}"
+)
+_SELECT = f"SELECT d.*, {_STATE_SELECT} {_FROM}"
+_SKIP_IDENTITY = " AND ".join(
+    f"r.`{key}` = d.`{key}` AND r.`{key}` COLLATE utf8mb4_bin = d.`{key}`"
+    for key in IDENTITY_FIELDS
+)
+# 按任务身份、状态和创建时间倒序，使用 idx_managed_execution_job。
+_DISPLAY_SELECT = (
+    f"SELECT d.*, {_STATE_SELECT}, ("
+    "SELECT r.created_at FROM swe_cron_execution_runs r "
+    f"WHERE {_SKIP_IDENTITY} AND r.status='skipped' AND r.kind='ordinary' "
+    "AND r.error_code='cron_dependency_not_ready' "
+    "AND (s.last_run_at IS NULL OR r.created_at > s.last_run_at) "
+    "ORDER BY r.created_at DESC LIMIT 1"
+    f") AS dependency_skipped_at {_FROM}"
 )
 _ORDER = ", ".join(f"d.`{key}`" for key in IDENTITY_FIELDS)
 
@@ -123,12 +137,14 @@ class ManagedCronRepository:
         params: tuple,
         *,
         limit: int,
+        include_dependency_skip: bool = False,
     ) -> list[dict]:
         try:
             if not getattr(self.db, "is_connected", False):
                 raise ManagedCronUnavailable("cron_database_unavailable")
+            select = _DISPLAY_SELECT if include_dependency_skip else _SELECT
             return await self.db.fetch_all(
-                f"{_SELECT} WHERE {' AND '.join(clauses)} ORDER BY {_ORDER} LIMIT %s",
+                f"{select} WHERE {' AND '.join(clauses)} ORDER BY {_ORDER} LIMIT %s",
                 (*params, limit),
             )
         except ManagedCronUnavailable:
@@ -136,12 +152,23 @@ class ManagedCronRepository:
         except Exception as exc:
             raise ManagedCronUnavailable("cron_database_unavailable") from exc
 
-    async def _get_row(self, key: tuple, include_deleted: bool) -> dict:
+    async def _get_row(
+        self,
+        key: tuple,
+        include_deleted: bool,
+        *,
+        include_dependency_skip: bool = False,
+    ) -> dict:
         clauses, params = _identity_terms(IDENTITY_FIELDS, key)
         clauses.append("d.management_owner = 'scheduler'")
         if not include_deleted:
             clauses.append("d.deleted_at IS NULL")
-        rows = await self._rows(clauses, tuple(params), limit=1)
+        rows = await self._rows(
+            clauses,
+            tuple(params),
+            limit=1,
+            include_dependency_skip=include_dependency_skip,
+        )
         if not rows:
             raise ManagedCronNotFound("cron_job_not_found")
         return rows[0]
@@ -151,8 +178,14 @@ class ManagedCronRepository:
         caller: CallerIdentity,
         job_id: str,
         deleted: bool,
+        *,
+        include_dependency_skip: bool = False,
     ) -> dict:
-        row = await self._get_row(caller.job_key(job_id), deleted)
+        row = await self._get_row(
+            caller.job_key(job_id),
+            deleted,
+            include_dependency_skip=include_dependency_skip,
+        )
         if caller.is_manager or row.get("creator_user_id") == caller.actor_id:
             return row
         parent_key = _parent_key(row)
@@ -162,6 +195,10 @@ class ManagedCronRepository:
                 return row
         raise ManagedCronNotFound("cron_job_not_found")
 
+    async def dependency_owner(self, row: dict) -> dict:
+        parent_key = _parent_key(row)
+        return await self._get_row(parent_key, False) if parent_key else row
+
     async def detail(
         self,
         caller: CallerIdentity,
@@ -169,7 +206,12 @@ class ManagedCronRepository:
         *,
         include_deleted: bool = False,
     ) -> dict:
-        row = await self._authorized_row(caller, job_id, include_deleted)
+        row = await self._authorized_row(
+            caller,
+            job_id,
+            include_deleted,
+            include_dependency_skip=True,
+        )
         return (
             await render_rows(
                 [row],
@@ -186,7 +228,12 @@ class ManagedCronRepository:
         *,
         parent_id: str | None = None,
     ) -> dict:
-        result = await self.page_rows(caller, options, parent_id=parent_id)
+        result = await self.page_rows(
+            caller,
+            options,
+            parent_id=parent_id,
+            include_dependency_skip=parent_id is None,
+        )
         if parent_id is None:
             await self._mark_distributed_parents(result["items"])
         result["items"] = await render_rows(
@@ -238,6 +285,7 @@ class ManagedCronRepository:
         options: QueryOptions,
         *,
         parent_id: str | None = None,
+        include_dependency_skip: bool = False,
     ) -> dict:
         limit = options.limit
         if not 1 <= limit <= 200:
@@ -273,7 +321,12 @@ class ManagedCronRepository:
         if after:
             clauses.append(f"({_ORDER}) > (%s, %s, %s, %s)")
             params.extend(after)
-        rows = await self._rows(clauses, tuple(params), limit=limit + 1)
+        rows = await self._rows(
+            clauses,
+            tuple(params),
+            limit=limit + 1,
+            include_dependency_skip=include_dependency_skip,
+        )
         more = len(rows) > limit
         rows = rows[:limit]
         result = {

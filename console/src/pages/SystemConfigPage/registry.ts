@@ -105,6 +105,14 @@ export const CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES: CurrentSourceConfigSwitchDef
         "关闭后不再注入 task progress 提示词，也不会写入或展示步骤进度。",
     },
     {
+      key: "feature_switches.chat_reply_browser_notifications_enabled",
+      path: ["feature_switches", "chat_reply_browser_notifications_enabled"],
+      defaultValue: false,
+      title: "Claw 回答完成浏览器通知",
+      description:
+        "开启后，用户授权即可在切换标签页时收到手动对话的回复提醒。定时任务完成时不会弹出这类通知。",
+    },
+    {
       key: "feature_switches.normal_mode_plan_interaction_tools_enabled",
       path: ["feature_switches", "normal_mode_plan_interaction_tools_enabled"],
       defaultValue: false,

@@ -1,4 +1,4 @@
-import { Tag, Tooltip } from "antd";
+import { Checkbox, Space, Tag, Tooltip } from "antd";
 import type { ColumnsType, ColumnType } from "antd/es/table";
 import type { MenuProps } from "antd";
 import { Button, Dropdown, Modal } from "@agentscope-ai/design";
@@ -9,7 +9,12 @@ import type { ExecutionModelOption } from "@/hooks/useExecutionModelOptions";
 import { isBroadcastChildJob } from "../CronJobs/components/columns";
 import { isBatchDispatchMode, MODE_LABELS, scheduleLabel } from "./helpers";
 import { dateRangeLabel, isDatePause } from "./dateRange";
-import { managementLabel, schedulingReasons } from "./presentation";
+import {
+  beijingRunTime,
+  managedTimeValue,
+  managementLabel,
+  schedulingReasons,
+} from "./presentation";
 import { ExecutionResult, TaskIdentity } from "./ManagedJobCells";
 import styles from "../CronJobs/index.module.less";
 import layout from "./management.module.less";
@@ -23,7 +28,8 @@ export type ManagedJobAction =
   | "remove"
   | "run"
   | "pause"
-  | "runBatch";
+  | "runBatch"
+  | "pushTemp";
 interface ColumnOptions {
   t: TFunction;
   models: { options: ExecutionModelOption[]; tenantDefaultLabel: string };
@@ -31,9 +37,14 @@ interface ColumnOptions {
     success: (text: string) => unknown;
     error: (text: string) => unknown;
   };
-  perform: (kind: ManagedJobAction, job: ManagedJob) => Promise<void>;
+  perform: (
+    kind: ManagedJobAction,
+    job: ManagedJob,
+    ignoreDependencies?: boolean,
+  ) => Promise<void>;
   setPanel: (panel: ManagedJobPanel) => void;
   busy: boolean;
+  canForceDependencies?: boolean;
 }
 const STATE_HELP =
   "可调度：当前策略允许自动调度，不代表正在运行或平台同步成功。\n未到生效日期／已过期：当前北京时间日期不在区间内。\n本任务已停用：仅本任务的开关关闭。\n自动暂停：例如未读结果过多。\n批入口已暂停：不再接受新批次，不代表所有成员都已停用。\n已删除：不再接受新执行，清理进度另查。多个限制会逐行显示。";
@@ -44,6 +55,7 @@ export function createManagedColumns({
   perform,
   setPanel,
   busy,
+  canForceDependencies,
 }: ColumnOptions): ColumnsType<ManagedJob> {
   const actions: ColumnType<ManagedJob> = {
     title: t("common.actions"),
@@ -52,6 +64,36 @@ export function createManagedColumns({
     width: 235,
     render: (_, job) => {
       const child = isBroadcastChildJob(job);
+      const confirmRun = (
+        kind: "run" | "runBatch",
+        title: string,
+        content: string,
+        okText: string,
+      ) => {
+        let ignoreDependencies = false;
+        Modal.confirm({
+          title,
+          content:
+            canForceDependencies && (child || job.dependencies?.length) ? (
+              <Space direction="vertical">
+                <span>{content}</span>
+                <Checkbox
+                  onChange={(event) => {
+                    ignoreDependencies = event.target.checked;
+                  }}
+                >
+                  忽略依赖强制运行
+                </Checkbox>
+              </Space>
+            ) : content,
+          okText,
+          cancelText: t("cronJobs.cancelText"),
+          onOk: () =>
+            ignoreDependencies
+              ? perform(kind, job, true)
+              : perform(kind, job),
+        });
+      };
       const items: MenuProps["items"] = [
         {
           key: "edit",
@@ -83,20 +125,36 @@ export function createManagedColumns({
                         job.deleted ||
                         job.dispatch_state !== "batch_enabled",
                       onClick: () =>
-                        Modal.confirm({
-                          title: `运行「${job.name}」整批？`,
-                          content:
-                            "符合条件的父任务和分发子任务将按批调度规则入队。",
-                          okText: "运行整批",
-                          cancelText: t("cronJobs.cancelText"),
-                          onOk: () => perform("runBatch", job),
-                        }),
+                        confirmRun(
+                          "runBatch",
+                          `运行「${job.name}」整批？`,
+                          "符合条件的父任务和分发子任务将按批调度规则入队。",
+                          "运行整批",
+                        ),
                     },
                   ]
                 : []),
               { type: "divider" as const },
             ]
           : []),
+        {
+          key: "pushTemp",
+          label: "推入临时队列",
+          disabled:
+            busy ||
+            job.deleted ||
+            !job.enabled ||
+            Boolean(job.task?.is_running || job.task?.is_paused),
+          onClick: () =>
+            Modal.confirm({
+              title: `把任务「${job.name}」推入临时队列？`,
+              content:
+                "后台会按批调度规则为它生成一次临时执行；同一任务在途期间重复推送会被去重。",
+              okText: "推入",
+              cancelText: t("cronJobs.cancelText"),
+              onOk: () => perform("pushTemp", job),
+            }),
+        },
         {
           key: "progress",
           label: "操作进度",
@@ -155,13 +213,12 @@ export function createManagedColumns({
               Boolean(job.task?.is_running || job.task?.is_paused)
             }
             onClick={() =>
-              Modal.confirm({
-                title: t("cronJobs.executeNowTitle"),
-                content: t("cronJobs.executeNowContent", { name: job.name }),
-                okText: t("cronJobs.executeNowConfirm"),
-                cancelText: t("cronJobs.cancelText"),
-                onOk: () => perform("run", job),
-              })
+              confirmRun(
+                "run",
+                t("cronJobs.executeNowTitle"),
+                t("cronJobs.executeNowContent", { name: job.name }),
+                t("cronJobs.executeNowConfirm"),
+              )
             }
           >
             立即执行
@@ -200,47 +257,65 @@ export function createManagedColumns({
       ),
     },
     {
-      title: "可执行日期",
+      title: "可执行日期/时间",
       key: "run_date_range",
-      width: 200,
+      width: 230,
       render: (_, job) => (
-        <Tooltip title="北京时间，包含首尾两天">
-          <span className={layout.dateRange}>
-            {dateRangeLabel(job.run_date_range)}
-            {isBroadcastChildJob(job) && (
-              <>
+        <>
+          <div>
+            <Tooltip title="北京时间，包含首尾两天">
+              <span className={layout.dateRange}>
+                {dateRangeLabel(job.run_date_range)}
+                {isBroadcastChildJob(job) && (
+                  <>
+                    <br />
+                    <Tag>继承父任务</Tag>
+                  </>
+                )}
+              </span>
+            </Tooltip>
+          </div>
+          <Tooltip
+            title={
+              <div className={layout.fullText}>
+                Cron 表达式：{job.schedule.cron}
                 <br />
-                <Tag>继承父任务</Tag>
-              </>
-            )}
-          </span>
-        </Tooltip>
+                时区：{job.schedule.timezone || "未记录"}
+              </div>
+            }
+          >
+            <span className={styles.cronText}>
+              {isBatchDispatchMode(job.dispatch_state) && (
+                <Tag color="processing">批调度</Tag>
+              )}
+              <span>{scheduleLabel(job.schedule.cron, t)}</span>
+            </span>
+          </Tooltip>
+        </>
       ),
     },
     {
-      title: "执行时间",
-      key: "cron",
-      dataIndex: ["schedule", "cron"],
-      width: 180,
-      render: (_, job) => (
-        <Tooltip
-          title={
-            <div className={layout.fullText}>
-              Cron 表达式：{job.schedule.cron}
-              <br />
-              时区：{job.schedule.timezone || "未记录"}
-            </div>
-          }
-        >
-          <span className={styles.cronText}>
-            {isBatchDispatchMode(job.dispatch_state) && (
-              <Tag color="processing">批调度</Tag>
-            )}
-            <span>{scheduleLabel(job.schedule.cron, t)}</span>
-          </span>
-        </Tooltip>
-      ),
+      title: "调度方式",
+      key: "dispatch_state",
+      width: 130,
+      render: (_, job) => MODE_LABELS[job.dispatch_state],
     },
+    ...(
+      [
+        ["created_at", "创建时间"],
+        ["updated_at", "更新时间"],
+      ] as const
+    ).map(([key, title]) => ({
+      title,
+      key,
+      dataIndex: key,
+      width: 168,
+      sorter: (a: ManagedJob, b: ManagedJob) =>
+        (managedTimeValue(a[key]) ?? 0) - (managedTimeValue(b[key]) ?? 0),
+      render: (value?: string | null) => (
+        <span className={layout.dateRange}>{beijingRunTime(value)}</span>
+      ),
+    })),
     {
       title: (
         <span>
@@ -265,12 +340,6 @@ export function createManagedColumns({
           ))}
         </div>
       ),
-    },
-    {
-      title: "调度方式",
-      key: "dispatch_state",
-      width: 130,
-      render: (_, job) => MODE_LABELS[job.dispatch_state],
     },
     {
       title: "管理状态",

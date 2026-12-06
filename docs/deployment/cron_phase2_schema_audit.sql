@@ -2,7 +2,7 @@
 -- 在 SWE、Scheduler、Monitor 实际共用的目标数据库中执行；空缺列结果才是通过。
 SELECT DATABASE() AS current_database, VERSION() AS database_version;
 
--- 第一项：检查新后台启动的16张表，以及智拓Workflow使用的2张既有绑定表。
+-- 第一项：检查新后台启动所需表和智拓 Workflow 使用的既有绑定表。
 SELECT required.table_name, required.column_name AS missing_column
 FROM (
   SELECT 'swe_cron_jobs_v2' AS table_name, 'tenant_id' AS column_name
@@ -108,6 +108,12 @@ FROM (
   SELECT 'swe_cron_job_states' AS table_name, 'batch_follow_updated_at' AS column_name
   UNION ALL
   SELECT 'swe_cron_job_states' AS table_name, 'batch_follow_updated_by' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_job_states' AS table_name, 'batch_worker_ratio' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_job_states' AS table_name, 'batch_worker_ratio_updated_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_job_states' AS table_name, 'batch_worker_ratio_updated_by' AS column_name
   UNION ALL
   SELECT 'swe_cron_job_states' AS table_name, 'pause_reason' AS column_name
   UNION ALL
@@ -676,6 +682,176 @@ FROM (
   SELECT 'swe_workflow_binding_versions' AS table_name, 'skill_id' AS column_name
   UNION ALL
   SELECT 'swe_workflow_binding_versions' AS table_name, 'config_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_control' AS table_name, 'source_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_control' AS table_name, 'paused' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_control' AS table_name, 'generation' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_control' AS table_name, 'cleared_by' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_control' AS table_name, 'cleared_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'request_pk' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'request_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'request_scope' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'request_hash' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'entry_point' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'actor_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'remote_ip' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'accepted_generation' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'accepted_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'item_count' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'next_item_index' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'status' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'lease_owner' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_requests' AS table_name, 'lease_until' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'request_pk' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'item_index' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'tenant_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'source_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'agent_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'job_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'outcome' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'reason' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'batch_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'execution_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'execution_status' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'attempt' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_temp_queue_request_items' AS table_name, 'processed_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_job_states' AS table_name, 'temp_queue_invalidation_version' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_execution_runs' AS table_name, 'temp_queue_generation' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_managed_trigger_receipts' AS table_name, 'origin' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'dependency_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'tenant_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'source_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'name' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'method' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'url' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'headers_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'query_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'body_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'success_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'timeout_ms' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'enabled' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'version' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'last_trial_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'last_trial_ok' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'last_trial_text' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'created_by' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'created_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'updated_by' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependencies' AS table_name, 'updated_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'check_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'source_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'tenant_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'agent_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'job_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'batch_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'execution_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'receipt_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'dependency_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'dependency_version' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'source' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'checked_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'ready' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'http_status' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'latency_ms' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'reason' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_dependency_checks' AS table_name, 'response_digest' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'batch_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'tenant_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'source_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'parent_job_id' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'status' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'snapshot_json' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'ready_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'next_check_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'deadline_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'last_reason' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'version' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'created_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_batch_dependencies' AS table_name, 'updated_at' AS column_name
 ) required
 LEFT JOIN information_schema.columns actual
   ON actual.table_schema=DATABASE()
@@ -707,7 +883,10 @@ WHERE table_schema=DATABASE()
   'swe_cron_dispatch_model_worker_policy',
   'swe_cron_dispatch_worker_strategy',
   'swe_workflow_bindings',
-  'swe_workflow_binding_versions'
+  'swe_workflow_binding_versions',
+  'swe_cron_dependencies',
+  'swe_cron_dependency_checks',
+  'swe_cron_batch_dependencies'
   )
 ORDER BY table_name,ordinal_position;
 

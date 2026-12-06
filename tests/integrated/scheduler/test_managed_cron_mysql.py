@@ -55,6 +55,9 @@ async def cleanup(db, tenant):
         (tenant,),
     )
     for table in (
+        "swe_cron_dependency_checks",
+        "swe_cron_batch_dependencies",
+        "swe_cron_dependencies",
         "swe_cron_managed_dispatch_events",
         "swe_cron_managed_batch_members",
         "swe_cron_managed_trigger_receipts",
@@ -355,15 +358,16 @@ async def test_mysql_broadcast_mode_callback_and_queue_survive_mode_change(
     assert not replay["accepted"]
     assert replay["status"] == "skipped"
     assert "batch_id" not in replay
-    rows = await ManagedWorkQuery(db, 10).rows(
-        running=False,
-        scope={
-            "source_id": SOURCE,
-            "provider_id": "default",
-            "model_id": "default",
-        },
+    members = await db.fetch_all(
+        "SELECT current_execution_id FROM swe_cron_managed_batch_members WHERE batch_id=%s",
+        (accepted["batch_id"],),
     )
-    assert len(rows) == 3, "模式切换不取消已经入队的批工作"
+    rows = await ManagedWorkQuery(db, 10).rows(running=False)
+    expected = {member["current_execution_id"] for member in members}
+    assert len(expected) == 3
+    assert expected <= {
+        row["execution_id"] for row in rows
+    }, "模式切换不取消已经入队的批工作"
 
 
 @pytest.mark.asyncio
@@ -602,6 +606,214 @@ async def test_mysql_capacity_serializes_claims_and_waits_for_async_settlement(
             "DELETE FROM swe_cron_dispatch_intents WHERE tenant_id=%s AND source_id=%s AND provider_id=%s AND model_id=%s",
             (caller.tenant_id, *scope),
         )
+        await db.execute(
+            "DELETE FROM swe_cron_dispatch_scope_leases WHERE source_id=%s AND provider_id=%s AND model_id=%s AND lock_owner=%s",
+            (*scope, owner),
+        )
+
+
+async def _record_ratio_batches(db, caller, runs, now):
+    from scheduler.app.services.cron.managed.batch_members import (
+        record_batch_members,
+    )
+    from scheduler.app.services.cron.managed.storage import insert
+
+    parent = runs[0]["job_id"]
+    key = caller.job_key(parent)
+    owner = caller.tenant_id
+    await db.execute(
+        "UPDATE swe_cron_job_states SET dispatch_state='batch_enabled' "
+        "WHERE tenant_id=%s AND source_id=%s AND agent_id=%s AND job_id=%s",
+        key,
+    )
+    for index, run in enumerate(runs):
+        batch = f"ratio-{index}-{owner}"
+        await insert(
+            db,
+            "swe_cron_managed_trigger_receipts",
+            {
+                "receipt_id": batch,
+                "batch_id": batch,
+                "tenant_id": key[0],
+                "source_id": key[1],
+                "agent_id": key[2],
+                "job_id": key[3],
+                "external_job_id": "platform",
+                "operation_id": "test",
+                "kind": "batch",
+                "trigger_id": batch,
+                "status": "accepted",
+                "logical_fire_at": now,
+                "physical_fire_at": now,
+                "response_json": "{}",
+                "created_at": now,
+                "members_json": json.dumps(
+                    [
+                        {
+                            "identity": list(caller.job_key(run["job_id"])),
+                            "execution_id": run["execution_id"],
+                        },
+                    ],
+                ),
+            },
+        )
+        await record_batch_members(db, batch)
+
+    return key
+
+
+async def _assert_ratio_redelivery(db, dispatcher, permit, winner, key, now):
+    from scheduler.app.services.cron.managed.work_query import (
+        ManagedWorkQuery,
+        SCOPE_FIELDS,
+    )
+
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET dispatch_lease_until=%s "
+        "WHERE execution_id=%s",
+        (now, winner["execution_id"]),
+    )
+    candidates = await ManagedWorkQuery(db, 2).rows(
+        running=False,
+        scope=dict(zip(SCOPE_FIELDS, permit.scope)),
+        full_parents={key},
+        with_parent=True,
+    )
+    assert [row["execution_id"] for row in candidates] == [
+        winner["execution_id"],
+    ]
+    assert candidates[0]["needs_worker"] == 0
+    redelivered = await dispatcher._claim(
+        winner,
+        True,
+        capacity_permit=permit,
+    )
+    assert redelivered["execution_id"] == winner["execution_id"]
+    assert redelivered["dispatch_attempt"] == winner["dispatch_attempt"] + 1
+
+
+@pytest.mark.asyncio
+async def test_mysql_parent_ratio_serializes_current_and_historical_batch_claims(
+    mysql_pair,
+    monkeypatch,
+):
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
+
+    from scheduler.app.services.cron import capacity_claim
+    from scheduler.app.services.cron.managed import executions
+    from scheduler.app.services.cron.managed.batch_worker_ratio import (
+        set_worker_ratio,
+    )
+    from scheduler.app.services.cron.managed.capacity import (
+        BatchWorkerQuotaReached,
+        CapacityPermit,
+        ManagedCapacityGate,
+        TransactionCursor,
+    )
+    from scheduler.app.services.cron.managed.dispatcher import (
+        ExecutionDispatcher,
+    )
+    from scheduler.app.services.cron.managed.storage import transaction
+
+    db = mysql_pair.scheduler
+    caller = replace(mysql_pair.caller, is_manager=True)
+    owner = caller.tenant_id
+    scope = (SOURCE, f"ratio-{owner}", "model")
+
+    async def resolve_model(_current, spec):
+        return spec["model_slot"]
+
+    monkeypatch.setattr(executions, "resolve_agent_model", resolve_model)
+    runs = await _capacity_runs(db, caller, scope[1])
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    beijing = now + timedelta(hours=8)
+    key = await _record_ratio_batches(db, caller, runs, now)
+
+    policy = {
+        "strategy_id": "ratio",
+        "effective_workers": 10,
+        "min_workers": 1,
+        "max_workers": 10,
+    }
+    permit = CapacityPermit(scope, owner, policy)
+    monkeypatch.setattr(capacity_claim, "MANAGED_CAPACITY_ACCOUNTING", True)
+    monkeypatch.setattr(capacity_claim, "MANAGED_PRIORITY_ENABLED", True)
+    gate = ManagedCapacityGate(
+        SimpleNamespace(_worker_id=owner),
+        clock=lambda: now,
+    )
+    dispatcher = ExecutionDispatcher(
+        db,
+        None,
+        clock=lambda: now,
+        capacity=gate,
+    )
+    await db.execute(
+        "INSERT INTO swe_cron_dispatch_scope_leases "
+        "(source_id,provider_id,model_id,lock_owner,lease_expires_at) VALUES (%s,%s,%s,%s,%s)",
+        (*scope, owner, beijing + timedelta(minutes=5)),
+    )
+
+    async def legacy_slots():
+        async with transaction(db) as tx:
+            return await capacity_claim.legacy_available_capacity(
+                TransactionCursor(tx),
+                scope,
+                owner,
+                beijing,
+                policy,
+            )
+
+    try:
+        assert await legacy_slots() == 8
+        entered, changed = asyncio.Event(), asyncio.Event()
+        original_lock = gate.lock
+
+        async def lock_during_ratio_write(tx, permit):
+            locked = await original_lock(tx, permit)
+            entered.set()
+            await asyncio.wait_for(changed.wait(), timeout=5)
+            return locked
+
+        async def lower_ratio():
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            await set_worker_ratio(db, caller, 10, job_id=key[-1])
+            changed.set()
+
+        monkeypatch.setattr(gate, "lock", lock_during_ratio_write)
+        _, *claims = await asyncio.gather(
+            lower_ratio(),
+            *(
+                dispatcher._claim(run, True, capacity_permit=permit)
+                for run in runs
+            ),
+            return_exceptions=True,
+        )
+        assert sum(isinstance(claim, dict) for claim in claims) == 1
+        assert (
+            sum(isinstance(claim, BatchWorkerQuotaReached) for claim in claims)
+            == 1
+        )
+        assert await legacy_slots() == 9
+        await db.execute(
+            "UPDATE swe_cron_job_states SET dispatch_state='ordinary' "
+            "WHERE tenant_id=%s AND source_id=%s AND agent_id=%s AND job_id=%s",
+            key,
+        )
+        assert await legacy_slots() == 9
+        assert (await gate.quota_slots(db, permit))[key] == 0
+        winner = next(claim for claim in claims if isinstance(claim, dict))
+        await _assert_ratio_redelivery(
+            db,
+            dispatcher,
+            permit,
+            winner,
+            key,
+            now,
+        )
+        assert await legacy_slots() == 9
+    finally:
         await db.execute(
             "DELETE FROM swe_cron_dispatch_scope_leases WHERE source_id=%s AND provider_id=%s AND model_id=%s AND lock_owner=%s",
             (*scope, owner),

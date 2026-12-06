@@ -7,6 +7,7 @@
 | 区域 | 关键文件 | 说明 |
 |------|----------|------|
 | Tracing | `src/swe/tracing/config.py`, `src/swe/tracing/manager.py`, `src/swe/tracing/models.py`, `src/swe/tracing/model_wrapper.py`, `src/swe/tracing/sanitizer.py`, `src/swe/tracing/store.py` | 追踪配置、模型包装、脱敏和落盘 |
+| Agent 可观测 | `src/swe/observability/`, `console/src/pages/AgentObservability/` | [会话、节点正文、会话诊断与埋点日志规范](../docs/agent-observability-events.md) · [MySQL 建表与日志入库](../docs/deployment/agent-observability-mysql-ingestion.md) · 会话诊断查询见 `src/swe/observability/sessions.py`，Console 入口为 `Sessions.tsx` / `SessionTimeline.tsx` |
 | AgentTraceSDK | `src/swe/tracing/agent_trace_sdk.py`, `src/swe/agents/agent_trace_output.py`, `docs/agent-trace-sdk.md` | 并行 SDK 采集；输入输出缺失与 0.2.2 升级排查见 [playbook](playbook/agent-trace-sdk-capture.md)；代码已实施，真实私有 SDK 验收待部署环境执行 |
 | Hook Telemetry | `src/swe/agents/hook_runtime/runtime.py` | Hook handler 实际执行时输出 `HOOK_TELEMETRY ` 前缀的单行 JSON 日志，用于日志采集侧分析；不写入 tracing span |
 | Runtime Diagnostic | `src/swe/app/runtime_diagnostic.py`, `src/swe/app/pod_resources.py`, `src/swe/app/middleware/sse_diagnostic.py`, `src/swe/app/_app.py` | 按 Pod 输出 `RUNTIME_DIAGNOSTIC ` 结构化日志，无特权采集 SSE 并发、事件循环延迟、当前 Python 进程资源、当前容器文件句柄与 cgroup 磁盘 IO，以及 `/opt/deployments/app` 文件系统使用情况 |
@@ -27,7 +28,7 @@
 补充说明：
 - Cron 执行链路会先绑定 tenant context，再进入 runner / tool 层，因此 tenant root `security.process_limits` 会沿同一上下文传播到 shell 与 MCP `stdio` 子进程启动点
 - 进程 CPU 时间/内存上限属于 launch-time 保护，和 Cron 自身的任务超时/调度超时是两套边界：前者限制单个子进程资源，后者限制整个任务 wall-clock 生命周期
-- 定时任务会话历史清理属于外部调度平台上的 source 级系统任务，配置来自 `source_system_config.cron_task_session_cleanup`，外部任务 ID 存在 source 级 `.system_jobs/sources/.../system_jobs.json`，不会写入业务 `jobs.json`，也不会出现在“我的任务”。回调中的 `source_id` 是清理边界，会展开到该 source 绑定的所有逻辑租户；`tenant_id` 仅作为调度回调上下文保留，不代表只清理单个用户。
+- 定时任务会话历史清理属于外部调度平台上的 source 级系统任务，配置来自 `source_system_config.cron_task_session_cleanup`，外部任务 ID 记录在 workspace 下的 `system_jobs.json`，不会写入业务 `jobs.json`，也不会出现在“我的任务”；系统任务的执行事实落在 MySQL `swe_cron_system_jobs` / `swe_cron_system_executions`，配置与平台同步仍由 Scheduler 负责。回调中的 `source_id` 是清理边界，会展开到该 source 绑定的所有逻辑租户；`tenant_id` 仅作为调度回调上下文保留，不代表只清理单个用户。
 - 该清理默认关闭；管理员在当前 Source 系统特性配置页开启后，会刷新当前 Agent 的外部调度平台系统任务注册。
 - 该清理只处理文件系统中的任务 session JSON 历史：按 `task_runs[].ended_at` 删除超过保留天数的历史 run、对应 `agent.memory.content` 片段和可判断时间的 `task_messages`；不清理 `swe_cron_executions`、Monitor、Tracing 或其它审计数据。
 - 清理和定时任务结束写回共用 task session 写锁；如果拿不到锁，本轮跳过该 session，避免运行中的任务每天同一时间执行时永久无法清理，也避免并发写覆盖。
@@ -40,7 +41,7 @@
 |-----------|------|
 | `src/swe/envs/store.py` | 环境变量持久化 |
 | `src/swe/tunnel/cloudflare.py`, `src/swe/tunnel/binary_manager.py` | Cloudflare 隧道支持 |
-| `src/swe/utils/fs_text.py`, `src/swe/utils/logging.py`, `src/swe/utils/system_info.py` | 文件、日志与系统信息 |
+| `src/swe/utils/fs_text.py`, `src/swe/utils/my_logging.py`, `src/swe/utils/system_info.py` | 文件、日志与系统信息 |
 | `src/swe/tokenizer/` | Tokenizer 词表和配置资产 |
 
 ## 运维与发布资源

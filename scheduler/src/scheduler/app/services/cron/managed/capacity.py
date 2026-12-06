@@ -6,6 +6,11 @@ from datetime import datetime, timedelta, timezone
 
 from .. import capacity_claim
 from ..scheduling_service import WorkerScope
+from .batch_worker_ratio import (
+    occupied_by_parent,
+    restricted_parent_slots,
+    worker_cap,
+)
 from .operations import utc_now
 
 
@@ -96,12 +101,35 @@ class ManagedCapacityGate:
             expires = datetime.fromisoformat(expires)
         return expires is not None and expires > self._beijing_now()
 
-    async def available(self, tx, permit, row):
-        return await capacity_claim.available_capacity(
-            TransactionCursor(tx),
+    async def quota_slots(self, db, permit):
+        return await restricted_parent_slots(
+            TransactionCursor(db),
+            permit.scope,
+            permit.policy["effective_workers"],
+        )
+
+    async def available(self, tx, permit, row, *, parent=None, ratio=100):
+        cur = TransactionCursor(tx)
+        available, effective = await capacity_claim.capacity_snapshot(
+            cur,
             permit.scope,
             permit.owner,
             self._beijing_now(),
             permit.policy,
             exclude_execution_id=row["execution_id"],
         )
+        if available > 0 and parent is not None and ratio < 100:
+            occupants = await occupied_by_parent(cur, permit.scope, parent)
+            if occupants[0]["occupied"] >= worker_cap(effective, ratio):
+                raise BatchWorkerQuotaReached(parent)
+        return available
+
+
+class BatchWorkerQuotaReached(Exception):
+    def __init__(self, parent):
+        super().__init__("cron_batch_worker_quota_reached")
+        self.parent = parent
+
+
+class ModelPoolFull(Exception):
+    """领取事务确认模型池没有空闲槽位。"""

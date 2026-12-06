@@ -17,6 +17,7 @@ from .views import public_value
 from .dispatch_events import append_run_event
 from .model_resolution import resolve_agent_model
 from .date_policy import reason as date_reason
+from .temp_queue_control import GENERATION
 from ..workflow_binding import resolve_workflow_batch_jobs
 
 RUN_TABLE = "swe_cron_execution_runs"
@@ -51,6 +52,8 @@ class ExecutionRequest:
     expected_definition_version: int | None = None
     dispatch_meta: dict | None = None
     not_before_at: datetime | None = None
+    temp_queue_generation: int | None = None
+    dependency_error: str | None = None
 
 
 def execution_summary(row):
@@ -97,7 +100,7 @@ def _ready(row, command):
         raise ExecutionConflict("cron_job_not_ready")
     if not row["enabled"] or row.get("state_pause_reason"):
         raise ExecutionConflict("cron_job_disabled")
-    if date_reason(row):
+    if command.temp_queue_generation is None and date_reason(row):
         raise ExecutionConflict("cron_job_outside_date_range")
     expected = command.expected_definition_version
     if expected is not None and expected != row["definition_version"]:
@@ -222,6 +225,8 @@ class ExecutionStore:
         existing = await self._manual_pending(tx, key, command)
         if existing is not None:
             return existing, True
+        if command.dependency_error:
+            raise ExecutionConflict(command.dependency_error)
         spec, meta, when = await _snapshot(
             tx,
             current,
@@ -230,6 +235,8 @@ class ExecutionStore:
             resolved_model=resolved_model,
         )
         row = self._new_row(caller, current, command, execution_id, digest)
+        if command.temp_queue_generation is not None:
+            row[GENERATION] = command.temp_queue_generation
         row.update(
             {
                 "spec_json": canonical(spec),

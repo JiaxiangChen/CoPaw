@@ -79,7 +79,13 @@ export default function useAttachments(
             setFileList((prev) =>
               prev.map((f) =>
                 f.uid === uid
-                  ? { ...f, status: "done" as const, response, percent: 100 }
+                  ? {
+                      ...f,
+                      name: response?.file_name ?? f.name,
+                      status: "done" as const,
+                      response,
+                      percent: 100,
+                    }
                   : f,
               ),
             );
@@ -115,7 +121,13 @@ export default function useAttachments(
           fileList={fileList}
           showUploadList={false}
           onChange={(info) => {
-            setFileList(info.fileList);
+            setFileList(
+              info.fileList.map((file) =>
+                file.response?.file_name
+                  ? { ...file, name: file.response.file_name }
+                  : file,
+              ),
+            );
           }}
           {...rest}
           customRequest={customRequest}

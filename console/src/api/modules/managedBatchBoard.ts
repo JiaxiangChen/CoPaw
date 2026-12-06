@@ -3,6 +3,8 @@ import type { CronDispatchWorkersResponse } from "./monitor";
 
 export interface ManagedBatch {
   batch_id: string;
+  origin?: "cron" | "temp_queue";
+  cancelable?: boolean;
   tenant_id: string;
   source_id: string;
   agent_id: string;
@@ -19,6 +21,11 @@ export interface ManagedBatch {
   dispatch_paused?: boolean;
   batch_paused?: boolean;
   batch_follow_level?: number | null;
+  batch_worker_ratio?: number | null;
+  batch_worker_ratio_editable?: boolean;
+  dependency_status?: "waiting" | "ready" | "exhausted" | null;
+  dependency_ready_at?: string | null;
+  dependency_next_check_at?: string | null;
   lock_owner?: string | null;
   active_count: number;
   waiting_count: number;
@@ -78,6 +85,24 @@ export interface ManagedSkippedMember {
   member_role: "parent" | "child";
   reason: string;
 }
+export interface ManagedDependencyCheck {
+  check_id: number;
+  dependency_id: string;
+  checked_at: string | null;
+  ready: boolean;
+  http_status: number | null;
+  latency_ms: number | null;
+  reason: string | null;
+  response_digest: string;
+}
+
+export interface ManagedDependencyChecks {
+  items: ManagedDependencyCheck[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
 export interface ManagedBatchList {
   items: ManagedBatch[];
   total: number;
@@ -224,6 +249,7 @@ export interface ManagedWorkerTrends {
 type Filters = Record<string, string | number | boolean | undefined>;
 const MONITOR = "/monitor/cron/managed-dispatch";
 const SCHEDULER = "/scheduler/cron/managed-dispatch/batches";
+const TEMP_QUEUE = "/scheduler/cron/temp-queue";
 const WORKER_CLEANUP = "/scheduler/cron/managed-dispatch/workers/cleanup";
 const idPath = (id: string) => encodeURIComponent(id);
 function call<T>(
@@ -242,6 +268,19 @@ function call<T>(
 }
 /** 所有权限 Header 仍由统一认证层实时产生；不从批次记录推导角色。 */
 export const managedBatchBoard = {
+  dependencies: (
+    source: string,
+    batch: string,
+    page: number,
+    pageSize: number,
+    signal?: AbortSignal,
+  ) =>
+    call<ManagedDependencyChecks>(
+      source,
+      `${MONITOR}/batches/${idPath(batch)}/dependencies`,
+      { page, page_size: pageSize },
+      signal,
+    ),
   memberAttempts: (
     source: string,
     batch: string,
@@ -278,6 +317,15 @@ export const managedBatchBoard = {
         signal,
       },
     ),
+  setWorkerRatio: (source: string, batch: string, ratio: number) =>
+    request<{ batch_id: string; batch_worker_ratio: number }>(
+      `${SCHEDULER}/${idPath(batch)}/worker-ratio`,
+      {
+        method: "PUT",
+        headers: { "X-Source-Id": source },
+        body: JSON.stringify({ ratio }),
+      },
+    ),
   failureSummary: (
     source: string,
     filters: ManagedFailureFilters,
@@ -291,6 +339,31 @@ export const managedBatchBoard = {
     ),
   batches: (source: string, filters: Filters, signal?: AbortSignal) =>
     call<ManagedBatchList>(source, `${MONITOR}/batches`, filters, signal),
+  tempBatches: (source: string, filters: Filters, signal?: AbortSignal) =>
+    call<ManagedBatchList>(source, `${MONITOR}/temp-queue`, filters, signal),
+  tempControl: (source: string, signal?: AbortSignal) =>
+    call<{ paused: boolean; generation: number }>(
+      source,
+      `${TEMP_QUEUE}/control`,
+      {},
+      signal,
+    ),
+  pauseTempQueue: (source: string, paused: boolean) =>
+    request<{ paused: boolean; generation: number }>(`${TEMP_QUEUE}/control`, {
+      method: "PUT",
+      headers: { "X-Source-Id": source },
+      body: JSON.stringify({ paused }),
+    }),
+  clearTempQueue: (source: string) =>
+    request<{ clear_generation: number }>(`${TEMP_QUEUE}/clear`, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+    }),
+  cancelTemp: (source: string, batch: string) =>
+    request<{ status: string }>(`${TEMP_QUEUE}/items/${idPath(batch)}/cancel`, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+    }),
   detail: (
     source: string,
     batch: string,

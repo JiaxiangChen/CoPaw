@@ -34,7 +34,7 @@ class QueryDatabase:
 
     is_connected = True
 
-    def __init__(self):
+    def __init__(self, *, include_execution_runs=True):
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.create_collation(
@@ -70,6 +70,9 @@ class QueryDatabase:
                 batch_follow_level INTEGER NOT NULL DEFAULT 0,
                 batch_follow_updated_at TEXT,
                 batch_follow_updated_by TEXT,
+                batch_worker_ratio INTEGER NOT NULL DEFAULT 100,
+                batch_worker_ratio_updated_at TEXT,
+                batch_worker_ratio_updated_by TEXT,
                 date_window_paused INTEGER DEFAULT 0,
                 date_window_sync_required INTEGER DEFAULT 0,
                 next_run_at TEXT, next_run_times_json TEXT,
@@ -80,10 +83,18 @@ class QueryDatabase:
                 management_status TEXT, management_version INTEGER DEFAULT 1,
                 state_version INTEGER DEFAULT 1,
                 queue_invalidation_version INTEGER DEFAULT 0,
+                temp_queue_invalidation_version INTEGER DEFAULT 0,
                 PRIMARY KEY (tenant_id, source_id, agent_id, job_id)
             );
             """,
         )
+        if include_execution_runs:
+            self.conn.execute(
+                "CREATE TABLE swe_cron_execution_runs ("
+                "execution_id TEXT PRIMARY KEY, tenant_id TEXT, source_id TEXT,"
+                "agent_id TEXT, job_id TEXT, status TEXT, kind TEXT,"
+                "error_code TEXT, created_at TEXT)",
+            )
 
     async def fetch_all(self, query, params=None):
         if self.broken:
@@ -334,6 +345,86 @@ def test_invalid_schedule_is_not_exposed_as_a_successful_empty_preview(
 
 
 PATH = "/api/scheduler/cron/jobs"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "last_run_at,expected_skip",
+    [
+        (None, "2026-11-03T01:03:00+00:00"),
+        ("2026-11-03 01:02:00", "2026-11-03T01:03:00+00:00"),
+        ("2026-11-03 01:03:00", None),
+        ("2026-11-03 01:04:00", None),
+    ],
+)
+async def test_task_views_include_dependency_skip_after_last_run(
+    client,
+    database,
+    last_run_at,
+    expected_skip,
+):
+    database.add(
+        "report",
+        last_status="success" if last_run_at else None,
+        last_run_at=last_run_at,
+    )
+    dependency_error = "cron_dependency_not_ready"
+    date = "2026-11-03"
+    database.conn.executemany(
+        "INSERT INTO swe_cron_execution_runs "
+        "(execution_id,tenant_id,source_id,agent_id,job_id,status,kind,"
+        "error_code,created_at) VALUES (?,'alice',?,'default','report',"
+        "'skipped',?,?,?)",
+        [
+            ("old", "bank", "ordinary", dependency_error, f"{date} 01:01:00"),
+            ("new", "bank", "ordinary", dependency_error, f"{date} 01:03:00"),
+            ("case", "BANK", "ordinary", dependency_error, f"{date} 01:10:00"),
+            (
+                "off",
+                "bank",
+                "ordinary",
+                "cron_job_disabled",
+                f"{date} 01:11:00",
+            ),
+            ("batch", "bank", "batch", dependency_error, f"{date} 01:12:00"),
+        ],
+    )
+    listed = await client.get(PATH, headers=HEADERS)
+    detail = await client.get(f"{PATH}/report", headers=HEADERS)
+    assert listed.status_code == detail.status_code == 200
+    for item in (listed.json()["items"][0], detail.json()):
+        assert item.get("dependency_skipped_at") == expected_skip
+        assert item["state"]["last_run_at"] == last_run_at
+        assert item["state"]["last_status"] == (
+            "success" if last_run_at else None
+        )
+    assert database.writes == 0
+
+
+@pytest.mark.asyncio
+async def test_job_list_and_detail_include_definition_timestamps(
+    client,
+    database,
+):
+    database.conn.execute(
+        "ALTER TABLE swe_cron_jobs_v2 ADD COLUMN created_at TEXT",
+    )
+    database.conn.execute(
+        "ALTER TABLE swe_cron_jobs_v2 ADD COLUMN updated_at TEXT",
+    )
+    database.add("dated-job")
+    database.conn.execute(
+        "UPDATE swe_cron_jobs_v2 SET created_at='2026-11-30 16:30:00',"
+        "updated_at='2026-12-01 02:15:00' WHERE job_id='dated-job'",
+    )
+    listing = await client.get(PATH, headers=HEADERS)
+    detail = await client.get(f"{PATH}/dated-job", headers=HEADERS)
+    assert listing.status_code == detail.status_code == 200
+    created = "2026-11-30T16:30:00Z"
+    updated = "2026-12-01T02:15:00Z"
+    for job in (listing.json()["items"][0], detail.json()):
+        assert job["created_at"].replace("+00:00", "Z") == created
+        assert job["updated_at"].replace("+00:00", "Z") == updated
 
 
 @pytest.mark.asyncio

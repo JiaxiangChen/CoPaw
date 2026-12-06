@@ -2,6 +2,7 @@
 """Contract tests for explicit source-template provisioning."""
 
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from pathlib import Path
 
@@ -20,6 +21,50 @@ def _client(pool=None) -> TestClient:
         app.state.tenant_workspace_pool = pool
     app.include_router(router)
     return TestClient(app)
+
+
+def test_reset_workspace_uses_application_auth_and_reports_conflict(
+    monkeypatch,
+):
+    from swe.app.auth import AuthMiddleware
+    from swe.app.middleware.tenant_identity import TenantIdentityMiddleware
+    from swe.app.middleware.tenant_workspace import TenantWorkspaceMiddleware
+    from swe.app.routers import internal
+    from swe.app.workspace.reset_admission import TenantWorkspaceBusy
+
+    monkeypatch.setattr(internal, "_INTERNAL_TOKEN", "")
+    monkeypatch.setattr("swe.app.auth.is_auth_enabled", lambda: True)
+    monkeypatch.setattr("swe.app.auth.has_registered_users", lambda: True)
+    monkeypatch.setattr(
+        "swe.app.auth.verify_token",
+        lambda token: "operations" if token == "app-token" else None,
+    )
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+    app.add_middleware(TenantWorkspaceMiddleware)
+    app.add_middleware(TenantIdentityMiddleware)
+    app.include_router(internal.router, prefix="/api")
+    reset = AsyncMock()
+    app.state.tenant_workspace_pool = SimpleNamespace(reset_workspace=reset)
+    app.state.multi_agent_manager = object()
+    path = "/api/internal/tenants/workspace/reset"
+    payload = {"tenant_id": "tenant", "source_id": "source"}
+    headers = {"Authorization": "Bearer app-token"}
+    with TestClient(app) as client:
+        assert client.post(path, json=payload).status_code == 401
+        reset.assert_not_awaited()
+        response = client.post(path, json=payload, headers=headers)
+        assert response.status_code == 204
+        assert response.content == b""
+        reset.assert_awaited_once_with(
+            "tenant",
+            "source",
+            app.state.multi_agent_manager,
+        )
+        reset.side_effect = TenantWorkspaceBusy()
+        assert (
+            client.post(path, json=payload, headers=headers).status_code == 409
+        )
 
 
 def test_ensure_source_template_requires_internal_token(monkeypatch) -> None:

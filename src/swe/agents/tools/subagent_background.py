@@ -44,7 +44,10 @@ from ...app.subagents.session_dependencies import (
     initialize_community_expert_dependency_view,
 )
 from ...observability.context import current_context
-from ...observability.instrumentation import Observability
+from ...observability.instrumentation import (
+    Observability,
+    link_background_subagent,
+)
 
 _RUN_ID_CONTEXT_KEYS = (
     "subagent_run_id",
@@ -389,6 +392,7 @@ def _create_start_subagent_tool(
                 subagent_attributes,
             )
             if observability_span is not None:
+                link_background_subagent(observability_span)
                 start_context["agent_observability_context"] = (
                     observability_span.to_carrier()
                 )

@@ -50,6 +50,26 @@ async def available_capacity(
     *,
     exclude_execution_id=None,
 ):
+    available, _ = await capacity_snapshot(
+        cur,
+        scope,
+        owner,
+        now,
+        policy,
+        exclude_execution_id=exclude_execution_id,
+    )
+    return available
+
+
+async def capacity_snapshot(
+    cur,
+    scope,
+    owner,
+    now,
+    policy,
+    *,
+    exclude_execution_id=None,
+):
     await cur.execute(
         "SELECT lock_owner, lease_expires_at "
         "FROM swe_cron_dispatch_scope_leases "
@@ -58,7 +78,7 @@ async def available_capacity(
     )
     rows = await cur.fetchall()
     if not rows:
-        return 0
+        return 0, 0
     lock_owner, expires = row_values(
         rows[0],
         ("lock_owner", "lease_expires_at"),
@@ -66,7 +86,7 @@ async def available_capacity(
     if isinstance(expires, str):
         expires = datetime.fromisoformat(expires)
     if lock_owner != owner or not expires or expires < now:
-        return 0
+        return 0, 0
     await cur.execute(
         "SELECT effective_workers FROM swe_cron_dispatch_worker_capacity "
         "WHERE source_id=%s AND provider_id=%s AND model_id=%s "
@@ -99,12 +119,18 @@ async def available_capacity(
         if MANAGED_CAPACITY_ACCOUNTING
         else 0
     )
-    return max(0, capacity - legacy - managed)
+    return max(0, capacity - legacy - managed), capacity
 
 
 async def legacy_available_capacity(cur, scope, owner, now, policy):
     """同一 scope 锁内先给可执行新版留位，旧队列只领取剩余容量。"""
-    available = await available_capacity(cur, scope, owner, now, policy)
+    available, effective = await capacity_snapshot(
+        cur,
+        scope,
+        owner,
+        now,
+        policy,
+    )
     if (
         available <= 0
         or not MANAGED_CAPACITY_ACCOUNTING
@@ -112,6 +138,7 @@ async def legacy_available_capacity(cur, scope, owner, now, policy):
     ):
         return available
     from .managed.date_policy import BEIJING
+    from .managed.batch_worker_ratio import restricted_parent_slots
     from .managed.operations import IDENTITY_FIELDS
     from .managed.work_query import priority_candidates
 
@@ -120,19 +147,36 @@ async def legacy_available_capacity(cur, scope, owner, now, policy):
         .astimezone(timezone.utc)
         .replace(tzinfo=None)
     )
-    await cur.execute(*priority_candidates(scope, moment))
+    parent_slots = await restricted_parent_slots(cur, scope, effective)
+    await cur.execute(
+        *priority_candidates(scope, moment, with_parent=bool(parent_slots)),
+    )
     rows = await cur.fetchall()
     reserved = {}
     remaining = available
     for row in rows:
         values = row_values(
             row,
-            (*IDENTITY_FIELDS, "occupied_count", "max_concurrency"),
+            (
+                *IDENTITY_FIELDS,
+                "occupied_count",
+                "max_concurrency",
+                *(
+                    f"parent_{name}"
+                    for name in IDENTITY_FIELDS
+                    if parent_slots
+                ),
+            ),
         )
         key = tuple(values[:4])
+        parent = tuple(values[6:])
+        if parent in parent_slots and parent_slots[parent] <= 0:
+            continue
         used = reserved.get(key, 0)
         if int(values[4]) + used < int(values[5]):
             reserved[key] = used + 1
+            if parent in parent_slots:
+                parent_slots[parent] -= 1
             remaining -= 1
             if remaining == 0:
                 break

@@ -166,6 +166,11 @@ export function createSidebarNavigation(
           icon: <SparkDateLine size={size} />,
         },
         {
+          key: "task-dependencies",
+          label: t("nav.taskDependencies", "任务依赖管理"),
+          icon: <SparkRefreshLine size={size} />,
+        },
+        {
           key: "channels",
           label: t("nav.channels"),
           icon: <SparkWifiLine size={size} />,
@@ -250,6 +255,12 @@ export function createSidebarNavigation(
       label: t("nav.insightCenter"),
       icon: <ChartColumn size={size} />,
       children: [
+        {
+          key: "agent-observability",
+          label: "Agent 可观测",
+          icon: <Activity size={size} />,
+          visible: visibility.showSourceManagement,
+        },
         {
           key: "analytics-business-overview",
           label: t("nav.analyticsBusinessOverview", "运营看板"),

@@ -299,6 +299,9 @@ class ControlService:
                 changes["queue_invalidation_version"] = (
                     state["state_version"] + 1
                 )
+                changes["temp_queue_invalidation_version"] = changes[
+                    "queue_invalidation_version"
+                ]
         if action == "auto_pause":
             # SWE 已记录原因、首次时间及失效水位，管理层不能重新生成或覆盖它们。
             spec["enabled"] = False

@@ -15,7 +15,11 @@ from .managed_cron_management import (
 )
 from .managed_cron_controls import control_error
 from ..services.cron.managed.batch_follow import set_task_follow_level
-from ..services.cron.managed.contracts import BatchFollowRequest
+from ..services.cron.managed.batch_worker_ratio import set_worker_ratio
+from ..services.cron.managed.contracts import (
+    BatchFollowRequest,
+    BatchWorkerRatioRequest,
+)
 from ..services.cron.managed.dispatch_state import DispatchStateService
 from ..services.cron.managed.dispatch_state_store import DispatchStateStore
 from ..services.cron.managed.identity import CallerIdentity
@@ -83,6 +87,26 @@ async def follow_managed_task(
     """
     try:
         return await set_task_follow_level(db, caller, job_id, body.level)
+    except PermissionError as exc:
+        raise HTTPException(403, "cron_batch_manager_required") from exc
+    except Exception as exc:
+        raise control_error(exc) from exc
+
+
+@router.put(
+    "/{job_id}/batch-dispatch/worker-ratio",
+    summary="设置批调度父任务的 Worker 比例",
+)
+async def set_task_worker_ratio(
+    job_id: str,
+    body: BatchWorkerRatioRequest,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    """由来源管理员设置父任务在共享模型池的最大占用比例。"""
+    try:
+        ratio = await set_worker_ratio(db, caller, body.ratio, job_id=job_id)
+        return {"batch_worker_ratio": ratio}
     except PermissionError as exc:
         raise HTTPException(403, "cron_batch_manager_required") from exc
     except Exception as exc:

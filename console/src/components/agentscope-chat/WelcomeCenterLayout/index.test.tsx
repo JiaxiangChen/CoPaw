@@ -217,6 +217,62 @@ describe("WelcomeCenterLayout", () => {
     });
   });
 
+  it("keeps a pasted image attached when typing the first message", async () => {
+    const onSubmit = vi.fn();
+    const file = new File(["image"], "screenshot.png", { type: "image/png" });
+    mockedUploadFile.mockResolvedValueOnce({
+      url: file.name,
+      file_name: file.name,
+    });
+    render(
+      <WelcomeCenterLayout
+        onSubmit={onSubmit}
+        skillMentions={{
+          items: skills,
+          selected: [],
+          onOpen: vi.fn(),
+          onChange: vi.fn(),
+        }}
+      />,
+    );
+    const input = screen.getByRole("textbox", { name: "消息" });
+    const textPaste = createEvent.paste(input, {
+      clipboardData: { files: [], items: [{ kind: "string" }] },
+    });
+    fireEvent(input, textPaste);
+    expect(textPaste.defaultPrevented).toBe(false);
+
+    const paste = createEvent.paste(input, {
+      clipboardData: {
+        files: [],
+        items: [{ kind: "file", getAsFile: () => file }],
+      },
+    });
+    fireEvent(input, paste);
+
+    expect(paste.defaultPrevented).toBe(true);
+    expect(mockedUploadFile).toHaveBeenCalledExactlyOnceWith(file);
+    expect(screen.getByText(file.name)).toBeInTheDocument();
+
+    setTokenEditorValue(input, "请看这张图");
+    expect(screen.getByText(file.name)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(chatApi.filePreviewUrl).toHaveBeenCalledWith(file.name),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        query: "请看这张图",
+        fileList: [
+          expect.objectContaining({
+            name: file.name,
+            response: { url: "/preview/screenshot.png" },
+          }),
+        ],
+      }),
+    );
+  });
+
   it("combines upload, voice recording, and caller actions in one quick menu", () => {
     render(
       <WelcomeCenterLayout

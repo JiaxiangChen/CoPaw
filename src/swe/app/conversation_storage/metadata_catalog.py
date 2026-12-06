@@ -30,6 +30,7 @@ CHAT_FROM = (
     "AND s.agent_key=c.agent_key AND s.user_key=c.user_key "
     "AND s.channel_key=c.channel_key "
 )
+ORDINARY_CHAT = "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.metadata_text, '$.session_kind')) AS BINARY), '') <> 'task'"
 PROJECTED_STATUS = "c.status AS projected_status "
 STATUS_FROM = CHAT_FROM + "WHERE "
 SELECT_CHAT = (
@@ -177,6 +178,116 @@ class MetadataCatalog(BaseChatRepository):
         )
         return int(row["total"])
 
+    async def search_content_chats(
+        self,
+        chat_ids,
+        *,
+        query,
+        user_id,
+        source_id,
+        agent_id,
+    ):
+        from ..runner.chat_search import title_pattern
+
+        if not chat_ids or (source_id, agent_id) != (
+            self.scope.source_id,
+            self.scope.agent_id,
+        ):
+            return []
+        where, params = self._where(user_id=user_id, channel="console")
+        placeholders = ",".join(["%s"] * len(chat_ids))
+        rows = await self.db.fetch_all(
+            self.select_summary
+            + where
+            + f" AND {ORDINARY_CHAT} AND LOWER(c.title) NOT LIKE %s ESCAPE '!'"
+            + f" AND c.external_chat_key IN ({placeholders})",
+            (
+                *params,
+                title_pattern(query),
+                *(chat_key_bytes(key) for key in chat_ids),
+            ),
+        )
+        return [self._summary(row) for row in rows]
+
+    async def search_titles(
+        self,
+        *,
+        query,
+        user_id,
+        source_id,
+        agent_id,
+        limit,
+        cursor=None,
+    ):
+        from ..runner.chat_search import (
+            ChatSearchPage,
+            MAX_SEARCH_RESULTS,
+            decode_cursor,
+            encode_cursor,
+            search_scope,
+            title_pattern,
+        )
+
+        scope = search_scope(
+            query, user_id, source_id, agent_id, self.scope.values
+        )
+        encoded_boundary, consumed = (
+            decode_cursor(cursor, scope) if cursor else (None, 0)
+        )
+        limit = min(limit, MAX_SEARCH_RESULTS - consumed)
+        if limit <= 0:
+            return ChatSearchPage(items=[])
+        if not query:
+            page = await self.list_summaries(
+                page_size=limit,
+                cursor=encoded_boundary,
+                user_id=user_id,
+                channel="console",
+                history_only=True,
+            )
+            return ChatSearchPage(
+                items=page.items,
+                next_cursor=(
+                    encode_cursor(
+                        scope, page.next_cursor, consumed + len(page.items)
+                    )
+                    if page.next_cursor
+                    and consumed + len(page.items) < MAX_SEARCH_RESULTS
+                    else None
+                ),
+            )
+        where, params = self._where(user_id=user_id, channel="console")
+        where += f" AND {ORDINARY_CHAT} AND LOWER(c.title) LIKE %s ESCAPE '!'"
+        params.append(title_pattern(query))
+        if cursor:
+            version, (stamp, key) = self._decode_cursor(encoded_boundary)
+            if version != "v2":
+                raise ValueError("Invalid chat search cursor")
+            where += " AND (c.updated_at<%s OR (c.updated_at=%s AND c.external_chat_key<%s))"
+            params.extend(
+                [_sql_time(stamp), _sql_time(stamp), chat_key_bytes(key)]
+            )
+        rows = await self.db.fetch_all(
+            self.select_summary
+            + where
+            + " ORDER BY c.updated_at DESC,c.external_chat_key DESC LIMIT %s",
+            (*params, limit + 1),
+        )
+        items = [self._summary(row) for row in rows[:limit]]
+        return ChatSearchPage(
+            items=items,
+            next_cursor=(
+                encode_cursor(
+                    scope,
+                    self._encode_cursor(self._recency_sort_key(items[-1])),
+                    consumed + len(items),
+                )
+                if consumed + len(items) < MAX_SEARCH_RESULTS
+                and len(rows) > limit
+                else None
+            ),
+        )
+
     async def list_summaries(
         self,
         *,
@@ -186,10 +297,15 @@ class MetadataCatalog(BaseChatRepository):
         channel=None,
         session_id=None,
         include_history_total=False,
+        history_only=False,
+        source_id=None,
+        agent_id=None,
     ):
         """Read lightweight metadata and optionally count chat history."""
         validate_summary_page(page_size, cursor)
         where, params = self._where(user_id=user_id, channel=channel)
+        if history_only:
+            where += " AND COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(c.metadata_text, '$.session_kind')) AS BINARY), '') <> 'task'"
         if session_id is not None:
             where += (
                 " AND s.external_session_key=%s"

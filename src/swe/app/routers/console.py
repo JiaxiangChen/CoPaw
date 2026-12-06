@@ -29,6 +29,7 @@ from agentscope_runtime.engine.schemas.agent_schemas import AgentRequest
 from fastapi import (
     APIRouter,
     File,
+    Form,
     HTTPException,
     Query,
     Request,
@@ -49,14 +50,17 @@ from ..agent_context import (
     resolve_file_manager_source_scope_location,
     resolve_file_manager_workspace_dir,
 )
+from ..chat_uploads import (
+    InvalidChatUploadName,
+    iter_chat_uploads,
+    iter_other_media_paths,
+    save_chat_upload,
+    sign_upload_owner,
+    validate_chat_upload_name,
+)
 from ..context_references import (
     ContextReferencesResponse,
     context_reference_directory,
-)
-from ..document_annotations import (
-    DocumentAnnotationValidationError,
-    build_document_annotation_directive,
-    validate_document_annotation_request,
 )
 from ..file_manager import (
     FileManagerConflictError,
@@ -490,13 +494,21 @@ def _resolve_preview_type(
 def _collect_chat_files_from_dir(
     root_dir: Path,
     source: Literal["generated", "uploaded"],
+    *,
+    chat_uploads: bool = False,
 ) -> list[GeneratedFileItem]:
     """从指定目录收集聊天文件，并限制路径只来自该目录内部。"""
     if not root_dir.is_dir():
         return []
 
     items: list[GeneratedFileItem] = []
-    for path in root_dir.rglob("*"):
+    if chat_uploads:
+        paths = iter_chat_uploads(root_dir)
+    elif source == "uploaded":
+        paths = iter_other_media_paths(root_dir)
+    else:
+        paths = root_dir.rglob("*")
+    for path in paths:
         if not path.is_file():
             continue
         resolved = path.resolve()
@@ -509,7 +521,11 @@ def _collect_chat_files_from_dir(
         items.append(
             GeneratedFileItem(
                 name=resolved.name,
-                display_name=_resolve_display_name(resolved.name, source),
+                display_name=(
+                    resolved.name
+                    if chat_uploads
+                    else _resolve_display_name(resolved.name, source)
+                ),
                 relative_path=relative_path,
                 file_url=str(resolved),
                 size=stat.st_size,
@@ -731,10 +747,9 @@ def _local_path_from_console_attachment_url(url: object) -> Path | None:
     if not isinstance(url, str) or not url:
         return None
     parsed = urlparse(url)
-    preview_prefix = "/files/preview/"
-    path = parsed.path
-    if path.startswith(preview_prefix):
-        return Path("/" + unquote(path.removeprefix(preview_prefix)))
+    for prefix in ("/api/files/preview/", "/files/preview/"):
+        if parsed.path.startswith(prefix):
+            return Path("/" + unquote(parsed.path.removeprefix(prefix)))
     if not parsed.scheme:
         return Path(url)
     return None
@@ -831,45 +846,6 @@ async def _append_uploaded_attachment_references(
             *existing_references[:existing_limit],
             *attachment_references,
         ]
-
-
-async def _append_document_annotation_context(
-    request_data: Union[AgentRequest, dict],
-    native_payload: dict[str, Any],
-    workspace: Any,
-) -> None:
-    """Validate optional annotation data and add server-owned turn context."""
-    if isinstance(request_data, AgentRequest):
-        raw_bundle = getattr(request_data, "document_annotations", None)
-    else:
-        raw_bundle = request_data.get("document_annotations")
-    if raw_bundle is None:
-        return
-
-    workspace_dir = getattr(workspace, "workspace_dir", None)
-    if not workspace_dir:
-        raise DocumentAnnotationValidationError(
-            "annotation workspace is not configured",
-        )
-    context = validate_document_annotation_request(
-        raw_bundle,
-        content_parts=native_payload.get("content_parts", []),
-        workspace_dir=Path(workspace_dir),
-    )
-    meta = native_payload.setdefault("meta", {})
-    existing_injections = meta.get("system_prompt_injections") or []
-    if not isinstance(existing_injections, list):
-        raise DocumentAnnotationValidationError(
-            "system_prompt_injections must be a list",
-        )
-    meta["system_prompt_injections"] = [
-        *existing_injections,
-        build_document_annotation_directive(context),
-    ]
-    meta["_document_annotation_context"] = {
-        "source_path": str(context.source_path),
-        "expected_annotation_ids": list(context.expected_annotation_ids),
-    }
 
 
 def _extract_wplus_user_scope(
@@ -1571,14 +1547,6 @@ async def post_console_chat(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     await _append_uploaded_attachment_references(native_payload, workspace)
-    try:
-        await _append_document_annotation_context(
-            request_data,
-            native_payload,
-            workspace,
-        )
-    except DocumentAnnotationValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
 
     _inject_request_metadata(request, native_payload)
     identity = _resolve_console_identity(request, native_payload, workspace)
@@ -2578,38 +2546,30 @@ async def post_console_chat_stop(
     }
 
 
-def _save_console_upload_sync(
-    data: bytes,
-    *,
-    media_dir: Path,
-    workspace_dir: Path | None,
-    stored_name: str,
-) -> Path:
-    """Persist an uploaded attachment outside the event-loop thread."""
-    media_dir.mkdir(parents=True, exist_ok=True)
-    path = (media_dir / stored_name).resolve()
-    path.write_bytes(data)
-    if workspace_dir is None:
-        return path
-
-    workspace_media_dir = (workspace_dir / "media").resolve()
-    workspace_media_dir.relative_to(workspace_dir)
-    if workspace_media_dir == media_dir.resolve():
-        return path
-    workspace_media_dir.mkdir(parents=True, exist_ok=True)
-    context_path = workspace_media_dir / stored_name
-    context_path.write_bytes(data)
-    return context_path
-
-
 @router.post("/upload", response_model=dict, summary="Upload file for chat")
 async def post_console_upload(
     request: Request,
     file: UploadFile = File(..., description="File to attach"),
+    original_filename: str | None = Form(None),
 ) -> dict:
-    """Save to console channel media_dir."""
+    """Store an attachment and return its workspace path and assigned name."""
 
-    if _has_denied_chat_attachment_extension(file.filename):
+    # Multipart filename parameters can encode quotes. The form field carries
+    # the browser filename as text so literal percent sequences survive.
+    filename = (
+        original_filename
+        if original_filename is not None
+        else (file.filename or "")
+    )
+    try:
+        validate_chat_upload_name(filename)
+    except InvalidChatUploadName as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if any(
+        _has_denied_chat_attachment_extension(name)
+        for name in (filename, file.filename)
+    ):
         raise HTTPException(
             status_code=400,
             detail="Unsupported file type for chat attachment upload",
@@ -2630,28 +2590,36 @@ async def post_console_upload(
             detail="File too large (max "
             f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB)",
         )
-    safe_name = _safe_filename(file.filename or "file")
-    stored_name = f"{uuid.uuid4().hex}_{safe_name}"
     workspace_dir_value = getattr(workspace, "workspace_dir", None)
-    workspace_dir = (
-        Path(workspace_dir_value).resolve() if workspace_dir_value else None
-    )
+    workspace_dir = Path(workspace_dir_value) if workspace_dir_value else None
     try:
-        context_path = await run_file_manager_mutation(
-            _save_console_upload_sync,
+        context_path = await save_chat_upload(
             data,
             media_dir=media_dir,
             workspace_dir=workspace_dir,
-            stored_name=stored_name,
+            filename=filename,
         )
+    except InvalidChatUploadName as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (OSError, ValueError) as exc:
         raise HTTPException(
             status_code=500,
             detail="Failed to persist uploaded file",
         ) from exc
+    user_id = getattr(request.state, "user_id", None)
+    if isinstance(user_id, str) and user_id and workspace_dir is not None:
+        try:
+            await run_file_manager_mutation(
+                sign_upload_owner,
+                context_path,
+                workspace,
+                user_id,
+            )
+        except (OSError, ValueError, TypeError, AttributeError):
+            logger.warning("Unable to sign upload ownership", exc_info=True)
     return {
         "url": context_path,
-        "file_name": safe_name,
+        "file_name": context_path.name,
         "size": len(data),
     }
 
@@ -2680,7 +2648,8 @@ async def get_console_generated_files(
     items: list[GeneratedFileItem] = []
     if source in ("all", "generated"):
         items.extend(
-            _collect_chat_files_from_dir(
+            await run_file_manager_read(
+                _collect_chat_files_from_dir,
                 (workspace_dir / "static").resolve(),
                 "generated",
             ),
@@ -2691,12 +2660,28 @@ async def get_console_generated_files(
             workspace_dir,
         )
         items.extend(
-            _collect_chat_files_from_dir(
+            await run_file_manager_read(
+                _collect_chat_files_from_dir,
                 media_dir,
                 "uploaded",
             ),
         )
 
+        workspace_media = (workspace_dir / "media").resolve()
+        if workspace_media.is_relative_to(workspace_dir.resolve()):
+            items.extend(
+                await run_file_manager_read(
+                    _collect_chat_files_from_dir,
+                    workspace_media,
+                    "uploaded",
+                    chat_uploads=True,
+                ),
+            )
+
+    # The canonical upload scan runs last and supplies the original display name.
+    items = list(
+        {(item.source, item.file_url): item for item in items}.values(),
+    )
     reverse = sort != "asc"
     items.sort(key=lambda item: item.modified_at, reverse=reverse)
     return GeneratedFilesResponse(

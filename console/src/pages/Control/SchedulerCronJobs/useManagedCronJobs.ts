@@ -9,6 +9,7 @@ import type {
   ManagedExecution,
   ManagedJob,
   ManagedOperation,
+  ManagedTempPushResult,
 } from "@/api/types/schedulerCron";
 import { isDatePause } from "./dateRange";
 
@@ -24,8 +25,13 @@ const BATCH_RUN_ERRORS: Record<string, string> = {
   job_outside_date_range: "当前日期不在任务可执行区间",
   job_not_eligible: "当前没有符合条件的批成员",
   job_not_ready: "任务尚未就绪",
+  cron_broadcast_in_progress: "子任务分发中，请在分发结束后重试",
+  cron_batch_delete_in_progress: "子任务删除中，请在删除处理结束后重试",
   cron_managed_runtime_not_ready: "Scheduler 后台未就绪",
   cron_batch_run_unavailable: "批调度服务暂不可用",
+  cron_dependency_not_ready: "任务依赖尚未就绪",
+  cron_dependency_reference_unavailable: "任务引用的依赖已停用或不可用",
+  cron_batch_manager_required: "需要任务管理权限",
 };
 
 function batchRunMessage(error: unknown): string {
@@ -47,6 +53,24 @@ function batchRunMessage(error: unknown): string {
   }
   const message = messageOf(error);
   return BATCH_RUN_ERRORS[message] ?? message;
+}
+
+const TEMP_PUSH_ERRORS: Record<string, string> = {
+  cron_job_not_found: "任务不存在、已删除或无权操作",
+  cron_temp_task_not_found: "该任务不在新版调度管理中",
+  cron_job_deleted: "任务已删除，不能推入临时队列",
+  cron_job_disabled: "任务已停用或暂停，请先启用后重试",
+  cron_job_not_ready: "任务尚未就绪，请稍后重试",
+  cron_definition_version_conflict: "任务定义已更新，请刷新后重试",
+  cron_temp_definition_changed: "任务定义已更新，请刷新后重试",
+  cron_batch_manager_required: "需要任务管理权限",
+  cron_temp_queue_unavailable: "临时队列暂不可用，请稍后重试",
+  cron_managed_runtime_not_ready: "Scheduler 后台未就绪",
+};
+
+function tempPushMessage(error: unknown): string {
+  const message = messageOf(error);
+  return TEMP_PUSH_ERRORS[message] ?? message;
 }
 
 function operationFromError(error: unknown): ManagedOperation | null {
@@ -324,7 +348,7 @@ export function useManagedCronJobs(
           operationId,
         ),
       ),
-    run: (job: ManagedJob, requestId: string) =>
+    run: (job: ManagedJob, requestId: string, ignoreDependencies = false) =>
       runExecution(
         async (ctx) => {
           const result = await schedulerCronApi.run(
@@ -332,16 +356,31 @@ export function useManagedCronJobs(
             job.id,
             job.definition_version,
             requestId,
+            ignoreDependencies,
           );
           return result.execution;
         },
-        { record: setExecution },
+        { record: setExecution, errorMessage: batchRunMessage },
       ),
-    runBatch: (job: ManagedJob) =>
+    runBatch: (job: ManagedJob, ignoreDependencies = false) =>
       runExecution(
         (ctx) =>
-          schedulerCronApi.runBatch(targetManagedContext(ctx, job), job.id),
+          schedulerCronApi.runBatch(
+            targetManagedContext(ctx, job),
+            job.id,
+            ignoreDependencies,
+          ),
         { errorMessage: batchRunMessage },
+      ),
+    pushTemp: (job: ManagedJob, requestId: string) =>
+      runExecution<ManagedTempPushResult>(
+        (ctx) =>
+          schedulerCronApi.pushTemp(
+            targetManagedContext(ctx, job),
+            job.id,
+            requestId,
+          ),
+        { errorMessage: tempPushMessage },
       ),
   };
 }

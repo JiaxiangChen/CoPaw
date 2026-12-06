@@ -14,7 +14,7 @@ from tests.unit.scheduler.test_managed_cron_dispatch_state import mode_setup
 from tests.unit.scheduler.test_managed_cron_dispatcher import SweClient
 
 
-def worker(setup, monkeypatch, *, limit=1):
+def worker(setup, monkeypatch, *, limit=1, **options):
     from scheduler.app.services.cron import capacity_claim
     from scheduler.app.services.cron.managed.capacity import (
         ManagedCapacityGate,
@@ -36,9 +36,67 @@ def worker(setup, monkeypatch, *, limit=1):
             client,
             capacity=ManagedCapacityGate(RuntimePolicy()),
             limit=limit,
+            **options,
         ),
         client,
     )
+
+
+@pytest.mark.asyncio
+async def test_refill_crosses_page_limit_and_stops_when_pool_is_full(
+    mode_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed import recovery
+
+    monkeypatch.setattr(recovery, "monotonic", lambda: 0)
+    rows = [await run_for(mode_setup, index) for index in range(4)]
+    runtime, client = worker(mode_setup, monkeypatch)
+    attempted = []
+    dispatch = runtime.dispatcher.dispatch_registered
+
+    async def tracked(execution_id, **options):
+        attempted.append(execution_id)
+        return await dispatch(execution_id, **options)
+
+    monkeypatch.setattr(runtime.dispatcher, "dispatch_registered", tracked)
+    await runtime._dispatch()
+
+    assert client.calls == [row["execution_id"] for row in rows[:2]]
+    assert attempted == [row["execution_id"] for row in rows[:3]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "duration", "first_wave"),
+    [({}, 3, 2), ({"dispatch_budget_seconds": 1}, 1, 1)],
+)
+async def test_refill_stops_starting_dispatches_when_budget_expires(
+    mode_setup,
+    monkeypatch,
+    options,
+    duration,
+    first_wave,
+):
+    from scheduler.app.services.cron.managed import recovery
+
+    rows = [await run_for(mode_setup, index) for index in range(3)]
+    runtime, client = worker(mode_setup, monkeypatch, limit=3, **options)
+    elapsed = 0
+    execute = client.execute
+
+    async def slow_accept(row, caller):
+        nonlocal elapsed
+        await execute(row, caller)
+        elapsed += duration
+
+    monkeypatch.setattr(recovery, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(client, "execute", slow_accept)
+    await runtime._dispatch()
+    assert client.calls == [row["execution_id"] for row in rows[:first_wave]]
+
+    await runtime._dispatch()
+    assert client.calls == [row["execution_id"] for row in rows[:2]]
 
 
 @pytest.mark.asyncio
@@ -153,7 +211,7 @@ async def test_one_wave_resolves_model_policy_once_per_scope(
 
 
 @pytest.mark.asyncio
-async def test_accepted_work_is_retried_even_when_its_pool_is_full(
+async def test_full_pool_keeps_redelivery_and_invalidated_work_reachable(
     mode_setup,
     monkeypatch,
 ):
@@ -161,7 +219,9 @@ async def test_accepted_work_is_retried_even_when_its_pool_is_full(
     from swe.app.crons.managed_results import ExecutionWriter
 
     db, caller, _ = mode_setup
-    row = await run_for(mode_setup, 1)
+    queued = await run_for(mode_setup, 1)
+    row = await run_for(mode_setup, 2)
+    invalidated = await run_for(mode_setup, 3)
     await ExecutionWriter(db).accept(
         row["execution_id"],
         caller.job_key(row["job_id"]),
@@ -170,8 +230,17 @@ async def test_accepted_work_is_retried_even_when_its_pool_is_full(
     db.conn.execute(
         "INSERT INTO swe_cron_dispatch_intents VALUES (1,'bank','tenant-provider','tenant-model','dispatched')",
     )
+    db.conn.execute(
+        "UPDATE swe_cron_jobs_v2 SET enabled=0 WHERE job_id=?",
+        (invalidated["job_id"],),
+    )
     await runtime._dispatch()
-    assert client.calls == [row["execution_id"]]
+    assert client.calls == [row["execution_id"], invalidated["execution_id"]]
+    current = await db.fetch_one(
+        "SELECT status FROM swe_cron_execution_runs WHERE execution_id=%s",
+        (queued["execution_id"],),
+    )
+    assert current["status"] == "queued"
 
 
 @pytest.mark.asyncio

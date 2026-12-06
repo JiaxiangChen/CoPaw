@@ -1,0 +1,72 @@
+{
+  "index_patterns": [
+    "swe-content-v1-*"
+  ],
+  "mappings": {
+    "_doc": {
+      "dynamic": "strict",
+      "properties": {
+        "doc_kind": {
+          "type": "keyword"
+        },
+        "service_unit_id": {
+          "type": "keyword"
+        },
+        "source_id": {
+          "type": "keyword"
+        },
+        "tenant_id": {
+          "type": "keyword"
+        },
+        "agent_id": {
+          "type": "keyword"
+        },
+        "chat_id": {
+          "type": "keyword"
+        },
+        "user_id": {
+          "type": "keyword"
+        },
+        "message_key": {
+          "type": "keyword"
+        },
+        "role": {
+          "type": "keyword"
+        },
+        "text": {
+          "type": "text",
+          "analyzer": "standard",
+          "index_options": "offsets"
+        },
+        "run_id": {
+          "type": "keyword"
+        },
+        "span_id": {
+          "type": "keyword"
+        },
+        "direction": {
+          "type": "keyword"
+        },
+        "model_media_manifest": {
+          "type": "keyword",
+          "index": false,
+          "doc_values": false,
+          "store": true
+        },
+        "payload": {
+          "type": "object",
+          "enabled": false
+        },
+        "attempt_id": {
+          "type": "keyword"
+        },
+        "partition_at": {
+          "type": "date"
+        },
+        "occurred_at": {
+          "type": "date"
+        }
+      }
+    }
+  }
+}

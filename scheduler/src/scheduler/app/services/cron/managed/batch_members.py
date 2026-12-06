@@ -23,6 +23,7 @@ async def active_batch_id(db, parent_key):
     row = await db.fetch_one(
         f"SELECT d.batch_id FROM {RECEIPTS} d "
         f"WHERE {' AND '.join(clauses)} AND d.kind='batch' AND d.status='accepted' "
+        "AND d.origin='cron' "
         f"AND EXISTS (SELECT 1 FROM {MEMBERS} m "
         "JOIN swe_cron_execution_runs r ON r.execution_id=m.current_execution_id "
         "WHERE m.batch_id=d.batch_id AND m.source_id=d.source_id "

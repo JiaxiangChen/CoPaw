@@ -19,6 +19,7 @@ from .repository import IDENTITY_FIELDS, ManagedCronRepository
 from .storage import insert, transaction, update
 from .run_accounting import occupied_run_sql
 from .date_policy import columns as date_columns, reason as date_reason
+from .dependency_gate import validate_dependency_references
 from .group_policy import ensure_parent_not_pausing
 
 JOURNAL = "swe_cron_registration_journal"
@@ -181,18 +182,14 @@ class ManagementStore:
                 (active_key,),
             )
             superseded = await self._supersede_failed(tx, active, action)
-            spec = (
-                normalize_spec(
-                    payload.get("spec", {}),
-                    caller,
-                    job_id,
-                    current,
-                )
-                if action != "delete"
-                else json.loads(current["spec_json"])
+            spec, dispatch_state = await self._operation_definition(
+                tx,
+                caller,
+                action,
+                payload,
+                job_id,
+                current,
             )
-            if self.grant is not None:
-                spec = await self.grant.rewrite_spec(tx, spec, current)
             group_update = _group_update(payload, current, spec, action)
             now = utc_now()
             operation = {
@@ -211,12 +208,7 @@ class ManagementStore:
                         "spec": spec,
                         **group_update,
                         "actor_is_manager": caller.is_manager,
-                        "dispatch_state": (
-                            payload.get("dispatch_state", "ordinary")
-                            if current is None
-                            else current.get("state_dispatch_state")
-                            or "ordinary"
-                        ),
+                        "dispatch_state": dispatch_state,
                         **(
                             await self.grant.operation_payload(tx)
                             if self.grant is not None
@@ -252,6 +244,42 @@ class ManagementStore:
                 now,
             )
             return operation, False
+
+    async def _operation_definition(
+        self,
+        tx,
+        caller,
+        action,
+        payload,
+        job_id,
+        current,
+    ):
+        dispatch_state = (
+            current.get("state_dispatch_state")
+            if current
+            else payload.get("dispatch_state")
+        ) or "ordinary"
+        raw = payload.get("spec", {})
+        if isinstance(raw, dict) and current and current.get("parent_job_id"):
+            if raw.get("dependencies"):
+                raise ValueError("cron_child_dependencies_inherited")
+            raw = {**raw, "dependencies": []}
+        spec = (
+            normalize_spec(
+                raw,
+                caller,
+                job_id,
+                current,
+                dispatch_state=dispatch_state,
+            )
+            if action != "delete"
+            else json.loads(current["spec_json"])
+        )
+        if self.grant is not None:
+            spec = await self.grant.rewrite_spec(tx, spec, current)
+        if action != "delete":
+            await validate_dependency_references(tx, spec)
+        return spec, dispatch_state
 
     async def _supersede_failed(self, tx, active, action):
         if active is None:
@@ -645,6 +673,7 @@ class ManagementStore:
             key = tuple(operation[name] for name in IDENTITY_FIELDS)
             if operation["action"] != "delete":
                 spec = progress["prepared"]["spec"]
+                await validate_dependency_references(tx, spec)
                 payload = json.loads(operation["payload_json"])
                 version = operation["expected_version"] + (
                     operation["action"] == "update"

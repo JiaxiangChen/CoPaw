@@ -34,6 +34,7 @@ class BatchRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     job_id: str = Field(alias="jobId", description="新版批调度父任务 ID")
+    ignore_dependencies: bool = Field(default=False, strict=True)
 
     @field_validator("job_id")
     @classmethod
@@ -105,10 +106,13 @@ async def run_external_batch(
         result = await service.run_batch(
             caller,
             body.job_id,
+            ignore_dependencies=body.ignore_dependencies,
             b3_trace_id=incoming_b3_trace_id(request.headers),
         )
     except ManagedCronNotFound as error:
         raise HTTPException(404, "cron_job_not_found") from error
+    except PermissionError as error:
+        raise HTTPException(403, "cron_batch_manager_required") from error
     except BatchAlreadyActive as error:
         raise HTTPException(
             409,

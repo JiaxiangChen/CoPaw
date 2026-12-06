@@ -75,6 +75,25 @@ export class DistributionSession {
   people(code: string): DistributeTarget[] | undefined {
     return this.cache.get(code);
   }
+  restoreInstitutionPeople(people: DistributeTarget[]) {
+    if (this.disposed) return;
+    const byInstitution = new Map<string, DistributeTarget[]>();
+    for (const code of this.index.nodes.keys()) byInstitution.set(code, []);
+
+    for (const user of people) {
+      const path = this.index.path(user.bbkOrgId ?? "");
+      // An unrecognized institution could belong to any subtree.
+      if (!path.length) return;
+      for (const node of path) byInstitution.get(node.mOrgCode)?.push(user);
+    }
+
+    for (const [code, users] of byInstitution) {
+      if (!this.queriedIds.has(code) && !this.statuses.has(code)) {
+        this.cachePeople(code, users);
+      }
+    }
+    this.emit();
+  }
   matchedInstitution(sapId: string) {
     let matched: string | undefined;
     for (const [code, ids] of this.queriedIds) {
@@ -421,15 +440,6 @@ export class DistributionSession {
       this.personIntents.set(user.sapId, { selected: false, order });
     }
     this.emit();
-  }
-  removeUnknown() {
-    this.removeRecipients(
-      [...this.selected.values()].filter(
-        ({ sapId }) =>
-          !this.selectionScopes.has(sapId) &&
-          this.matchedInstitution(sapId) === undefined,
-      ),
-    );
   }
   clear() {
     this.removeInstitution(this.index.root.mOrgCode);

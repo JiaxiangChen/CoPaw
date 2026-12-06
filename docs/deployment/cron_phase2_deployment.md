@@ -11,6 +11,8 @@
 
 ## 文件与执行顺序
 
+尚未安装临时队列的存量库先执行 [临时队列增量 SQL](../../scripts/sql/cron_temp_queue.sql)。新库的完整建表 SQL 已包含相关结构。若已安装使用 `id=1` 的旧控制表，先停止旧版 Scheduler 的临时队列写入，再执行 [渠道隔离迁移 SQL](../../scripts/sql/cron_temp_queue_source_isolation.sql)。已有渠道继承原暂停和清空边界。完成结构核对后升级所有 Scheduler、SWE，再部署 Monitor 和 Console，最后开放可信推送入口。回退前停止推送，按渠道暂停并清空临时待领工作，核对取消已落库及现有尝试已收敛。 [临时队列部署边界](../../openspec/changes/add-cron-temp-queue/design.md)
+
 新版批调度看板展示对齐需部署Monitor、Scheduler和Console，不改调度/重试写入，无SQL/配置增量。错误详情、中文优先信息、父任务冻结模型、批次结果提示及结构化Worker详情见[展示对齐验证](cron_batch_board_display_parity.md)。Owner项已按用户最新要求从新版详情头部移除，该删除展示操作只需更新Console，后端字段不变；入口暂停仍不阻止已入队执行。
 
 2026-10-19失败详情与最终历史修复：部署SWE及Console，无Scheduler生产接口、SQL或配置变更。全部新任务失败信息按旧版异常说明语义写入既有历史error_message及状态last_error（先脱敏、最多200字符），不再仅支持WorkflowCallError，也不追加workflow诊断后缀；run.error_code仍是稳定机器码。新版批业务重试在SWE新结果事务内取消前一历史is_final，新行is_final=1；排队、运输重投及其他批次不提前改标记。新版列表error可hover查看安全详情。以下验证仅操作测试任务：
@@ -53,7 +55,7 @@ Worker 调整按子任务采样前，在共库核对并补齐 [反馈统计列](
 
 七张既有依赖表不是本次新建：swe_cron_jobs、swe_cron_executions、swe_cron_dispatch_scope_leases、swe_cron_dispatch_worker_capacity、swe_cron_dispatch_intents、swe_cron_dispatch_model_worker_policy、swe_cron_dispatch_worker_strategy。具体必需列由结构核对 SQL 列全。
 
-智拓使用 Workflow 时还依赖既有的 swe_workflow_bindings 和 swe_workflow_binding_versions，分别保存技能绑定及不可变发布版本。因此人工核对材料共覆盖 18 张表（新后台启动必检 16 张，加 Workflow 的 2 张），不是本次新建 18 张。绑定表缺失时对照既有 [Workflow SQL](../../scripts/sql/cron_workflow_bindings.sql)，由数据库负责人核对其中每条语句后人工处理；本次不重复新建同义表、不自动迁移配置，既有字段长度约束仍须核对。
+智拓使用 Workflow 时还依赖既有的 swe_workflow_bindings 和 swe_workflow_binding_versions，分别保存技能绑定及不可变发布版本。结构核对材料同时包含应用启动必检表和 Workflow 绑定表。绑定表缺失时对照既有 [Workflow SQL](../../scripts/sql/cron_workflow_bindings.sql)，由数据库负责人核对其中每条语句后人工处理。已有绑定表沿用既有字段长度约束。
 
 旧 swe_cron_jobs 继续保留新任务的兼容投影，不修改原 SWE/Monitor 写入逻辑；旧 swe_cron_executions 使用既有列和主键，不新增字段。原 swe_cron_broadcast_tasks/items 不作为新版队列，不让旧后台领取新版工作。
 
@@ -83,7 +85,8 @@ Worker 调整按子任务采样前，在共库核对并补齐 [反馈统计列](
   ```
 
   来源命中后，迁移、执行等原先走网关的请求用 `api_base_url`，简报取数和发送用 `internal_api_base_url`。两项地址都需要填写，可与全局默认地址相同。来源 ID 区分大小写且只能出现一次。未命中时，使用同类型的全局默认地址。旧版回调始终优先使用任务记录里的 SWE 地址，记录缺少地址时才按来源选择网关地址。跨来源的批重试配置查询始终使用全局内网地址。来源路由默认配置为空数组。
-- `SCHEDULER_MANAGED_RECOVERY_LIMIT` 可选，默认 `32`，取值 `1`–`200`。每个模型池和直派队列每轮各最多取这么多条派发候选，广播、删除、暂停也使用该值作为分页上限。当日失败补跑的每页上限取该值与 `100` 中的较小值。模型池有效 Worker 大于 32 时建议调到不小于最大池容量。配置缺失时使用 32，非法值回退 32 并记录告警。
+- `SCHEDULER_MANAGED_RECOVERY_LIMIT` 可选，默认 `32`，取值 `1`–`200`。控制模型池候选页和直派队列单轮检查上限。存在父任务比例限制的模型池仍可每页预读 200 条候选。广播、删除、暂停也使用该配置作为分页上限。当日失败补跑的每页上限取该值与 `100` 中的较小值。配置缺失时使用 32，非法值回退 32 并记录告警。
+- `SCHEDULER_MANAGED_DISPATCH_BUDGET_SECONDS` 可选，默认 `5`，取值 `1`–`60`。这是每个模型池在单轮内继续取页和开始派发的时间预算。池满后仍可处理已占位重派和失效记录。预算到期时停止取新页和开始新的派发，已开始的派发继续按原有超时处理。非法值回退 5 并记录告警。调整后重启 Scheduler。
 - `SCHEDULER_MANAGED_RECOVERY_INTERVAL_SECONDS` 可选，默认 `2`，取值 `1`–`60`。恢复巡检每轮结束后等待的秒数，实际周期为本轮耗时加该值。调小让派发更快跟上 Worker 释放，调大降低数据库轮询频率；缺失或非法值回退 2 并打一条告警。
 - `SCHEDULER_MANAGED_SWE_READ_TIMEOUT_SECONDS` 可选，默认 `20`，接受正整数秒，超过 30 秒时按 30 秒计。Scheduler 发往 SWE 的 `/api/internal/cron/managed/execute`、`/recover`、`/rechecks/execute` 和 `/rechecks/recover` 共用此读取超时。缺失或非法值使用 20 秒。连接、写入和连接池等待各为 10 秒。调整后重启 Scheduler。调大时需核对网关超时，并为 30 秒的派发租约留出余量，否则可能出现跨实例重复发起请求。
 - `SCHEDULER_CRON_DISPATCHED_STALE_SECONDS` 同时用于旧版派发回收的默认阈值和新版批成员等待子任务的超时。单位为秒，默认 `7200`，有效最小值为 `60`。旧版有模型池策略时优先使用策略中的 `stale_execution_seconds`。新版从主任务开始时间计时，达到阈值后将符合条件的在途记录结算为 `cron_async_subtasks_timeout` 并释放 Worker 占用。调整后重启 Scheduler。
@@ -171,7 +174,8 @@ Header 若存在，不允许与 Body 的租户、来源或 Agent 冲突；管理
 
 - DELETE 新任务先逻辑删除，含删除查询仍能看到记录及原清理操作；未开始工作跳过，在途继续，整轮结束才清资源。源删除不自动删除其全部子任务；批量删除显式选择并逐项检查结果。
 - 用源管理者真实 Header 管理关联子任务，只改变目标 workspace，不把操作人换成接收人；接收人不能枚举或删除其他接收人的任务。
-- 更新期间平台已引用新操作但管理日志未完成：本次合法触发应持久 skipped，原跳过记录不补跑；更新完成后新的回调请求独立判断、可正常受理。分发批入口更新响应丢失时，持久计划和已知绑定可继续有效触发，查询仍提示同步失败。
+- 父任务定义更新、分发或子任务删除清单处理期间，该父任务的新正常批不入队。手动整批返回冲突，平台定时回调持久记录为 `skipped`，本轮不自动补发。分发结束或删除清单完成、失败中断后，新触发恢复按既有规则受理。重试原删除清单时重新拦截。已入队工作仍按现有规则处理。
+- 分发批入口更新响应丢失时，分发结束后持久计划和已知绑定可用于校验新的回调，查询仍提示同步失败。
 - 新接口 400/404/409/503 不回退旧写接口；模拟单来源列表失败，另一来源可更新，失败来源已知任务不被当删除。旧 SWE CRUD、旧批入口、原任务页面各做一条正向回归。
 - 验证新任务没有 jobs.json/旧 _states 条目仍可查询、执行和标读。会话/报告文件仍可正常产生，这是执行产物，不等于重新启用任务文件存储。
 

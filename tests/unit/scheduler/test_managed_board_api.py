@@ -64,6 +64,21 @@ async def test_member_presence_filters_both_board_endpoints(callback_setup):
                 await client.get("failure-summary", params=params)
             ).json()
             assert failures["total"] == members
+        db.conn.execute(
+            "INSERT INTO swe_cron_batch_dependencies (batch_id,source_id,status) VALUES (?,?,?)",
+            (failed_id, "bank", "ready"),
+        )
+        for status, total in (("ready", 1), ("waiting", 0), ("none", 0)):
+            for endpoint in ("batches", "failure-summary"):
+                filtered = await client.get(
+                    endpoint,
+                    params={
+                        "dependency_status": status,
+                        "has_members": "true",
+                    },
+                )
+                assert filtered.status_code == 200
+                assert filtered.json()["total"] == total
         combined = await client.get(
             "batches",
             params={"has_members": "false", "status": "failed"},

@@ -77,6 +77,7 @@ export interface IFileContent extends IBaseContent {
   type: AgentScopeRuntimeContentType.FILE;
   file_id?: string;
   file_url?: string;
+  filename?: string;
   file_name?: string;
   fileName?: string;
   file_size?: number;

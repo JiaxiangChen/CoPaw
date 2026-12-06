@@ -1,6 +1,7 @@
 import dayjs from "dayjs";
 import { Tag } from "antd";
 import { Star } from "lucide-react";
+import type { ManagedBatch } from "@/api/modules/managedBatchBoard";
 import styles from "../CronBatchDispatch/index.module.less";
 
 export const labels: Record<string, string> = {
@@ -34,6 +35,17 @@ export function statusTag(status: string) {
   };
   const color = colors[status] || "default";
   return <Tag color={color}>{labels[status] || status}</Tag>;
+}
+export function batchStatusTag(
+  batch: Pick<ManagedBatch, "status" | "dependency_status">,
+) {
+  if (batch.dependency_status === "waiting") {
+    return <Tag color="processing">等待依赖</Tag>;
+  }
+  if (batch.dependency_status === "exhausted") {
+    return <Tag color="error">依赖等待超时</Tag>;
+  }
+  return statusTag(batch.status);
 }
 export function settledStatusTag(status: string, settled: string | null) {
   if (settled === "success") return <Tag color="success">子任务成功</Tag>;
@@ -69,6 +81,21 @@ export function followLevelStars(level?: number | null) {
           aria-hidden="true"
         />
       ))}
+    </span>
+  );
+}
+
+export function batchPriority(level?: number | null, ratio?: number | null) {
+  const stars = followLevelStars(level);
+  if (typeof ratio !== "number" || ratio === 100) return stars;
+  const label = `最大占用 Worker 比例 ${ratio}%`;
+  return (
+    <span className={styles.batchWorkerRatio}>
+      {stars}
+      {stars && <span aria-hidden="true"> | </span>}
+      <span role="img" aria-label={label} title={label}>
+        {ratio}%
+      </span>
     </span>
   );
 }

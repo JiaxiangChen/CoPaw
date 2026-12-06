@@ -39,6 +39,9 @@ def test_stream_stage_samples_are_bounded_and_have_fixed_labels():
         "read_queue",
         "read_execution",
         "read_total",
+        "content_chat_message_write",
+        "content_model_io_write",
+        "content_chat_message_search_visible",
     }
     result = stages["admission"]
     assert result["observed_count"] == 2100

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -37,6 +37,7 @@ STATE_COLUMNS = (
     "management_version",
     "state_version",
     "queue_invalidation_version",
+    "temp_queue_invalidation_version",
 )
 _SECRET_NAMES = {
     "authorization",
@@ -143,6 +144,18 @@ def _next_run_times(row, *, now=None):
         raise ManagedCronUnavailable("cron_data_unavailable") from exc
 
 
+def _definition_time(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return (
+        value.replace(tzinfo=timezone.utc)
+        if value.tzinfo is None
+        else value.astimezone(timezone.utc)
+    )
+
+
 def job_view(row: dict, actor_id: str, *, next_times=None) -> dict:
     if row.get("spec_json") is None:
         raise ManagedCronUnavailable("cron_data_unavailable")
@@ -185,13 +198,19 @@ def job_view(row: dict, actor_id: str, *, next_times=None) -> dict:
         )
     state["next_run_times"] = next_times
     state["next_run_at"] = next_times[0] if next_times else None
+    skipped_at = _definition_time(row.get("dependency_skipped_at"))
     return {
         "spec": spec,
         "state": state,
         "task": task_view(row, actor_id),
+        "dependency_skipped_at": (
+            skipped_at.isoformat() if skipped_at else None
+        ),
         "management_owner": "scheduler",
         "agent_id": row["agent_id"],
         "definition_version": row["definition_version"],
+        "created_at": _definition_time(row.get("created_at")),
+        "updated_at": _definition_time(row.get("updated_at")),
         "deleted": row.get("deleted_at") is not None,
         "dispatch_state": row.get("state_dispatch_state"),
         "management_status": (

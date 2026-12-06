@@ -6,6 +6,8 @@ import logging
 from datetime import timedelta
 from uuid import uuid4
 
+from .dependency_gate import check_job_dependencies
+
 from .batch_retry_policy import BatchRetryPolicyUnavailable, max_batch_attempts
 from .daily_retry_audit import decision_items, read_filters, record_decision
 from .daily_retry_enqueue import (
@@ -21,6 +23,7 @@ from .diagnostics import format_management_error
 from .executions import ExecutionConflict
 from .operations import utc_now
 from .storage import transaction
+from .temp_queue_control import control_for_run
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +156,16 @@ class DailyFailureRetry:
                 await self._decision(call_id, owner, row, "skipped", early)
                 return
             prepared = await prepare_retry(self.db, row)
+            admission = await check_job_dependencies(self.db, prepared.current)
+            if not admission.ready:
+                await self._decision(
+                    call_id,
+                    owner,
+                    row,
+                    "skipped",
+                    "cron_dependency_not_ready",
+                )
+                return
             overrides = (
                 await self.retry_overrides()
                 if prepared.member and self.retry_overrides
@@ -161,6 +174,7 @@ class DailyFailureRetry:
             max_attempts = max_batch_attempts(overrides, row["source_id"])
             async with transaction(self.db) as tx:
                 call = await self.calls.locked(tx, call_id, owner)
+                temp_control = await control_for_run(tx, row)
                 call["b3_trace_id"] = filters.b3_trace_id if filters else None
                 current, locked, member, receipt = await lock_retry(
                     tx,
@@ -202,6 +216,11 @@ class DailyFailureRetry:
                         self.clock(),
                         receipt=receipt,
                         max_attempts=max_attempts,
+                        **(
+                            {"temp_generation": temp_control["generation"]}
+                            if temp_control is not None
+                            else {}
+                        ),
                     )
                 await self._commit_decision(
                     tx,

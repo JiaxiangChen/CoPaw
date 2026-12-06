@@ -14,6 +14,14 @@ from .date_policy import normalize_range
 from .identity import encode_scope, identity_value
 from .views import public_value
 
+MAX_DEPENDENCIES = 20
+DEFAULT_DEPENDENCY_POLL_SECONDS = 300
+DEFAULT_DEPENDENCY_MAX_WAIT_SECONDS = 28800
+MIN_DEPENDENCY_POLL_SECONDS = 30
+MAX_DEPENDENCY_POLL_SECONDS = 86400
+MIN_DEPENDENCY_MAX_WAIT_SECONDS = 60
+MAX_DEPENDENCY_MAX_WAIT_SECONDS = 604800
+
 ALLOWED_SPEC_KEYS = {
     "id",
     "name",
@@ -36,6 +44,9 @@ ALLOWED_SPEC_KEYS = {
     "meta",
     "run_date_range",
     "recheck",
+    "dependencies",
+    "dependency_poll_interval_seconds",
+    "dependency_max_wait_seconds",
 }
 
 # 关联由服务端分发写入，公开编辑只能保留既有值，不能从请求伪造。
@@ -185,7 +196,82 @@ def _recheck(raw, current, task_type):
     return {"delay_seconds": delay, "instruction": instruction.strip()}
 
 
-def normalize_spec(raw, caller, job_id, current=None):
+def _dependency_refs(value):
+    if value is None:
+        value = []
+    if not isinstance(value, list) or len(value) > MAX_DEPENDENCIES:
+        raise ValueError("invalid_cron_dependencies")
+    result = []
+    seen = set()
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {
+            "dependency_id",
+            "version",
+        }:
+            raise ValueError("invalid_cron_dependencies")
+        dependency_id = item.get("dependency_id")
+        version = item.get("version", 1)
+        if (
+            not isinstance(dependency_id, str)
+            or not dependency_id.strip()
+            or len(dependency_id) > 64
+            or dependency_id in seen
+        ):
+            raise ValueError("invalid_cron_dependencies")
+        if type(version) is not int or version < 1:
+            raise ValueError("invalid_cron_dependencies")
+        seen.add(dependency_id)
+        result.append({"dependency_id": dependency_id, "version": version})
+    return result
+
+
+def _dependencies(raw, current, dispatch_state):
+    """校验依赖引用与批调度等待参数；未配置时清空等待参数。"""
+    previous = json.loads(current["spec_json"]) if current else {}
+    result = _dependency_refs(
+        raw.get("dependencies", previous.get("dependencies")),
+    )
+    if not result:
+        return [], None, None
+    if dispatch_state == "ordinary":
+        if {
+            "dependency_poll_interval_seconds",
+            "dependency_max_wait_seconds",
+        } & raw.keys():
+            raise ValueError("invalid_cron_dependency_wait")
+        return result, None, None
+
+    def _wait(key, default, minimum, maximum):
+        candidate = raw.get(key, previous.get(key, default))
+        if type(candidate) is not int or not minimum <= candidate <= maximum:
+            raise ValueError("invalid_cron_dependency_wait")
+        return candidate
+
+    poll = _wait(
+        "dependency_poll_interval_seconds",
+        DEFAULT_DEPENDENCY_POLL_SECONDS,
+        MIN_DEPENDENCY_POLL_SECONDS,
+        MAX_DEPENDENCY_POLL_SECONDS,
+    )
+    max_wait = _wait(
+        "dependency_max_wait_seconds",
+        DEFAULT_DEPENDENCY_MAX_WAIT_SECONDS,
+        MIN_DEPENDENCY_MAX_WAIT_SECONDS,
+        MAX_DEPENDENCY_MAX_WAIT_SECONDS,
+    )
+    if max_wait < poll:
+        raise ValueError("invalid_cron_dependency_wait")
+    return result, poll, max_wait
+
+
+def normalize_spec(
+    raw,
+    caller,
+    job_id,
+    current=None,
+    *,
+    dispatch_state="ordinary",
+):
     if not isinstance(raw, dict) or set(raw) - ALLOWED_SPEC_KEYS:
         raise ValueError("invalid_cron_spec")
     if len(canonical(raw).encode()) > 524288:
@@ -211,6 +297,14 @@ def normalize_spec(raw, caller, job_id, current=None):
     spec["run_date_range"] = _run_date_range(raw, current)
     spec["runtime"] = _runtime(raw.get("runtime", {}))
     spec["task_type"] = _content(spec)
+    dependencies, poll, max_wait = _dependencies(raw, current, dispatch_state)
+    spec["dependencies"] = dependencies
+    if poll is not None:
+        spec["dependency_poll_interval_seconds"] = poll
+        spec["dependency_max_wait_seconds"] = max_wait
+    else:
+        spec.pop("dependency_poll_interval_seconds", None)
+        spec.pop("dependency_max_wait_seconds", None)
     recheck = _recheck(raw, current, spec["task_type"])
     if recheck is not None or "recheck" in raw:
         spec["recheck"] = recheck

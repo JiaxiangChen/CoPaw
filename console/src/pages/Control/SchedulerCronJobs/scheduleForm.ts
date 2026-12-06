@@ -25,10 +25,16 @@ export type ManagedCronFormValues = CronJobFormValues & {
   recheckDelay?: number | null;
   recheckUnit?: "minutes" | "hours";
   recheckInstruction?: string;
+  dependencies?: string[];
+  dependencyPollSeconds?: number;
+  dependencyMaxWaitSeconds?: number;
 };
 type DatedJob = CronJobSpecOutput & {
   run_date_range?: ManagedRunDateRange | null;
   recheck?: ManagedRecheckRule | null;
+  dependencies?: { dependency_id: string; version?: number }[];
+  dependency_poll_interval_seconds?: number;
+  dependency_max_wait_seconds?: number;
 };
 
 const LAST_WORKDAY = "lastWorkday";
@@ -54,6 +60,13 @@ export function buildManagedCronFormValues(job: DatedJob) {
     ? job.recheck.delay_seconds / (values.recheckUnit === "hours" ? 3600 : 60)
     : 10;
   values.recheckInstruction = job.recheck?.instruction ?? "";
+  values.dependencies = (job.dependencies ?? []).map(
+    (item) => item.dependency_id,
+  );
+  values.dependencyPollSeconds =
+    job.dependency_poll_interval_seconds ?? 300;
+  values.dependencyMaxWaitSeconds =
+    job.dependency_max_wait_seconds ?? 28800;
   const schedule = job.schedule as ManagedCronSchedule;
   values.schedule = {
     ...schedule,
@@ -84,6 +97,7 @@ export function buildManagedCronFormValues(job: DatedJob) {
 export function buildManagedCronSubmitPayload(
   values: ManagedCronFormValues,
   original?: DatedJob | null,
+  batchMode = false,
 ) {
   const lastWorkday = values.cronType === LAST_WORKDAY;
   const time = values.cronTime ?? dayjs().hour(9).minute(0);
@@ -101,6 +115,9 @@ export function buildManagedCronSubmitPayload(
     recheckDelay,
     recheckUnit,
     recheckInstruction,
+    dependencies,
+    dependencyPollSeconds,
+    dependencyMaxWaitSeconds,
     ...baseValues
   } = source;
   const payload: ManagedCronSpec = buildCronJobSubmitPayload(baseValues);
@@ -115,6 +132,36 @@ export function buildManagedCronSubmitPayload(
     payload.recheck = { delay_seconds: delay, instruction };
   } else if (original?.recheck) {
     payload.recheck = null;
+  }
+  const dependencyIds = dependencies ?? [];
+  if (dependencyIds.length > 0) {
+    payload.dependencies = dependencyIds.map((dependency_id) => ({
+      dependency_id,
+      version:
+        original?.dependencies?.find(
+          (item) => item.dependency_id === dependency_id,
+        )?.version ?? 1,
+    }));
+  } else if (original?.dependencies?.length) {
+    payload.dependencies = [];
+  }
+  if (dependencyIds.length > 0 && batchMode) {
+    const poll = Math.round(dependencyPollSeconds ?? 300);
+    const maxWait = Math.round(dependencyMaxWaitSeconds ?? 28800);
+    if (poll < 30 || poll > 86400) {
+      throw new Error("依赖检查周期须为 30 秒至 24 小时");
+    }
+    if (maxWait < 60 || maxWait > 604800) {
+      throw new Error("依赖等待上限须为 1 分钟至 7 天");
+    }
+    if (maxWait < poll) {
+      throw new Error("依赖等待上限不能小于检查周期");
+    }
+    payload.dependency_poll_interval_seconds = poll;
+    payload.dependency_max_wait_seconds = maxWait;
+  } else {
+    delete payload.dependency_poll_interval_seconds;
+    delete payload.dependency_max_wait_seconds;
   }
   payload.run_date_range = original?.meta?.broadcast_source_job_id
     ? original.run_date_range ?? null

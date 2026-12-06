@@ -11,7 +11,15 @@ class BoardListQuery(BaseModel):
     start_time: datetime | None = None
     end_time: datetime | None = None
     status: (
-        Literal["received", "pending", "running", "completed", "failed"] | None
+        Literal[
+            "received",
+            "pending",
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+        ]
+        | None
     ) = None
     child_status: (
         Literal[
@@ -29,6 +37,9 @@ class BoardListQuery(BaseModel):
         | None
     ) = None
     has_members: bool | None = None
+    dependency_status: (
+        Literal["none", "waiting", "ready", "exhausted"] | None
+    ) = None
     follow_min: int | None = Field(default=None, ge=0, le=5)
     follow_max: int | None = Field(default=None, ge=0, le=5)
     query: str | None = Field(default=None, max_length=200)

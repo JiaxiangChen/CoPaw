@@ -13,6 +13,8 @@ import type {
   ManagedOperation,
 } from "@/api/types/schedulerCron";
 import { useExecutionModelOptions } from "@/hooks/useExecutionModelOptions";
+import { cronDependencyApi } from "@/api/modules/cronDependencies";
+import type { CronDependency } from "@/api/types/cronDependency";
 import { CronJobFormBody } from "../CronJobs/components/CronJobFormBody";
 import { DEFAULT_FORM_VALUES } from "../CronJobs/components/constants";
 import {
@@ -76,11 +78,22 @@ export function ManagedJobEditor({
     string | null
   >(null);
   const [revision, setRevision] = useState(0);
+  const [dependencyIds, setDependencyIds] = useState<string[]>([]);
+  const [dependencyPoll, setDependencyPoll] = useState(300);
+  const [dependencyWait, setDependencyWait] = useState(28800);
   const contentDirty = useRef(false);
   const lock = useRef(false);
   const confirmation = useRef<ReturnType<typeof Modal.confirm> | null>(null);
   const scheduleAnswer = useRef<((confirmed: boolean) => void) | null>(null);
   const inherited = Boolean(snapshot && isBroadcastChildJob(snapshot));
+  const batchMode =
+    !inherited &&
+    (snapshot?.dispatch_state === "batch_enabled" ||
+      snapshot?.dispatch_state === "batch_paused");
+  const markDependencyChanged = () => {
+    contentDirty.current = true;
+    setBasicDirty(true);
+  };
   const modeContext = useMemo(
     () => (snapshot ? targetManagedContext(context, snapshot) : context),
     [context, snapshot],
@@ -102,7 +115,11 @@ export function ManagedJobEditor({
       cancelText: "继续编辑",
       onOk: () => {
         if (!mounted.current) return;
-        if (snapshot) form.setFieldsValue(buildManagedCronFormValues(snapshot));
+        const restored = snapshot && buildManagedCronFormValues(snapshot);
+        if (restored) form.setFieldsValue(restored);
+        setDependencyIds(restored?.dependencies ?? []);
+        setDependencyPoll(restored?.dependencyPollSeconds ?? 300);
+        setDependencyWait(restored?.dependencyMaxWaitSeconds ?? 28800);
         setBasicDirty(false);
         contentDirty.current = false;
         setModeDirty(false);
@@ -154,26 +171,31 @@ export function ManagedJobEditor({
         if (current) onLoaded?.(current);
         setSnapshot(current);
         setSkills(buildSkillSelectOptions(options.skills ?? []));
-        form.setFieldsValue(
-          current
-            ? buildManagedCronFormValues(current)
-            : {
-                ...DEFAULT_FORM_VALUES,
-                recheckEnabled: false,
-                recheckDelay: 10,
-                recheckUnit: "minutes",
-                recheckInstruction: "",
-                id: "由系统自动分配",
-                schedule: {
-                  ...DEFAULT_FORM_VALUES.schedule,
-                  run_on_non_workday: false,
-                  timezone: timezone.timezone || "UTC",
-                },
-                dispatch: {
-                  ...DEFAULT_FORM_VALUES.dispatch,
-                  target: { user_id: context.tenant_id, session_id: "" },
-                },
+        const initialValues: ManagedCronFormValues = current
+          ? buildManagedCronFormValues(current)
+          : ({
+              ...DEFAULT_FORM_VALUES,
+              name: "",
+              recheckEnabled: false,
+              recheckDelay: 10,
+              recheckUnit: "minutes",
+              recheckInstruction: "",
+              id: "由系统自动分配",
+              schedule: {
+                ...DEFAULT_FORM_VALUES.schedule,
+                run_on_non_workday: false,
+                timezone: timezone.timezone || "UTC",
               },
+              dispatch: {
+                ...DEFAULT_FORM_VALUES.dispatch,
+                target: { user_id: context.tenant_id, session_id: "" },
+              },
+            } as ManagedCronFormValues);
+        form.setFieldsValue(initialValues);
+        setDependencyIds(initialValues.dependencies ?? []);
+        setDependencyPoll(initialValues.dependencyPollSeconds ?? 300);
+        setDependencyWait(
+          initialValues.dependencyMaxWaitSeconds ?? 28800,
         );
         contentDirty.current = false;
         setBasicDirty(false);
@@ -208,7 +230,13 @@ export function ManagedJobEditor({
     setError(null);
 
     try {
-      const spec = buildManagedCronSubmitPayload(values, snapshot);
+      const merged = {
+        ...values,
+        dependencies: inherited ? [] : dependencyIds,
+        dependencyPollSeconds: dependencyPoll,
+        dependencyMaxWaitSeconds: dependencyWait,
+      } as ManagedCronFormValues;
+      const spec = buildManagedCronSubmitPayload(merged, snapshot, batchMode);
       const dates = spec.run_date_range;
       const previousDates = snapshot?.run_date_range;
       const dateChanged =
@@ -294,7 +322,8 @@ export function ManagedJobEditor({
           >
             取消
           </Button>
-          {activeTab === "basic" && (
+          {(activeTab === "basic" ||
+            (activeTab === "dependencies" && !inherited)) && (
             <>
               <Button
                 type="primary"
@@ -304,7 +333,7 @@ export function ManagedJobEditor({
               >
                 保存
               </Button>
-              {hasChildren && (
+              {activeTab === "basic" && hasChildren && (
                 <Button
                   disabled={
                     loading || !ready || saving || localSaving === "save"
@@ -350,8 +379,13 @@ export function ManagedJobEditor({
       )}
       <Tabs
         activeKey={activeTab}
-        onChange={(key) => guard(() => setActiveTab(key))}
-        destroyOnHidden
+        onChange={(key) => {
+          if (key === "scheduling" || activeTab === "scheduling") {
+            guard(() => setActiveTab(key));
+          } else if (!lock.current && !saving && !modeBusy) {
+            setActiveTab(key);
+          }
+        }}
         items={[
           {
             key: "basic",
@@ -367,6 +401,7 @@ export function ManagedJobEditor({
                   setBasicDirty(true);
                 }}
                 onFinish={(values) => void submit(values)}
+                onFinishFailed={() => setActiveTab("basic")}
               >
                 <CronJobFormBody
                   form={form}
@@ -442,6 +477,7 @@ export function ManagedJobEditor({
                 {
                   key: "scheduling",
                   label: "调度设置",
+                  destroyOnHidden: true,
                   disabled: loading || !ready,
                   children: inherited ? (
                     <Alert
@@ -462,8 +498,146 @@ export function ManagedJobEditor({
                 },
               ]
             : []),
+          {
+            key: "dependencies",
+            label: "依赖配置",
+            disabled: loading || !ready,
+            children: (
+              <DependencyTab
+                inherited={inherited}
+                batchMode={batchMode}
+                dependencyIds={dependencyIds}
+                onDependencyIds={(ids) => {
+                  setDependencyIds(ids);
+                  markDependencyChanged();
+                }}
+                poll={dependencyPoll}
+                onPoll={(value) => {
+                  setDependencyPoll(value);
+                  markDependencyChanged();
+                }}
+                wait={dependencyWait}
+                onWait={(value) => {
+                  setDependencyWait(value);
+                  markDependencyChanged();
+                }}
+              />
+            ),
+          },
         ]}
       />
     </Drawer>
+  );
+}
+
+function DependencyTab({
+  inherited,
+  batchMode,
+  dependencyIds,
+  onDependencyIds,
+  poll,
+  onPoll,
+  wait,
+  onWait,
+}: {
+  inherited: boolean;
+  batchMode: boolean;
+  dependencyIds: string[];
+  onDependencyIds: (value: string[]) => void;
+  poll: number;
+  onPoll: (value: number) => void;
+  wait: number;
+  onWait: (value: number) => void;
+}) {
+  const [items, setItems] = useState<CronDependency[]>([]);
+  const [loadingOptions, setLoadingOptions] = useState(false);
+  useEffect(() => {
+    if (inherited) return;
+    let alive = true;
+    setLoadingOptions(true);
+    cronDependencyApi
+      .list({ limit: 200 })
+      .then((data) => {
+        if (alive) setItems(data.items.filter((item) => item.enabled));
+      })
+      .catch(() => {
+        if (alive) setItems([]);
+      })
+      .finally(() => {
+        if (alive) setLoadingOptions(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [inherited]);
+  if (inherited) return <Alert type="info" message="依赖配置继承自父任务" />;
+  return (
+    <div>
+      <Alert
+        type="info"
+        showIcon
+        message="依赖未就绪时：普通任务跳过并记录原因；批调度先记录批次，按周期重查，就绪后进入调度队列。"
+      />
+      <div style={{ margin: "16px 0 8px", fontWeight: 500 }}>选择依赖</div>
+      <Select
+        mode="multiple"
+        allowClear
+        disabled={inherited}
+        loading={loadingOptions}
+        value={dependencyIds}
+        onChange={(value: string[]) => onDependencyIds(value)}
+        options={items.map((item) => ({
+          value: item.dependency_id,
+          label: item.name,
+        }))}
+        placeholder="不选择表示不启用依赖"
+        style={{ width: "100%" }}
+      />
+      {batchMode ? (
+        <div style={{ display: "flex", gap: 16, marginTop: 16 }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ marginBottom: 4 }}>检查周期（秒）</div>
+            <InputNumber
+              min={30}
+              max={86400}
+              value={poll}
+              onChange={(value) => onPoll(Number(value ?? 300))}
+              style={{ width: "100%" }}
+            />
+            <div style={{ color: "rgba(0,0,0,0.45)", fontSize: 12 }}>
+              仅批调度生效，默认 300 秒
+            </div>
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ marginBottom: 4 }}>等待上限（秒）</div>
+            <InputNumber
+              min={60}
+              max={604800}
+              value={wait}
+              onChange={(value) => onWait(Number(value ?? 28800))}
+              style={{ width: "100%" }}
+            />
+            <div style={{ color: "rgba(0,0,0,0.45)", fontSize: 12 }}>
+              默认 28800 秒（8 小时），超限记为跳过
+            </div>
+          </div>
+        </div>
+      ) : (
+        <Alert
+          style={{ marginTop: 16 }}
+          type="info"
+          showIcon
+          message="普通任务只检查一次：依赖未就绪时直接跳过，不支持等待周期与上限。"
+        />
+      )}
+      {inherited ? (
+        <Alert
+          style={{ marginTop: 16 }}
+          type="warning"
+          showIcon
+          message="子任务的依赖继承自父任务，此处只读。请在父任务修改。"
+        />
+      ) : null}
+    </div>
   );
 }

@@ -33,6 +33,7 @@ from .turn_ledger import (
     TurnLedger,
     atomic_json,
     terminal_fingerprints,
+    turn_summaries,
     observe_hot_turns,
 )
 
@@ -626,6 +627,17 @@ class SafeJSONSession(SessionBase):
             state,
             turn_id,
         )
+
+    async def get_turn_summaries(self, session_id, user_id, chat_id):
+        state = await self.get_persisted_session_state_dict(
+            session_id,
+            user_id,
+        )
+        if state.get("schema_version") != 3:
+            return turn_summaries(state, chat_id)
+        ledger = TurnLedger(self._get_save_path(session_id, user_id))
+        archived = await run_runtime_state_work(ledger.build_turn_index, state)
+        return turn_summaries(state, chat_id, archived)
 
     async def materialize_turn_states(
         self,

@@ -225,6 +225,33 @@ async def test_expired_dispatch_reclaims_its_own_slot_and_keeps_execution_id(
 
 
 @pytest.mark.asyncio
+async def test_expired_dispatch_reclaims_its_slot_after_pool_shrinks(
+    execution_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed.operations import utc_now
+
+    db, _, _ = execution_setup
+    first, second, queued = [
+        await run_for(execution_setup, index) for index in range(3)
+    ]
+    now = [utc_now()]
+    service = dispatcher(db, now, monkeypatch)
+    held = [await service._claim(row, True) for row in (first, second)]
+    assert all(held)
+    db.conn.execute(
+        "UPDATE swe_cron_dispatch_worker_capacity SET effective_workers=1",
+    )
+    now[0] += timedelta(seconds=31)
+
+    for row in held:
+        redelivered = await service._claim(row, True)
+        assert redelivered["execution_id"] == row["execution_id"]
+        assert redelivered["dispatch_attempt"] == row["dispatch_attempt"] + 1
+    assert await service._claim(queued, True) is None
+
+
+@pytest.mark.asyncio
 async def test_accepted_transport_recovery_does_not_require_a_second_slot(
     execution_setup,
     monkeypatch,

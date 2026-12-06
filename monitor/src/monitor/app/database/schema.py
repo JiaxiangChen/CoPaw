@@ -990,9 +990,46 @@ async def init_database_tables() -> None:
         raise
 
 
+DEPENDENCY_REQUIRED_COLUMNS = {
+    "swe_cron_dependencies": (
+        "dependency_id name method url success_json timeout_ms enabled version"
+    ),
+    "swe_cron_dependency_checks": (
+        "check_id batch_id dependency_id checked_at ready http_status "
+        "latency_ms reason"
+    ),
+    "swe_cron_batch_dependencies": (
+        "batch_id status ready_at next_check_at deadline_at version"
+    ),
+}
+
+
+class CronDependencySchemaUnavailable(RuntimeError):
+    """依赖相关表缺失或结构不符，看板不能在此结构上提供依赖视图。"""
+
+    def __init__(self, table: str):
+        self.table = table
+        super().__init__("cron_dependency_schema_unavailable")
+
+
+async def assert_cron_dependency_schema_ready(db) -> None:
+    """只读校验依赖表可读，不建表也不修复结构。"""
+    for table, fields in DEPENDENCY_REQUIRED_COLUMNS.items():
+        columns = ",".join(f"`{name}`" for name in fields.split())
+        try:
+            await db.fetch_one(f"SELECT {columns} FROM `{table}` LIMIT 0")
+        except Exception as exc:  # pylint: disable=broad-except
+            raise CronDependencySchemaUnavailable(table) from exc
+
+
 async def _ensure_cron_jobs_extra_schema() -> None:
     """Ensure newly added cron job columns and indexes exist."""
     db = get_db_connection()
+    await _ensure_cron_job_columns_and_indexes(db)
+    await assert_cron_dependency_schema_ready(db)
+
+
+async def _ensure_cron_job_columns_and_indexes(db) -> None:
     database_row = await db.fetch_one("SELECT DATABASE() AS db_name")
     database_name = database_row.get("db_name") if database_row else None
     if not database_name:

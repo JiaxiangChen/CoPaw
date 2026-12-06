@@ -163,6 +163,16 @@ class HookPermissionDecision(BaseModel):
     reason: str = ""
 
 
+class HookHandlerSummary(BaseModel):
+    """单个 Hook handler 的可观测判定摘要，不含正文或参数。"""
+
+    handler_id: str
+    order: int
+    decision: HookDecision = HookDecision.NONE
+    failed: bool = False
+    failure_type: str = ""
+
+
 class MergedHookResult(BaseModel):
     decision: HookDecision = HookDecision.NONE
     reason: str = ""
@@ -179,6 +189,7 @@ class MergedHookResult(BaseModel):
     system_messages: list[str] = Field(default_factory=list)
     has_blocking_failure: bool = False
     blocking_failure_reason: str = ""
+    handler_results: list[HookHandlerSummary] = Field(default_factory=list)
 
     @property
     def blocked(self) -> bool:

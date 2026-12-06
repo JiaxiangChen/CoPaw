@@ -1,9 +1,9 @@
 # 独立 Agent 可观测：元数据日志与 NAS 正文设计
 
-Status: open
+Status: implemented-pending-site-verification
 Type: grilling
 日期：2026-11-15
-阶段：Q1–Q25已确认，方案已收敛，等待共同理解最终确认。
+阶段：本轮剩余埋点已提交，目标 MySQL 的 DDL 与集成测试已通过。待验收项为目标部署中的应用连接、共享 NAS、实际日志采集器、正式外部审批通道和现场 360 浏览器。见[功能完成报告](followup-completion-report.md)与[测试报告](followup-test-report.md)。
 
 **最终评审入口**：[独立 Agent 可观测实施设计](../../docs/superpowers/specs/2026-11-15-independent-agent-observability-design.md)。本文件保留代码核查证据；实现以最终评审通过的设计为准。
 输入：[能力蓝图](../../Agent_可观测增强设计_Span与五大能力.md)；[决策树](map.md)；[ADR 0047](../../docs/adr/0047-independent-agent-observability-uses-metadata-logs.md)。
@@ -19,7 +19,7 @@ Type: grilling
 - Observability Run 是一次用户问题从受理至终态的逻辑单元，不是整个会话或 Goal。
 - 新详情上报优先保护业务响应，允许显式降级，不承诺所有 Span 零丢失。受理数/终态由只读会话和 SubAgent 业务元数据确定，日志明细与性能必须标采集覆盖。
 - 在当前 SWE/Console 内交付独立后端模块、API、页面，不新增必须独立部署的服务。专用 logger/队列、单行 JSON 写 stdout。
-- 元数据使用独立MySQL表与索引、独立连接配置，不引入ES/OpenSearch；本期不做数据清理，不设置TTL。
+- 元数据使用应用 MySQL 中的专用表和索引，复用 `SWE_DB_*`；本期不做数据清理，不设置TTL。
 - Attempt边界、manager/admin及同范围正文权限已确认，沿用项目已有身份判定；只有一个全局开关，默认关闭并在新Run准入时固定采集快照。
 - 用户负责日志采集与入库操作；本项目不设计、实现或验收部署侧采集方案，但负责独立索引/存储设计、入库数据契约、查询/API/展示。
 - 前轮“以 SDK 为事实源、兼容读取旧事件、关联两条追踪链、改现有 chat 埋点/内容策略、迁移旧数据”的建议全部撤回。新功能放在 SWE/Console 独立模块与页面，不接旧 Monitor/Tracing 接口。

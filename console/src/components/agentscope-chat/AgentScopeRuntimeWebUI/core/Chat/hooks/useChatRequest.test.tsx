@@ -70,6 +70,7 @@ const mocks = vi.hoisted(() => {
     fetch: vi.fn(),
     reconnect: vi.fn(),
     cancel: vi.fn(),
+    onReplyCompleted: vi.fn(),
     streamGate,
     streamChunks,
   };
@@ -98,6 +99,7 @@ vi.mock("../../Context/ChatAnywhereOptionsContext", () => ({
         fetch: mocks.fetch,
         reconnect: mocks.reconnect,
         cancel: mocks.cancel,
+        onReplyCompleted: mocks.onReplyCompleted,
         responseParser: JSON.parse,
       },
     }),
@@ -148,6 +150,7 @@ describe("useChatRequest", () => {
     mocks.fetch.mockReset();
     mocks.reconnect.mockReset();
     mocks.cancel.mockReset();
+    mocks.onReplyCompleted.mockReset();
     mocks.streamChunks.splice(
       0,
       mocks.streamChunks.length,
@@ -209,6 +212,64 @@ describe("useChatRequest", () => {
     });
     mocks.streamGate.resolve = resolveGate;
   });
+
+  it.each([
+    ["submit", "completed", true, true],
+    ["submit", "failed", true, false],
+    ["submit", "canceled", true, false],
+    ["submit", "completed", false, false],
+    ["submit", "completed", "blank", false],
+    ["reconnect", "completed", true, false],
+  ] as const)(
+    "reports completion for %s with status %s and reply %s only when eligible",
+    async (kind, status, hasReply, expected) => {
+      const owner = createOwner({ kind });
+      const currentQARef = {
+        current: {
+          activeRequestOwner: owner,
+          response: { id: "optimistic-response", role: "assistant", cards: [] },
+        },
+      } as unknown as CurrentQARef;
+      const answer = JSON.parse(mocks.streamChunks[1].data);
+      answer.status = status;
+      if (!hasReply) {
+        answer.output = [];
+      } else if (hasReply === "blank") {
+        answer.output[0].content[0].text = " ";
+      }
+      const frame = { data: JSON.stringify(answer) };
+      mocks.streamChunks.splice(0, mocks.streamChunks.length, frame, frame);
+      const response = new Response("stream", {
+        headers: { "X-Swe-Msgid": "server-turn-id" },
+      });
+      mocks.fetch.mockResolvedValue(response);
+      mocks.reconnect.mockResolvedValue(response);
+      render(
+        <Harness
+          currentQARef={currentQARef}
+          updateMessage={vi.fn()}
+          onFinish={vi.fn()}
+        />,
+      );
+
+      mocks.streamGate.resolve();
+      await act(async () => {
+        if (kind === "reconnect") {
+          await hookApi.reconnect(owner.sessionId, owner);
+        } else {
+          await hookApi.request([], undefined, owner);
+        }
+      });
+
+      expect(mocks.onReplyCompleted).toHaveBeenCalledTimes(expected ? 1 : 0);
+      if (expected) {
+        expect(mocks.onReplyCompleted).toHaveBeenCalledWith(
+          owner.chatId,
+          "server-turn-id",
+        );
+      }
+    },
+  );
 
   it("rejects a binding conflict without rendering a failed answer or retrying", async () => {
     const owner = createOwner();

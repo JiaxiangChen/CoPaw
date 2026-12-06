@@ -37,8 +37,17 @@ from .dispatch_events import (
 )
 from .date_policy import reason as date_reason
 from .batch_follow import read_batch_follow_level
+from .batch_worker_ratio import read_ratio_state
+from .capacity import BatchWorkerQuotaReached, ModelPoolFull
+from .temp_queue_control import (
+    GENERATION,
+    WATERMARK,
+    claim_allowed,
+    control_for_run,
+)
 from .batch_pause import batch_for_execution, lock_batch
 from .definition import canonical
+from .dependency_gate import DEPENDENCY_BLOCKED_SQL
 
 logger = logging.getLogger(__name__)
 DISPATCH_RETRY_DELAYS_SECONDS = (5, 10, 20, 30, 60)
@@ -157,17 +166,29 @@ class ExecutionDispatcher:
         caller = CallerIdentity(*key[:3], identity_value(row["actor_id"]))
         return row, caller
 
-    async def dispatch_registered(self, execution_id, *, capacity_permit=None):
+    async def dispatch_registered(
+        self,
+        execution_id,
+        *,
+        capacity_permit=None,
+        report_capacity=False,
+    ):
         registered = await self._registered(execution_id)
         if registered is None:
             return None
         row, caller = registered
-        return await self._dispatch(
-            row,
-            caller,
-            retry=True,
-            capacity_permit=capacity_permit,
-        )
+        try:
+            return await self._dispatch(
+                row,
+                caller,
+                retry=True,
+                capacity_permit=capacity_permit,
+                report_capacity=report_capacity,
+            )
+        except BatchWorkerQuotaReached:
+            if report_capacity:
+                raise
+            return row
 
     async def recover_registered(self, execution_id):
         registered = await self._registered(execution_id)
@@ -188,12 +209,21 @@ class ExecutionDispatcher:
         # HTTP 内容不能替代共库事实，更不能把恢复失败转成另一次业务执行。
         return await self._settle(claimed, recovery=True)
 
-    async def _dispatch(self, row, caller, *, retry, capacity_permit=None):
+    async def _dispatch(
+        self,
+        row,
+        caller,
+        *,
+        retry,
+        capacity_permit=None,
+        report_capacity=False,
+    ):
         execution_id, job_id = row["execution_id"], row["job_id"]
         claimed = await self._claim(
             row,
             retry,
             capacity_permit=capacity_permit,
+            report_capacity=report_capacity,
         )
         if claimed is None:
             logger.debug(
@@ -241,6 +271,7 @@ class ExecutionDispatcher:
         *,
         recovery=False,
         capacity_permit=None,
+        report_capacity=False,
     ):
         direct = row["kind"] in DIRECT_DISPATCH_KINDS and not recovery
         receipt = await batch_for_execution(self.db, row) if direct else None
@@ -259,14 +290,19 @@ class ExecutionDispatcher:
             receipt = await batch_for_execution(self.db, row)
         if self._missing_batch_receipt(row, receipt, recovery):
             return None
-        return await self._claim_transaction(
-            row,
-            retry,
-            recovery,
-            permit,
-            receipt,
-            check_job_limit=batch_text,
-        )
+        try:
+            return await self._claim_transaction(
+                row,
+                retry,
+                recovery,
+                permit,
+                receipt,
+                check_job_limit=batch_text,
+            )
+        except ModelPoolFull:
+            if report_capacity:
+                raise
+            return None
 
     @staticmethod
     def _missing_batch_receipt(row, receipt, recovery):
@@ -305,8 +341,10 @@ class ExecutionDispatcher:
         check_job_limit=False,
     ):
         async with transaction(self.db) as tx:
+            current_batch = None
             if permit is not None and not await self.capacity.lock(tx, permit):
                 return None
+            control = await control_for_run(tx, row)
             if receipt is not None:
                 current_batch = await lock_batch(tx, receipt)
                 if (
@@ -328,21 +366,68 @@ class ExecutionDispatcher:
                 f"SELECT * FROM {RUN_TABLE} WHERE execution_id=%s FOR UPDATE",
                 (row["execution_id"],),
             )
-            if not self._claimable(current, retry, recovery):
+            if not self._claimable(current, retry, recovery, control=control):
                 return None
-            if not recovery and not self._due(current, definition):
+            if not recovery and not await self._ready_to_dispatch(
+                tx,
+                current,
+                definition,
+            ):
                 return None
             if await self._accepted_retries_exhausted(tx, current):
                 return await self._fail_accepted(tx, current)
+            if not await self._batch_link_is_current(
+                tx,
+                current,
+                receipt,
+                current_batch,
+                recovery,
+            ):
+                return None
             check_limits = permit is not None or check_job_limit
             if check_limits and not await self._can_reserve(
                 tx,
                 permit,
                 current,
                 definition,
+                current_batch,
             ):
                 return None
             return await self._record_claim(tx, current, recovery)
+
+    async def _ready_to_dispatch(self, tx, current, definition):
+        if not self._due(current, definition):
+            return False
+        if current["status"] not in {"queued", "dispatch_failed"}:
+            return True
+        return not await tx.fetch_one(
+            f"SELECT 1 FROM {RUN_TABLE} r WHERE r.execution_id=%s "
+            f"AND {DEPENDENCY_BLOCKED_SQL}",
+            (current["execution_id"],),
+        )
+
+    @staticmethod
+    async def _batch_link_is_current(
+        tx,
+        current,
+        receipt,
+        current_batch,
+        recovery,
+    ):
+        if (
+            recovery
+            or is_text_run(current)
+            or (
+                receipt is None
+                and current["kind"] not in DIRECT_DISPATCH_KINDS
+            )
+        ):
+            return True
+        # 直派执行在获得任务锁前可能已加入批次，下一轮应按模型池领取。
+        latest = await batch_for_execution(tx, current)
+        return (latest and latest["receipt_id"]) == (
+            current_batch and current_batch["receipt_id"]
+        )
 
     async def _accepted_retries_exhausted(self, tx, current):
         if (
@@ -411,7 +496,7 @@ class ExecutionDispatcher:
             await append_run_event(tx, result, kind)
         return result
 
-    def _claimable(self, current, retry, recovery=False):
+    def _claimable(self, current, retry, recovery=False, *, control=None):
         if current is None or current["status"] in TERMINAL_STATUSES:
             return False
         if (current["status"] == "running") != recovery:
@@ -421,19 +506,24 @@ class ExecutionDispatcher:
         lease = current["dispatch_lease_until"]
         if isinstance(lease, str):
             lease = datetime.fromisoformat(lease)
-        return lease is None or lease <= self.clock()
+        return (lease is None or lease <= self.clock()) and claim_allowed(
+            current,
+            control,
+        )
 
     @staticmethod
     def _invalidated(row, definition):
         # 停用、删除及曾经停用的旧队列应尽快由 SWE 原子标记 skipped，
         # 不必等散列到期；恢复后也不能让旧队列重新具备执行资格。
+        temporary = row.get(GENERATION) is not None
+        watermark = WATERMARK if temporary else "queue_invalidation_version"
         return bool(
             definition["deleted_at"]
             or not definition["enabled"]
             or definition.get("state_pause_reason")
-            or date_reason(definition)
+            or (not temporary and date_reason(definition))
             or row["enqueued_state_version"]
-            < (definition.get("state_queue_invalidation_version") or 0),
+            < (definition.get(f"state_{watermark}") or 0),
         )
 
     def _due(self, row, definition):
@@ -446,17 +536,39 @@ class ExecutionDispatcher:
             or due <= self.clock()
         )
 
-    async def _can_reserve(self, tx, permit, current, definition):
-        if current["status"] == "accepted" or self._invalidated(
-            current,
-            definition,
+    async def _can_reserve(self, tx, permit, current, definition, receipt):
+        if (
+            current["status"] == "accepted"
+            or (permit is not None and current["status"] == "dispatching")
+            or self._invalidated(current, definition)
         ):
             return True
-        if (
-            permit is not None
-            and await self.capacity.available(tx, permit, current) <= 0
-        ):
-            return False
+        if permit is not None:
+            parent, ratio = None, 100
+            if (
+                receipt is not None
+                and current.get(GENERATION) is None
+                and current["status"]
+                in {
+                    "queued",
+                    "dispatch_failed",
+                }
+            ):
+                parent = tuple(receipt[name] for name in IDENTITY_FIELDS)
+                ratio = (await read_ratio_state(tx, parent))[
+                    "batch_worker_ratio"
+                ]
+            if (
+                await self.capacity.available(
+                    tx,
+                    permit,
+                    current,
+                    parent=parent,
+                    ratio=ratio,
+                )
+                <= 0
+            ):
+                raise ModelPoolFull
         # 尚未开始的同任务周期不提前占满模型池，让其他任务仍有机会运行。
         key = tuple(current[name] for name in IDENTITY_FIELDS)
         where = " AND ".join(f"{name}=%s" for name in IDENTITY_FIELDS)
@@ -477,6 +589,7 @@ class ExecutionDispatcher:
             else None
         )
         async with transaction(self.db) as tx:
+            control = await control_for_run(tx, claimed)
             if receipt is not None:
                 # 与改级及其队列刷新串行，保持父任务先于执行记录加锁。
                 receipt = await lock_batch(tx, receipt)
@@ -528,7 +641,9 @@ class ExecutionDispatcher:
                 "version": row["version"] + 1,
                 "updated_at": self.clock(),
             }
-            if receipt is not None:
+            if control is not None:
+                values[GENERATION] = control["generation"]
+            elif receipt is not None:
                 meta = json.loads(row["dispatch_meta_json"])
                 level = await read_batch_follow_level(tx, receipt)
                 if meta.get("batch_follow_level", 0) != level:

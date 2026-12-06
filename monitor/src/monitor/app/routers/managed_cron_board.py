@@ -63,7 +63,9 @@ def check_range(start, end):
 
 
 @router.get("/batches", summary="分页查询新版执行批次和全局概览")
+@router.get("/temp-queue", summary="分页查询临时任务")
 async def batches(
+    request: Request,
     filters: BoardListQuery = Depends(),
     source=Depends(manager_source),
     service=Depends(board_service),
@@ -78,10 +80,16 @@ async def batches(
             query=filters.query,
             child_status=filters.child_status,
             has_members=filters.has_members,
+            dependency_status=filters.dependency_status,
             follow_min=filters.follow_min,
             follow_max=filters.follow_max,
             page=filters.page,
             page_size=filters.page_size,
+            **(
+                {"temporary": True}
+                if request.url.path.endswith("/temp-queue")
+                else {}
+            ),
         )
     except Exception as exc:
         raise board_error(exc) from exc
@@ -161,6 +169,7 @@ async def failure_summary(
             query=filters.query,
             child_status=filters.child_status,
             has_members=filters.has_members,
+            dependency_status=filters.dependency_status,
             follow_min=filters.follow_min,
             follow_max=filters.follow_max,
         )
@@ -180,6 +189,28 @@ async def member_attempts(
 ):
     try:
         return await service.member_attempts(source, batch_id, member_id)
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get(
+    "/batches/{batch_id}/dependencies",
+    summary="分页查询批次每次依赖检查结果",
+)
+async def batch_dependencies(
+    batch_id: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    try:
+        return await service.dependency_checks(
+            source,
+            batch_id,
+            page=page,
+            page_size=page_size,
+        )
     except Exception as exc:
         raise board_error(exc) from exc
 

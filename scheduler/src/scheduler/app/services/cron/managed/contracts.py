@@ -6,6 +6,11 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class BatchWorkerRatioRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ratio: int = Field(ge=1, le=100, strict=True)
+
+
 class BatchFollowRequest(BaseModel):
     """批调度看板和任务设置共用的关注等级。"""
 

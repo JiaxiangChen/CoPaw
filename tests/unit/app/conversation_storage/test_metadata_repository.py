@@ -19,6 +19,38 @@ from swe.config.context import encode_scope_id
 
 
 @pytest.mark.asyncio
+async def test_reset_removes_chat_metadata_in_target_scope_transaction(
+    monkeypatch,
+):
+    execute = AsyncMock()
+
+    @asynccontextmanager
+    async def transaction():
+        yield SimpleNamespace(execute=execute)
+
+    monkeypatch.setenv(runtime.AUTHORITY_ENV, runtime.METADATA_AUTHORITY)
+    monkeypatch.setenv("CMB_CAAS_SERVICEUNITID", "svc")
+    monkeypatch.setattr(
+        runtime,
+        "_metadata_database",
+        SimpleNamespace(transaction=transaction),
+    )
+    await runtime.clear_tenant_chat_metadata("tenant", "source")
+
+    assert [call.args[0].split()[2] for call in execute.await_args_list] == [
+        "swe_conversation_chats",
+        "swe_conversation_sessions",
+        "swe_conversation_metadata_workspaces",
+    ]
+    for call in execute.await_args_list:
+        sql, params = call.args
+        assert sql.endswith(
+            "WHERE service_unit_key=%s AND tenant_key=%s AND source_key=%s",
+        )
+        assert params == (b"svc", b"tenant", b"source")
+
+
+@pytest.mark.asyncio
 async def test_new_tenant_can_open_empty_catalog_and_is_in_cutover_export(
     tmp_path,
     monkeypatch,

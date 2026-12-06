@@ -1,5 +1,8 @@
 # 首页附件上传功能实现
 
+> **状态：历史实现记录**。上传 API 契约、事件流与组件路径已变化；当前上传排查见 [playbook/console-upload-500.md](playbook/console-upload-500.md)。
+
+
 ## 问题描述
 
 欢迎页（WelcomeCenterLayout）需要支持附件上传功能，但上传后出现**两个输入框**：

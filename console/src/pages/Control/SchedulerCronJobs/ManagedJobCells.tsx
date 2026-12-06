@@ -64,9 +64,12 @@ export function TaskIdentity({
 }
 
 export function ExecutionResult({ job }: { job: ManagedJob }) {
-  const code = job.task?.is_running
+  const currentStatus = job.task?.is_running
     ? "running"
     : job.state?.last_status || "idle";
+  const skippedAt =
+    currentStatus === "running" ? null : job.dependency_skipped_at;
+  const code = skippedAt ? "skipped" : currentStatus;
   const label = RESULT_LABELS[code] ?? code;
   const content =
     code === "idle" ? (
@@ -74,9 +77,11 @@ export function ExecutionResult({ job }: { job: ManagedJob }) {
     ) : (
       <div className={styles.fullText}>
         <div>
-          最近执行时间：{beijingRunTime(job.state?.last_run_at)}（北京时间）
+          {skippedAt ? "跳过时间" : "最近执行时间"}：
+          {beijingRunTime(skippedAt ?? job.state?.last_run_at)}（北京时间）
         </div>
         <div>执行结果：{label}</div>
+        {skippedAt && <div>跳过原因：任务依赖未就绪</div>}
         {code === "error" && (
           <div>
             错误详情：

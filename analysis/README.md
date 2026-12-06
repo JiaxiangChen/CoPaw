@@ -1,6 +1,6 @@
 # Swe 分析文档
 
-主导航已合并到仓库根目录的 `AGENTS.md`。本目录只保留当前有效的功能域分册。
+主导航已合并到仓库根目录的 `AGENTS.md`。本目录保留功能域分册、专题分析与历史快照三类文档。
 
 ## 功能域分册
 
@@ -12,10 +12,32 @@
 | [model-provider-and-local-runtime.md](model-provider-and-local-runtime.md) | Provider、本地模型、MCP、数据库与模型运行栈 |
 | [security-and-governance.md](security-and-governance.md) | 工具审批、技能扫描、路径边界与认证治理 |
 | [observability-and-supporting-systems.md](observability-and-supporting-systems.md) | Tracing、Token Usage、Cron、备份、运维支撑 |
-| [monitor-service.md](monitor-service.md) | Monitor 独立服务的 tracing、cron、sync、subtask 与数据查询链路 |
-| [high-frequency-question-current-state.md](../guidance/high-frequency-question-current-state.md) | Monitor 高频问题分析的接口、任务流、缓存、Console 入口与当前限制 |
-| [market-service.md](market-service.md) | Market 独立服务的技能市场、MCP 市场、版本与安全扫描 |
 
-## 经验索引
+独立服务的分析文档：
 
-经验沉淀文档位于 [playbook/README.md](playbook/README.md)。
+| 服务 | 文档 |
+|------|------|
+| Monitor | [monitor/analysis/README.md](../monitor/analysis/README.md) |
+
+## 专题分析
+
+| 文档 | 说明 |
+|------|------|
+| [provider-models-performance-diagnostics.md](provider-models-performance-diagnostics.md) | Provider/模型接口慢请求的分段计时与日志定位 |
+| [subagent-runtime-optimization-proposal.md](subagent-runtime-optimization-proposal.md) | SubAgent 跨 Pod 运行可靠性设计（部分已落地） |
+| [tenant-source-user-directory-analysis.md](tenant-source-user-directory-analysis.md) | 租户、来源、管理员与目录层级关系（部分过时，见文首状态） |
+
+## 历史快照
+
+以下文档描述的是当时实现，不能作为当前代码依据；保留用于理解历史故障与设计取舍。
+
+| 文档 | 状态 |
+|------|------|
+| [agent-security-current-implementation-report.md](agent-security-current-implementation-report.md) | 安全边界多处已被后续实现推翻 |
+| [agent-security-scan-28-remediation-plan.md](agent-security-scan-28-remediation-plan.md) | 覆盖结论需按当前规则文件重核 |
+| [file-upload-card-display-issue.md](file-upload-card-display-issue.md) | 上传契约与组件路径已变化 |
+| [task-hung-analysis.md](task-hung-analysis.md) | 超时默认值与行号已变化 |
+| [subagent-current-implementation-report.md](subagent-current-implementation-report.md) | SubAgent 工具契约已过时 |
+| [subagent-tool-errors-design.md](subagent-tool-errors-design.md) | 问题一失效，问题二/三已修复 |
+
+当前可复用经验统一放在 [playbook/README.md](playbook/README.md)。

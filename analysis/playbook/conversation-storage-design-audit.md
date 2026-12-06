@@ -1,6 +1,7 @@
+# 会话元数据入库设计复核
+
 > 历史文档：bundle 协议及其命令已移除；现行步骤见 [会话元数据迁移](conversation-metadata-migration.md)。
 
-# 会话元数据入库设计复核
 
 日期：2026-10-29。代码基线：`93aee5b90`，分支
 `perf/event-loop-optimization`，包含审查时工作区的既有文档修改。本次没有拉取远端，

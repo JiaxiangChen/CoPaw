@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { validate as isUuid } from "uuid";
 import {
   Alert,
@@ -7,6 +7,7 @@ import {
   message,
   Input,
   Pagination,
+  Popconfirm,
   Select,
   Spin,
   Table,
@@ -23,9 +24,16 @@ import {
   type ManagedSkippedMember,
 } from "../../../api/modules/managedBatchBoard";
 import styles from "../CronBatchDispatch/index.module.less";
-import { labels, statusTag, settledStatusTag, timeText } from "./format";
+import {
+  batchStatusTag,
+  labels,
+  statusTag,
+  settledStatusTag,
+  timeText,
+} from "./format";
 import hoverStyles from "./hoverDetails.module.less";
 import { useBoardResource } from "./useBoardResource";
+import { DependencyPanel } from "./DependencyPanel";
 import FailurePanel from "./FailurePanel";
 import PriorityOrder from "./PriorityOrder";
 import MemberAttempts from "./MemberAttempts";
@@ -297,32 +305,60 @@ export default function BatchDetail({
           </p>
         </div>
         <Space wrap>
-          {statusTag(data?.batch.status || batch.status)}
-          {current.batch_paused && <span>本批已暂停</span>}
-          <Tooltip title="暂停本批后续派发和重试；已交接的执行继续完成，后续新批次不受影响">
-            <Button
-              aria-label={current.batch_paused ? "恢复本批" : "暂停本批"}
-              loading={pausing}
-              onClick={async () => {
-                setPausing(true);
-                try {
-                  await managedBatchBoard.pause(
-                    source,
-                    batch.batch_id,
-                    !current.batch_paused,
-                  );
-                  setFilters((value) => ({ ...value }));
-                  onPauseChanged?.();
-                } catch {
-                  message.error("批次暂停状态更新失败，请重试");
-                } finally {
-                  setPausing(false);
-                }
-              }}
-            >
-              {current.batch_paused ? "恢复本批" : "暂停本批"}
-            </Button>
-          </Tooltip>
+          {batchStatusTag(current)}
+          {current.origin === "temp_queue" ? (
+            current.cancelable && (
+              <Popconfirm
+                title="取消这条临时任务？"
+                okText="确认取消"
+                cancelText="返回"
+                onConfirm={async () => {
+                  setPausing(true);
+                  try {
+                    await managedBatchBoard.cancelTemp(source, batch.batch_id);
+                    setFilters((value) => ({ ...value }));
+                    onPauseChanged?.();
+                  } catch {
+                    message.error("临时任务取消失败，请刷新后重试");
+                  } finally {
+                    setPausing(false);
+                  }
+                }}
+              >
+                <Button danger loading={pausing}>
+                  取消未开始项
+                </Button>
+              </Popconfirm>
+            )
+          ) : (
+            <>
+              {current.batch_paused && <span>本批已暂停</span>}
+              <Tooltip title="暂停本批后续派发和重试；已交接的执行继续完成，后续新批次不受影响">
+                <Button
+                  aria-label={current.batch_paused ? "恢复本批" : "暂停本批"}
+                  loading={pausing}
+                  onClick={async () => {
+                    setPausing(true);
+                    try {
+                      await managedBatchBoard.pause(
+                        source,
+                        batch.batch_id,
+                        !current.batch_paused,
+                      );
+                      setFilters((value) => ({ ...value }));
+                      onPauseChanged?.();
+                    } catch {
+                      message.error("批次暂停状态更新失败，请重试");
+                    } finally {
+                      setPausing(false);
+                    }
+                  }}
+                >
+                  {current.batch_paused ? "恢复本批" : "暂停本批"}
+                </Button>
+              </Tooltip>
+            </>
+          )}
         </Space>
       </div>
       <div
@@ -353,6 +389,18 @@ export default function BatchDetail({
               />
             ),
           },
+          ...(current.dependency_status
+            ? [
+                {
+                  key: "dependencies",
+                  label: "依赖",
+                  destroyOnHidden: true,
+                  children: (
+                    <DependencyPanel source={source} batchId={batch.batch_id} />
+                  ),
+                },
+              ]
+            : []),
           {
             key: "members",
             label: `执行成员 (${data?.member_total ?? batch.member_count})`,

@@ -3,6 +3,7 @@
 
 from typing import Literal
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
@@ -38,6 +39,10 @@ from ..services.cron.managed.platform import (
     platform_config,
 )
 from ..services.cron.managed.repository import ManagedCronRepository
+from ..services.cron.managed.dependency_gate import (
+    REFERENCE_UNAVAILABLE,
+    check_job_dependencies,
+)
 
 router = APIRouter(
     prefix="/scheduler/cron/jobs",
@@ -69,6 +74,11 @@ class RunRequest(OperationRequest):
         ge=1,
         strict=True,
         description="本次希望手动执行的 definition_version；受理后冻结对应定义",
+    )
+    ignore_dependencies: bool = Field(
+        default=False,
+        strict=True,
+        description="跳过依赖判定强制运行，仅管理权限可用",
     )
 
 
@@ -280,7 +290,31 @@ async def run_job_now(
     身份沿用可信网关 Header：X-User-Id、X-Source-Id 必填，tenant、Agent 和 scope 按现有约定解析。
     使用 request_id 和 expected_definition_version；停用或运行中拒绝新请求，已有未开始手动请求则复用原 execution_id。
     """
+    if body.ignore_dependencies and not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
     try:
+        forced_meta = {}
+        dependency_error = None
+        if body.ignore_dependencies:
+            forced_meta = {
+                "dependency_forced_by": caller.actor_id,
+                "dependency_forced_at": datetime.now(
+                    timezone.utc,
+                ).isoformat(),
+            }
+        else:
+            current = await ManagedCronRepository(db)._authorized_row(
+                caller,
+                job_id,
+                True,
+            )
+            admission = await check_job_dependencies(db, current)
+            if not admission.ready:
+                dependency_error = (
+                    REFERENCE_UNAVAILABLE
+                    if admission.reason == REFERENCE_UNAVAILABLE
+                    else "cron_dependency_not_ready"
+                )
         row, reused = await ExecutionStore(db).enqueue(
             caller,
             job_id,
@@ -288,8 +322,10 @@ async def run_job_now(
                 "manual",
                 body.request_id,
                 expected_definition_version=body.expected_definition_version,
+                dependency_error=dependency_error,
                 dispatch_meta={
                     "b3_trace_id": incoming_b3_trace_id(request.headers),
+                    **forced_meta,
                 },
             ),
         )
