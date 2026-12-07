@@ -257,7 +257,17 @@ class SyncService:
             data = api_response.json()
             body = data.get("body")
             if subtask is not None and isinstance(body, dict):
-                factory_trace_id = body.get("traceId")
+                action_results = body.get("actionResults")
+                first_action = (
+                    action_results[0]
+                    if isinstance(action_results, list) and action_results
+                    else None
+                )
+                factory_trace_id = (
+                    first_action.get("traceId")
+                    if isinstance(first_action, dict)
+                    else None
+                )
                 if (
                     isinstance(factory_trace_id, str)
                     and factory_trace_id.strip()

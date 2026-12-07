@@ -21,7 +21,7 @@
   "MONITOR_ASYNC_TASK_APP_KEY": "",
   "MONITOR_ASYNC_TASK_ENV_TAG": "",
   "MONITOR_ASYNC_TASK_API_KEY": "",
-  "MONITOR_FACTORY_LOG_QUERY_URL": "http://aplus-gateway-st.paasst.cmbchina.cn/manage/event-tracking/app/07c1cda53/tag/dev/query/log/all",
+  "MONITOR_FACTORY_LOG_QUERY_URL": "http://aplus-gateway-uat.paasuat.cmbchina.cn/manage/event-tracking/app/07c1cda53/tag/dev/query/log/all",
   "MONITOR_FACTORY_LOG_QUERY_API_KEY": "FSD7A0A3EAB9D610725B0725F21",
   "MONITOR_FACTORY_LOG_QUERY_LIMIT": "100",
   "MONITOR_CUSTOMER_NAME_QUERY_URL": "",
