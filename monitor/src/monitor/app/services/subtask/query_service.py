@@ -71,6 +71,7 @@ class QueryService:
         result_id: Optional[str] = None,
         status: Optional[str] = None,
         info: str = "",
+        skill_id: Optional[str] = None,
     ) -> SubtaskCreateResponse:
         """Create a subtask record.
 
@@ -136,11 +137,12 @@ class QueryService:
                 created_at,
                 updated_at,
                 template_id,
-                result_id
+                result_id,
+                skill_id
             )
             VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, NULL, %s, %s
+                %s, %s, %s, %s, %s, %s, NULL, %s, %s, %s
             )
         """
         now = datetime.now()
@@ -164,6 +166,7 @@ class QueryService:
                 now,
                 template_id,
                 result_id,
+                skill_id,
             ),
         )
 
@@ -204,7 +207,7 @@ class QueryService:
             return None
 
         query = """
-            SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
+            SELECT id, trace_id, task_id, filename, task_type, skill_id, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
                    bbk_org_id, template_id, result_id, created_at, updated_at,
@@ -222,6 +225,7 @@ class QueryService:
             task_id=row.get("task_id") or "",
             filename=row.get("filename") or "",
             task_type=row.get("task_type"),
+            skill_id=row.get("skill_id"),
             custuid=row.get("custuid"),
             cust_nm=row.get("cust_nm"),
             notification_content_wplus=row.get("notification_content_wplus"),
@@ -256,7 +260,7 @@ class QueryService:
             return []
 
         query = """
-            SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
+            SELECT id, trace_id, task_id, filename, task_type, skill_id, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
                    bbk_org_id, template_id, result_id, created_at, updated_at,
@@ -274,6 +278,7 @@ class QueryService:
                 task_id=row.get("task_id") or "",
                 filename=row.get("filename") or "",
                 task_type=row.get("task_type"),
+                skill_id=row.get("skill_id"),
                 custuid=row.get("custuid"),
                 cust_nm=row.get("cust_nm"),
                 notification_content_wplus=row.get(
@@ -317,7 +322,7 @@ class QueryService:
             return []
 
         query = """
-            SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
+            SELECT id, trace_id, task_id, filename, task_type, skill_id, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
                    bbk_org_id, template_id, result_id, created_at, updated_at,
@@ -335,6 +340,7 @@ class QueryService:
                 task_id=row.get("task_id") or "",
                 filename=row.get("filename") or "",
                 task_type=row.get("task_type"),
+                skill_id=row.get("skill_id"),
                 custuid=row.get("custuid"),
                 cust_nm=row.get("cust_nm"),
                 notification_content_wplus=row.get(
@@ -375,7 +381,7 @@ class QueryService:
             return []
 
         query = """
-            SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
+            SELECT id, trace_id, task_id, filename, task_type, skill_id, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
                    bbk_org_id, template_id, result_id, created_at, updated_at
@@ -390,6 +396,7 @@ class QueryService:
                 task_id=row.get("task_id") or "",
                 filename=row.get("filename") or "",
                 task_type=row.get("task_type"),
+                skill_id=row.get("skill_id"),
                 custuid=row.get("custuid"),
                 cust_nm=row.get("cust_nm"),
                 notification_content_wplus=row.get(
@@ -484,6 +491,9 @@ class QueryService:
                 subtask.task_id,
             )
             return None
+
+        if (subtask.skill_id or "").strip():
+            metadata["skill_id"] = subtask.skill_id.strip()
 
         missing_fields = [
             field
@@ -815,6 +825,7 @@ class QueryService:
                 task_id,
                 filename,
                 task_type,
+                skill_id,
                 custuid,
                 cust_nm,
                 bbk_org_id,
@@ -881,6 +892,7 @@ class QueryService:
                 task_id,
                 filename,
                 task_type,
+                skill_id,
                 custuid,
                 cust_nm,
                 bbk_org_id,
@@ -1373,7 +1385,11 @@ class QueryService:
                 customer_names,
             )
             for subtask in subtasks
-            for skill_id in skill_ids
+            for skill_id in (
+                [(subtask.get("skill_id") or "").strip()]
+                if (subtask.get("skill_id") or "").strip()
+                else skill_ids
+            )
         ]
 
     @staticmethod
@@ -1481,8 +1497,6 @@ class QueryService:
         result_rows: list[dict] = []
         for execution in executions:
             skill_ids = self._split_skill_ids(execution.get("skill_ids"))
-            if not skill_ids:
-                continue
 
             subtasks = subtasks_by_trace.get(
                 execution.get("trace_id") or "",

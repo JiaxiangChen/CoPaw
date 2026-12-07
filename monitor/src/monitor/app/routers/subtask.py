@@ -62,6 +62,7 @@ async def create_subtask(
             task_id=request.task_id,
             filename=request.filename,
             task_type=request.task_type,
+            skill_id=request.skill_id,
             custuid=request.custuid,
             bbk_org_id=request.bbk_org_id,
             cust_nm=request.cust_nm,

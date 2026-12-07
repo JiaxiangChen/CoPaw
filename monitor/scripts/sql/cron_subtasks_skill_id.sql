@@ -1,0 +1,2 @@
+ALTER TABLE swe_cron_subtasks
+ADD COLUMN skill_id VARCHAR(64) DEFAULT NULL COMMENT '子任务技能ID';
