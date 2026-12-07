@@ -25,7 +25,7 @@ class SubtaskModel(BaseModel):
     """
 
     id: Optional[int] = Field(default=None, description="主键ID")
-    skill_id: Optional[str] = Field(default=None, max_length=64)
+    skill_id: Optional[str] = Field(default=None, max_length=128)
     trace_id: str = Field(..., description="主任务trace_id")
     task_id: str = Field(..., description="子任务task_id")
     factory_trace_id: Optional[str] = Field(
@@ -101,7 +101,7 @@ class SubtaskCreateRequest(BaseModel):
 
     skill_id: Optional[str] = Field(
         default=None,
-        max_length=64,
+        max_length=128,
         description="子任务技能ID，优先于主任务技能配置",
     )
 
