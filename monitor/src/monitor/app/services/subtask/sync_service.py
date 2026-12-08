@@ -49,8 +49,8 @@ BATCH_SIZE = 100
 # 有效状态值
 VALID_SUBTASK_STATUSES = ("SUC", "FAIL", "PART_SUC")
 
-# 兜底超时小时数
-FALLBACK_TIMEOUT_HOURS = 2
+# 兜底超时分钟数
+FALLBACK_TIMEOUT_MINUTES = 30
 
 
 class SyncService:
@@ -297,7 +297,7 @@ class SyncService:
         subtask: SubtaskModel,
         now: datetime,
     ) -> bool:
-        """Check if pending subtask exceeds fallback timeout hours.
+        """Check if pending subtask exceeds fallback timeout minutes.
 
         Args:
             subtask: Subtask to check
@@ -308,8 +308,8 @@ class SyncService:
         """
         if not subtask.created_at:
             return False
-        hours_pending = (now - subtask.created_at).total_seconds() / 3600
-        return hours_pending > FALLBACK_TIMEOUT_HOURS
+        minutes_pending = (now - subtask.created_at).total_seconds() / 60
+        return minutes_pending > FALLBACK_TIMEOUT_MINUTES
 
     async def _process_pending_subtask(
         self,
@@ -352,18 +352,18 @@ class SyncService:
             )
             return detail
 
-        # 兜底检查：超过2小时的pending子任务标记TIMEOUT
+        # 兜底检查：超过30分钟的pending子任务标记TIMEOUT
         if self._check_pending_timeout(subtask, now):
             created_at = subtask.created_at
             assert created_at is not None
-            hours_pending = int(
-                (now - created_at).total_seconds() / 3600,
+            minutes_pending = int(
+                (now - created_at).total_seconds() / 60,
             )
             logger.warning(
-                "Subtask pending over %dh, marking TIMEOUT: task_id=%s hours=%d",
-                FALLBACK_TIMEOUT_HOURS,
+                "Subtask pending over %dmin, marking TIMEOUT: task_id=%s minutes=%d",
+                FALLBACK_TIMEOUT_MINUTES,
                 subtask.task_id,
-                hours_pending,
+                minutes_pending,
             )
             await self.query_service.update_subtask_status(
                 subtask.task_id,
@@ -373,7 +373,7 @@ class SyncService:
             )
             detail.new_status = "TIMEOUT"
             detail.error = (
-                f"Pending over {FALLBACK_TIMEOUT_HOURS}h, fallback TIMEOUT"
+                f"Pending over {FALLBACK_TIMEOUT_MINUTES}min, fallback TIMEOUT"
             )
             return detail
 
@@ -423,7 +423,7 @@ class SyncService:
         """Sync subtask statuses from external API.
 
         只查询无状态的子任务，查询API并更新。
-        过2小时的pending子任务标记TIMEOUT（兜底）。
+        超过30分钟的pending子任务标记TIMEOUT（兜底）。
         FAIL/PART_SUC/TIMEOUT/SUC 视为终态，不再查询。
         """
         now = datetime.now()
