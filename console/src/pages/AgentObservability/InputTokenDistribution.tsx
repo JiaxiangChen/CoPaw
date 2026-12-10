@@ -22,6 +22,7 @@ export default function InputTokenDistribution({
 }) {
   const [data, setData] = useState<Record<string, number> | null>(null);
   const [failed, setFailed] = useState(false);
+  const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
   const reload = useRef<(() => void) | null>(null);
   const lastRefresh = useRef(refreshKey);
   useEffect(() => {
@@ -85,6 +86,15 @@ export default function InputTokenDistribution({
             {items.map(([key, count]) => (
               <span
                 key={key}
+                className={
+                  hoveredCategory === key
+                    ? styles.tokenBarSegmentActive
+                    : hoveredCategory
+                    ? styles.tokenBarSegmentMuted
+                    : undefined
+                }
+                onMouseEnter={() => setHoveredCategory(key)}
+                onMouseLeave={() => setHoveredCategory(null)}
                 style={{
                   width: `${(count / total) * 100}%`,
                   backgroundColor: categories[key].color,
@@ -94,7 +104,18 @@ export default function InputTokenDistribution({
           </div>
           <ul className={styles.tokenLegend}>
             {items.map(([key, count]) => (
-              <li key={key}>
+              <li
+                key={key}
+                className={
+                  hoveredCategory === key
+                    ? styles.tokenLegendItemActive
+                    : hoveredCategory
+                    ? styles.tokenLegendItemMuted
+                    : undefined
+                }
+                onMouseEnter={() => setHoveredCategory(key)}
+                onMouseLeave={() => setHoveredCategory(null)}
+              >
                 <span
                   className={styles.tokenSwatch}
                   style={{ backgroundColor: categories[key].color }}

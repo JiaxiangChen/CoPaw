@@ -153,6 +153,14 @@
   border-radius: 3px;
   > span {
     display: block;
+    transition: opacity 120ms ease, transform 120ms ease;
+  }
+  .tokenBarSegmentActive {
+    z-index: 1;
+    transform: scaleY(1.5);
+  }
+  .tokenBarSegmentMuted {
+    opacity: 0.4;
   }
 }
 .tokenLegend {
@@ -167,6 +175,13 @@
     align-items: center;
     gap: 6px;
     font-size: 12px;
+    transition: opacity 120ms ease, font-weight 120ms ease;
+  }
+  .tokenLegendItemActive {
+    font-weight: 600;
+  }
+  .tokenLegendItemMuted {
+    opacity: 0.45;
   }
   strong {
     font-variant-numeric: tabular-nums;
