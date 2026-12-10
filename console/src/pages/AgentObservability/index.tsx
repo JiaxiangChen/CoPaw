@@ -44,7 +44,7 @@ type Detail = {
 };
 const value = (v: string | number | null | undefined) => v ?? "—";
 const duration = (v: number | null | undefined) =>
-  v == null ? "—" : `${(v / 1000).toLocaleString()} ms`;
+  v == null ? "—" : `${(v / 1_000_000).toFixed(2)} 秒`;
 const calls = (run: Run) =>
   `模型 ${value(run.llm_calls)} / 工具 ${value(run.tool_calls)}`;
 const observedTokens = (count: number | null) =>

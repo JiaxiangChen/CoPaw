@@ -1,8 +1,7 @@
-const formatMillions = (value: number) =>
-  (value / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 6 });
+const formatFixed = (value: number) => value.toFixed(2);
 
 export const formatListDuration = (durationUs: number | null) =>
-  durationUs == null ? "—" : `${formatMillions(durationUs)} 秒`;
+  durationUs == null ? "—" : formatFixed(durationUs / 1_000_000);
 
 export const formatListTokens = (
   input: number | null,
@@ -11,10 +10,7 @@ export const formatListTokens = (
   if (input == null || output == null) return "—";
 
   const total = input + output;
-  if (total >= 1_000_000) return `${formatMillions(total)}M Tokens`;
-
-  const thousands = (total / 1_000).toLocaleString(undefined, {
-    maximumFractionDigits: 3,
-  });
-  return `${thousands}K Tokens`;
+  if (total >= 1_000_000) return `${formatFixed(total / 1_000_000)}M`;
+  if (total >= 1_000) return `${formatFixed(total / 1_000)}K`;
+  return formatFixed(total);
 };
