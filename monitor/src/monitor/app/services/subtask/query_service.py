@@ -72,6 +72,7 @@ class QueryService:
         status: Optional[str] = None,
         info: str = "",
         skill_id: Optional[str] = None,
+        business_id: Optional[str] = None,
     ) -> SubtaskCreateResponse:
         """Create a subtask record.
 
@@ -138,11 +139,12 @@ class QueryService:
                 updated_at,
                 template_id,
                 result_id,
-                skill_id
+                skill_id,
+                business_id
             )
             VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, NULL, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, NULL, %s, %s, %s, %s
             )
         """
         now = datetime.now()
@@ -167,6 +169,7 @@ class QueryService:
                 template_id,
                 result_id,
                 skill_id,
+                business_id,
             ),
         )
 
@@ -450,6 +453,7 @@ class QueryService:
                 error_type = %s, error_reason = %s,
                 factory_trace_id = COALESCE(%s, factory_trace_id)
             WHERE task_id = %s AND trace_id = %s
+              AND (status IS NULL OR status = '')
         """
         now = datetime.now()
         await self.db.execute(
@@ -524,7 +528,7 @@ class QueryService:
                 UPDATE swe_cron_subtasks
                 SET status = %s, updated_at = %s,
                     factory_trace_id = COALESCE(%s, factory_trace_id)
-                WHERE id = %s
+                WHERE id = %s AND (status IS NULL OR status = '')
             """,
             (status, datetime.now(), subtask.factory_trace_id, subtask.id),
         )
@@ -585,7 +589,10 @@ class QueryService:
             await self._update_subtask_status_preserving_info(subtask, "SUC")
             return False
 
-        await self._write_standalone_result_transaction(subtask, result_row)
+        await self._write_standalone_result_transaction(
+            subtask,
+            result_row,
+        )
         return True
 
     async def _write_standalone_result_transaction(
@@ -641,14 +648,22 @@ class QueryService:
         """
         status_query = """
             UPDATE swe_cron_subtasks
-            SET status = 'SUC', updated_at = %s
-            WHERE id = %s
+            SET status = 'SUC', updated_at = %s,
+                factory_trace_id = COALESCE(%s, factory_trace_id)
+            WHERE id = %s AND (status IS NULL OR status = '')
         """
 
         async with self.db.acquire() as conn:
             await conn.begin()
             try:
                 async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        status_query,
+                        (datetime.now(), subtask.factory_trace_id, subtask.id),
+                    )
+                    if cursor.rowcount == 0:
+                        await conn.rollback()
+                        return
                     await cursor.execute(
                         stale_query,
                         self._build_result_index_stale_params(row),
@@ -657,14 +672,32 @@ class QueryService:
                         upsert_query,
                         self._build_result_index_upsert_params(row),
                     )
-                    await cursor.execute(
-                        status_query,
-                        (datetime.now(), subtask.id),
-                    )
                 await conn.commit()
             except Exception:
                 await conn.rollback()
                 raise
+
+    async def update_business_status(
+        self,
+        business_id: str,
+        status: str,
+        factory_trace_id: Optional[str],
+    ) -> int:
+        """Update pending main-task subtasks; standalone tasks use polling."""
+        if not self.db:
+            raise RuntimeError("Database not connected")
+        updated_count = await self.db.execute(
+            """
+                UPDATE swe_cron_subtasks
+                SET status = %s,
+                    factory_trace_id = COALESCE(%s, factory_trace_id),
+                    updated_at = %s
+                WHERE business_id = %s AND has_main_task = 1
+                  AND (status IS NULL OR status = '')
+            """,
+            (status, factory_trace_id, datetime.now(), business_id),
+        )
+        return updated_count
 
     async def get_pending_executions(
         self,
