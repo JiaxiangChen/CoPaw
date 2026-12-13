@@ -568,6 +568,7 @@ function ObservabilityView({
           )}
           <AttemptView
             runId={detail.run.run_id}
+            chatKey={detail.run.chat_key}
             attempts={detail.attempts}
             sourceKey={scope}
             exceptionRequest={exceptionRequest}

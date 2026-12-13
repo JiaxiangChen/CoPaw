@@ -182,6 +182,7 @@ function requestValue(key: string, value: unknown, isTime?: boolean) {
 
 export default function AttemptView({
   runId,
+  chatKey,
   attempts = EMPTY_ATTEMPTS,
   sourceKey = "",
   exceptionRequest = 0,
@@ -189,6 +190,7 @@ export default function AttemptView({
   onRunRefresh,
 }: {
   runId: string;
+  chatKey?: string | null;
   attempts?: Attempt[];
   sourceKey?: string;
   exceptionRequest?: number;
@@ -1169,7 +1171,17 @@ export default function AttemptView({
             <Button aria-pressed={executionView === "messages"} onClick={() => updateView("messages")}>消息流</Button>
           </div>
           {executionView === "messages" ? (
-            <MessageFlow runId={runId} attemptId={selectedAttempt || ""} spans={spans} sourceKey={sourceKey} />
+            <MessageFlow
+              key={`${runId}:${selectedAttempt || ""}`}
+              runId={runId}
+              chatKey={chatKey}
+              attemptId={selectedAttempt || ""}
+              spans={spans}
+              sourceKey={sourceKey}
+              hasMoreSpans={Boolean(cursor)}
+              loadingSpans={loading}
+              onLoadMoreSpans={more}
+            />
           ) : <div className={styles.layout} data-narrow={narrow}>
             <div className={styles.timeline}>
               <div className={styles.chartToolbar}>
