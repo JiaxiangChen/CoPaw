@@ -1,43 +1,32 @@
-# Swe 分析文档
+# `analysis/` 的职责
 
-主导航已合并到仓库根目录的 `AGENTS.md`。本目录保留功能域分册、专题分析与历史快照三类文档。
+`analysis/` 只保存可复用的排查方法、验证流程和稳定的领域边界。它不是运行行为、API 契约或架构决策的权威来源。
 
-## 功能域分册
+## 使用顺序
 
-| 文档 | 说明 |
-|------|------|
-| [agent-and-orchestration.md](agent-and-orchestration.md) | Agent、工具、技能、内存与执行编排 |
-| [channels-and-access.md](channels-and-access.md) | 通道接入、API 路由、中间件与 Console |
-| [config-and-tenant-isolation.md](config-and-tenant-isolation.md) | 配置体系、多租户隔离、请求级目录与上下文 |
-| [model-provider-and-local-runtime.md](model-provider-and-local-runtime.md) | Provider、本地模型、MCP、数据库与模型运行栈 |
-| [security-and-governance.md](security-and-governance.md) | 工具审批、技能扫描、路径边界与认证治理 |
-| [observability-and-supporting-systems.md](observability-and-supporting-systems.md) | Tracing、Token Usage、Cron、备份、运维支撑 |
+1. 从 [通用排查流程](playbook/troubleshooting-order.md)定义现象、范围和需要的证据。
+2. 如有重复出现的问题，按当前代码、规格和运行证据确认判别规则；不要把单次历史经过当作排查步骤。
+3. 修改行为时，以当前实现、适用的 `AGENTS.md`、已确认规格及 ADR 为准。代码入口优先用 CodeGraph 或当前源码定位。
+4. 验证后只补充可复用的判别方法、边界条件和验证步骤。实现位置、配置名、日志字段和命令要标注核对日期或指向权威文档。
 
-独立服务的分析文档：
+## 文档分工
 
-| 服务 | 文档 |
-|------|------|
-| Monitor | [monitor/analysis/README.md](../monitor/analysis/README.md) |
+- [playbook](playbook/README.md) 收纳排查、测试、并发、迁移和性能测量的可复用流程。
+- 六份顶层领域文档提供职责边界和调查方向，不维护完整文件清单或当前调用链。
+- 当前产品约定见 `docs/adr/`、`docs/` 下的专题契约与 `GLOSSARY.md`。实现事实以当前源码和测试为准。
 
-## 专题分析
+| 领域 | 调查方向 |
+| --- | --- |
+| [Agent 执行与编排](agent-and-orchestration.md) | 请求、回合、治理与结果持久化 |
+| [通道、API 与界面](channels-and-access.md) | 身份如何经过入口、执行和页面 |
+| [配置与租户隔离](config-and-tenant-isolation.md) | 身份、scope、配置来源与资源归属 |
+| [模型与外部运行时](model-provider-and-local-runtime.md) | Provider 调用、重试和外部资源生命周期 |
+| [安全与治理](security-and-governance.md) | 信任边界、授权和拒绝行为 |
+| [可观测性与支撑服务](observability-and-supporting-systems.md) | 跨阶段证据、后台任务和多实例边界 |
 
-| 文档 | 说明 |
-|------|------|
-| [provider-models-performance-diagnostics.md](provider-models-performance-diagnostics.md) | Provider/模型接口慢请求的分段计时与日志定位 |
-| [subagent-runtime-optimization-proposal.md](subagent-runtime-optimization-proposal.md) | SubAgent 跨 Pod 运行可靠性设计（部分已落地） |
-| [tenant-source-user-directory-analysis.md](tenant-source-user-directory-analysis.md) | 租户、来源、管理员与目录层级关系（部分过时，见文首状态） |
+## 更新规则
 
-## 历史快照
-
-以下文档描述的是当时实现，不能作为当前代码依据；保留用于理解历史故障与设计取舍。
-
-| 文档 | 状态 |
-|------|------|
-| [agent-security-current-implementation-report.md](agent-security-current-implementation-report.md) | 安全边界多处已被后续实现推翻 |
-| [agent-security-scan-28-remediation-plan.md](agent-security-scan-28-remediation-plan.md) | 覆盖结论需按当前规则文件重核 |
-| [file-upload-card-display-issue.md](file-upload-card-display-issue.md) | 上传契约与组件路径已变化 |
-| [task-hung-analysis.md](task-hung-analysis.md) | 超时默认值与行号已变化 |
-| [subagent-current-implementation-report.md](subagent-current-implementation-report.md) | SubAgent 工具契约已过时 |
-| [subagent-tool-errors-design.md](subagent-tool-errors-design.md) | 问题一失效，问题二/三已修复 |
-
-当前可复用经验统一放在 [playbook/README.md](playbook/README.md)。
+- 保留“现象如何区分、如何取得证据、如何证伪、如何验证”的经验。
+- 提炼出稳定规则后，删除单次排查叙述、旧实现清单和失效链接，不另建历史归档。
+- 具体实现位置、配置、日志字段和命令仅在排查流程确实需要时记录，并指向权威文档或标注核对日期。
+- 只有会改变调查或验证决策的新经验才新增文档。相同流程更新现有 playbook，并同步索引。

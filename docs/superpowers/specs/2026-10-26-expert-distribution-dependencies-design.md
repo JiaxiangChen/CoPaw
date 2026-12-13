@@ -22,7 +22,6 @@
 参考：
 
 - [ADR 0028](../../adr/0028-community-experts-use-frozen-private-dependencies.md)
-- [当前实现分析，第 14 节](../../../analysis/subagent-current-implementation-report.md)
 - `market/src/market/app/routers/experts_market.py:226`
 - `market/src/market/marketplace/schemas.py:96`
 - `market/src/market/marketplace/service.py:2164`、`:2680`、`:2818`
