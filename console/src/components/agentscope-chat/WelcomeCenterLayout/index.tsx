@@ -245,7 +245,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
       query,
       fileList: uploadedFiles,
       biz_params: restoredBizParamsRef.current,
-      browser_tabs: browserTabs,
+      ...(browserTabs.length ? { browser_tabs: browserTabs } : {}),
     };
 
     isSubmittingRef.current = true;
