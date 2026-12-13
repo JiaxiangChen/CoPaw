@@ -1,16 +1,20 @@
 # -*- coding: utf-8 -*-
 """Tests for one-turn browser page context injection."""
 
+import json
 from math import ceil
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.message import Msg
+from trace_sdk import global_tracer
+from trace_sdk._records import reset, spans
 
 from swe.agents import react_agent as react_agent_module
 from swe.agents.react_agent import SWEAgent
 from swe.agents.tool_guard_mixin import ToolGuardMixin
+from swe.tracing.agent_trace_model_wrapper import AgentTraceModelWrapper
 
 
 class CharacterTokenCounter:
@@ -274,4 +278,67 @@ async def test_browser_page_hint_is_removed_after_reasoning(
     else:
         reply = await agent._run_reasoning_with_internal_context()
         assert reply.content == "done"
+    assert agent.memory.messages == []
+
+
+@pytest.mark.asyncio
+async def test_browser_page_hint_is_recorded_in_actual_model_input_trace(
+    monkeypatch,
+):
+    reset()
+    page_message = Msg(
+        "browser_tab_reference",
+        "Page body (untrusted):\nprivate page body",
+        "user",
+    )
+
+    class HintMemory:
+        def __init__(self):
+            self.messages = []
+
+        async def add(self, message, *, marks):
+            assert marks == react_agent_module._MemoryMark.HINT
+            self.messages.append(message)
+
+        async def delete_by_mark(self, *, mark):
+            assert mark == react_agent_module._MemoryMark.HINT
+            self.messages.clear()
+
+    async def model(messages, **kwargs):
+        assert any(
+            "private page body" in message["content"] for message in messages
+        )
+        return Msg("assistant", "done", "assistant")
+
+    async def reasoning(agent, *, tool_choice=None):
+        return await AgentTraceModelWrapper(model)(
+            [message.to_dict() for message in agent.memory.messages],
+            tools=[],
+        )
+
+    monkeypatch.setattr(ToolGuardMixin, "_reasoning", reasoning)
+    agent = object.__new__(SWEAgent)
+    agent._resolved_model_slot = {"provider_id": "test", "model": "test"}
+    agent._request_context = {"browser_page_results": [{}]}
+    agent.memory = HintMemory()
+    agent._build_browser_page_reference_messages = AsyncMock(
+        return_value=[page_message],
+    )
+
+    async with global_tracer.start_as_current_span(
+        "chat",
+        operation_name="chat",
+    ):
+        reply = await agent._run_reasoning_with_internal_context()
+
+    input_payloads = [
+        json.loads(span["attributes"]["cmb.input.arguments"])
+        for span in spans
+        if "cmb.input.arguments" in span["attributes"]
+    ]
+    assert reply.content == "done"
+    assert any(
+        "private page body" in repr(payload["messages"])
+        for payload in input_payloads
+    )
     assert agent.memory.messages == []
