@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Swe Browser Tab Reference",
+  "version": "1.0.0",
+  "description": "Reads pages selected by the user for the current Swe chat request.",
+  "permissions": ["scripting", "tabs"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "service-worker.js" },
+  "externally_connectable": {
+    "matches": ["http://localhost:5173/*", "http://127.0.0.1:5173/*"]
+  }
+}

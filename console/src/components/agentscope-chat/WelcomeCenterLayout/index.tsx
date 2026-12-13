@@ -5,7 +5,7 @@ import React, {
   useEffect,
   useMemo,
 } from "react";
-import { Input, Upload, message } from "antd";
+import { Input, Tag, Upload, message } from "antd";
 import type { GetRef, UploadFile } from "antd";
 import { SparkAttachmentLine } from "@agentscope-ai/icons";
 import {
@@ -38,6 +38,8 @@ import ComposerQuickMenu, {
   ComposerQuickMenuItem,
 } from "@/components/agentscope-chat/ComposerQuickMenu";
 import quickMenuStyles from "@/components/agentscope-chat/ComposerQuickMenu/index.module.less";
+import BrowserTabPicker from "../AgentScopeRuntimeWebUI/core/Chat/Input/BrowserTabPicker";
+import type { BrowserTabReference } from "../AgentScopeRuntimeWebUI/core/Chat/Input/browserTabReference";
 import { getClipboardFiles } from "../Attachments/util";
 import {
   appendChatInputText,
@@ -108,6 +110,8 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
   const [inputValue, setInputValue] = useState("");
   const [fileList, setFileList] = useState<UploadFile[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [browserTabPickerOpen, setBrowserTabPickerOpen] = useState(false);
+  const [browserTabs, setBrowserTabs] = useState<BrowserTabReference[]>([]);
   // const [dictating, setDictating] = useState(false);
   const dictating = false;
   const [drawerVisible, setDrawerVisible] = useState(false);
@@ -153,6 +157,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
       setCurrentInputValue(data.content);
       if (data.fileList) setCurrentFileList(data.fileList);
       restoredBizParamsRef.current = data.biz_params;
+      setBrowserTabs(data.browser_tabs || []);
     },
     [setCurrentFileList, setCurrentInputValue],
   );
@@ -169,15 +174,18 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
 
   const effectiveSkillMentions = useMemo<SkillMentionsData>(
     () =>
-      skillMentions || {
-        items: [],
-        selected: [],
-        loading: false,
-        error: false,
-        onOpen: () => undefined,
-        onChange: () => undefined,
-        onRetry: () => undefined,
-      },
+      ({
+        ...(skillMentions || {
+          items: [],
+          selected: [],
+          loading: false,
+          error: false,
+          onOpen: () => undefined,
+          onChange: () => undefined,
+          onRetry: () => undefined,
+        }),
+        onBrowserTabsOpen: () => setBrowserTabPickerOpen(true),
+      }),
     [skillMentions],
   );
 
@@ -237,6 +245,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
       query,
       fileList: uploadedFiles,
       biz_params: restoredBizParamsRef.current,
+      browser_tabs: browserTabs,
     };
 
     isSubmittingRef.current = true;
@@ -249,6 +258,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
         if (next.clearInput) {
           setCurrentInputValue("");
           setCurrentFileList([]);
+          setBrowserTabs([]);
         }
         return;
       }
@@ -256,9 +266,15 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
       if (selectedScenario) {
         onScenarioPresetSubmit?.(selectedScenario.scenario.id);
       }
-      await Promise.resolve(
-        onSubmit(typeof next === "object" ? next : inputData),
-      );
+      const submittedData = typeof next === "object" ? next : inputData;
+      const submission = onSubmit({
+        ...submittedData,
+        ...(inputData.browser_tabs?.length
+          ? { browser_tabs: inputData.browser_tabs }
+          : {}),
+      });
+      setBrowserTabs([]);
+      await Promise.resolve(submission);
       if (restoreRevisionRef.current !== submittedRestoreRevision) return;
       restoredBizParamsRef.current = undefined;
       if (inputValueRef.current === submittedInputValue) {
@@ -281,6 +297,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
     selectedScenario,
     setCurrentFileList,
     setCurrentInputValue,
+    browserTabs,
   ]);
 
   const handleKeyDown = useCallback(
@@ -441,6 +458,11 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
 
     return [
       uploadItem,
+      <ComposerQuickMenuItem
+        key="browser-tabs"
+        label="Browser tabs"
+        onClick={() => setBrowserTabPickerOpen(true)}
+      />,
       voiceRecorder ? (
         <VoiceRecorderQuickMenuItem
           key="voice-recorder"
@@ -525,6 +547,15 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
                     items={fileList}
                     onChange={(info) => setCurrentFileList(info.fileList)}
                   />
+                </div>
+              )}
+              {browserTabs.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, margin: "0 0 8px" }}>
+                  {browserTabs.map((tab) => (
+                    <Tag key={tab.tabId} closable onClose={() => setBrowserTabs((current) => current.filter((item) => item.tabId !== tab.tabId))}>
+                      {tab.title}
+                    </Tag>
+                  ))}
                 </div>
               )}
 
@@ -626,6 +657,15 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
         onMakeSimilar={(value) => {
           setCurrentInputValue(value);
           handleCloseDrawer();
+        }}
+      />
+      <BrowserTabPicker
+        open={browserTabPickerOpen}
+        selected={browserTabs}
+        onClose={() => setBrowserTabPickerOpen(false)}
+        onConfirm={(tabs) => {
+          setBrowserTabs(tabs);
+          setBrowserTabPickerOpen(false);
         }}
       />
     </>

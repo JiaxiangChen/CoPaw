@@ -35,6 +35,7 @@ export interface IAgentScopeRuntimeWebUIAPIOptions {
     session_id?: string;
     logical_session_id?: string;
     chat_id?: string | null;
+    browser_page_results?: unknown[];
   }) => Promise<Response>;
 
   /**
@@ -523,6 +524,12 @@ export interface IAgentScopeRuntimeWebUIInputData {
    * @descriptionEn Query text
    */
   query: string;
+  browser_tabs?: Array<{
+    tabId: number;
+    title: string;
+    url: string;
+    sourceUrl: string;
+  }>;
   /**
    * @description 文件列表
    * @descriptionEn File list

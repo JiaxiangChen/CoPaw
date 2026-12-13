@@ -767,6 +767,7 @@ export default function useChatRequest(options: UseChatRequestOptions) {
       historyMessages: any[],
       biz_params?: IAgentScopeRuntimeWebUIInputData["biz_params"],
       owner?: ChatRequestOwner,
+      browserPageResults?: unknown[],
     ) => {
       const requestOwner = owner ?? currentQARef.current.activeRequestOwner;
       if (!requestOwner) {
@@ -786,6 +787,7 @@ export default function useChatRequest(options: UseChatRequestOptions) {
               session_id: requestOwner.sessionId,
               logical_session_id: requestOwner.logicalSessionId,
               chat_id: requestOwner.chatId,
+              browser_page_results: browserPageResults,
             })
           : await fetch(currentApiOptions.baseURL, {
               method: "POST",
@@ -801,6 +803,7 @@ export default function useChatRequest(options: UseChatRequestOptions) {
                 stream: true,
                 biz_params,
                 ...biz_params,
+                browser_page_results: browserPageResults,
               }),
               signal: abortSignal,
             });
