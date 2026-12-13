@@ -287,6 +287,7 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
             triggerLabel={t("chat.quickMenu.trigger", "快捷操作")}
           >
             <ComposerQuickMenuItem
+              key="browser-tabs"
               icon={<PlusOutlined />}
               label="Browser tabs"
               onClick={() => setBrowserPickerOpen(true)}
