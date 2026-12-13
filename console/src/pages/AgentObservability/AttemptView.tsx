@@ -10,6 +10,7 @@ import { Alert, Button, Drawer, Input, Spin, Tabs, Tag } from "antd";
 import { useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import SpanEvidence from "./SpanEvidence";
+import MessageFlow from "./MessageFlow";
 import ModelIO from "./ModelIO";
 import ToolIO from "./ToolIO";
 import { useRunRefresh, type PageState } from "./useRunRefresh";
@@ -204,6 +205,7 @@ export default function AttemptView({
   const params = new URLSearchParams(location.search);
   const linkedAttempt = params.get("attempt");
   const linkedSpan = params.get("span");
+  const executionView = params.get("view") === "messages" ? "messages" : "tree";
   const [selectedAttempt, setSelectedAttempt] = useState(
     () => linkedAttempt || ordered[ordered.length - 1]?.attempt_id,
   );
@@ -276,6 +278,15 @@ export default function AttemptView({
     navigate(
       { pathname: location.pathname, search: next.toString() },
       { replace: true, state: location.state },
+    );
+  };
+  const updateView = (view: "tree" | "messages") => {
+    const next = new URLSearchParams(location.search);
+    if (view === "tree") next.delete("view");
+    else next.set("view", view);
+    navigate(
+      { pathname: location.pathname, search: next.toString() },
+      { state: location.state },
     );
   };
   const locateSpan = (span: Span) => {
@@ -1153,7 +1164,13 @@ export default function AttemptView({
               </span>
             )}
           </nav>
-          <div className={styles.layout} data-narrow={narrow}>
+          <div role="group" aria-label="执行视图模式">
+            <Button aria-pressed={executionView === "tree"} onClick={() => updateView("tree")}>执行树/耗时瀑布</Button>
+            <Button aria-pressed={executionView === "messages"} onClick={() => updateView("messages")}>消息流</Button>
+          </div>
+          {executionView === "messages" ? (
+            <MessageFlow runId={runId} attemptId={selectedAttempt || ""} spans={spans} sourceKey={sourceKey} />
+          ) : <div className={styles.layout} data-narrow={narrow}>
             <div className={styles.timeline}>
               <div className={styles.chartToolbar}>
                 <h2>执行树与耗时瀑布</h2>
@@ -1536,7 +1553,7 @@ export default function AttemptView({
                 {inspector}
               </aside>
             )}
-          </div>
+          </div>}
         </>
       )}
     </div>
