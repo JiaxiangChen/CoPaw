@@ -8,6 +8,7 @@ Tests for:
 """
 
 import asyncio
+import sqlite3
 import pytest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -361,7 +362,9 @@ class TestBuildUsersQuerySubqueries:
 
         # 验证 user_name 子查询包含 bbk_id 过滤
         # bbk_id 子查询应该有 bbk_id 过滤
-        assert "AND tr.bbk_id IN" in query, "subqueries should filter by bbk_id"
+        assert (
+            "AND tr.bbk_id IN" in query
+        ), "subqueries should filter by bbk_id"
 
     def test_cron_subquery_includes_bbk_filter(self, service):
         """_build_cron_subquery should include bbk_id filter when bbk_ids provided."""
@@ -596,6 +599,87 @@ def test_users_query_binds_datetime_values_to_cron_time_placeholders():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_id", ["RMASSIST", "all"])
+async def test_get_skills_paginated_returns_distinct_user_count(source_id):
+    db = MagicMock()
+    db.fetch_one = AsyncMock(return_value={"total": 1})
+    db.fetch_all = AsyncMock(
+        return_value=[
+            {
+                "skill_name": "customer_analysis",
+                "count": 12,
+                "user_count": 3,
+                "avg_duration": 100,
+            },
+        ],
+    )
+    service = TracingQueryService(db)
+    service._get_statistics_eligible_skill_names = AsyncMock(return_value=[])
+    service._get_skill_display_mapping = AsyncMock(return_value={})
+
+    skills, total = await service.get_skills_paginated(
+        source_id=source_id,
+        start_date=datetime(2026, 7, 1),
+        end_date=datetime(2026, 7, 9),
+        bbk_ids="201",
+    )
+
+    query, params = db.fetch_all.await_args.args
+    assert "COUNT(DISTINCT NULLIF(user_id, '')) as user_count" in query
+    assert "bbk_id IN (%s)" in query
+    assert query.count("%s") == len(params)
+    assert total == 1
+    assert skills[0].user_count == 3
+    assert skills[0].count == 12
+    assert skills[0].model_dump()["user_count"] == 3
+
+    # 执行生产 SQL 验证去重与空标识，而非仅检查预设的聚合返回值。
+    with sqlite3.connect(":memory:") as connection:
+        connection.create_function("CONCAT", -1, lambda *parts: "".join(parts))
+        connection.execute("""
+            CREATE TABLE swe_tracing_spans (
+                skill_id TEXT, skill_name TEXT, trace_id TEXT, user_id TEXT,
+                source_id TEXT, bbk_id TEXT, start_time TEXT, duration_ms INTEGER
+            )
+        """)
+        connection.executemany(
+            "INSERT INTO swe_tracing_spans VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    None,
+                    "customer_analysis",
+                    f"trace-{index}",
+                    user_id,
+                    "RMASSIST",
+                    "201",
+                    "2026-07-02 00:00:00",
+                    100,
+                )
+                for index, user_id in enumerate(
+                    ["alice", "alice", "bob", "", ""],
+                )
+            ],
+        )
+        sql_params = tuple(
+            value.isoformat(sep=" ") if isinstance(value, datetime) else value
+            for value in params
+        )
+        actual = connection.execute(
+            query.replace("%s", "?"),
+            sql_params,
+        ).fetchone()
+        assert actual[2] == 5  # 空用户记录仍保留在调用次数中。
+        assert actual[3] == 2  # 仅 alice、bob 两位真实用户。
+        connection.execute("UPDATE swe_tracing_spans SET user_id = ''")
+        actual = connection.execute(
+            query.replace("%s", "?"),
+            sql_params,
+        ).fetchone()
+        assert actual[2] == 5
+        assert actual[3] == 0
+
+
+@pytest.mark.asyncio
 async def test_get_skills_paginated_excludes_internal_skills():
     """技能排行榜 SQL 应屏蔽内部技能，避免运营看板被系统能力刷榜。"""
     db = MagicMock()
@@ -616,8 +700,13 @@ async def test_get_skills_paginated_excludes_internal_skills():
     data_query, data_params = db.fetch_all.await_args.args
 
     excluded = (
-        "cron", "search_customs_by_labels", "cust_insight_url_generator",
-        "immortal-skill", "batch_task_executor", "skill_creator", "docx",
+        "cron",
+        "search_customs_by_labels",
+        "cust_insight_url_generator",
+        "immortal-skill",
+        "batch_task_executor",
+        "skill_creator",
+        "docx",
         "himalaya",
     )
     assert "skill_name NOT IN (" in count_query

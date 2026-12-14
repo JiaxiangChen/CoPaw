@@ -1,4 +1,4 @@
-/** 独立今日任务入口：复用智拓经营视角，仅配置初始化角色与名单参数策略。 */
+/** 独立今日任务入口：复用智拓今日任务，配置初始化角色与名单参数策略。 */
 import { useEffect } from "react";
 import AuthGuard from "@/access/AuthGuard";
 import Tasks from "../WealthWorkbench/Tasks";
@@ -22,9 +22,7 @@ export default function CustomerListView() {
         <IconDefs />
         <main className={styles.main} id="main">
           <div className={styles.page}>
-            {initialized && standaloneTasks && (
-              <Tasks page="today" businessOnly />
-            )}
+            {initialized && standaloneTasks && <Tasks page="today" />}
           </div>
         </main>
         <DialogHost />

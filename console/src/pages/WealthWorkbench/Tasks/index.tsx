@@ -40,6 +40,7 @@ import type { Customer } from "../types";
 import { buildTaskTree, dateKey, scheduleLabel } from "../utils";
 import { htmlPreviewEventsApi } from "@/api/modules/htmlPreviewEvents";
 import type { HtmlTrackerPayloadType } from "@/api/types/htmlPreviewEvents";
+import { useIframeStore } from "@/stores/iframeStore";
 
 /** 重点标签匹配：同一客户可能命中多个场景（标签以 "、" 分隔） */
 function matchLabel(label: string, selected: string) {
@@ -272,14 +273,8 @@ export function CustomerLabel({ label }: { label: string }) {
   );
 }
 
-export default function Tasks({
-  page,
-  businessOnly = false,
-}: {
-  page: TaskPageKind;
-  /** 独立路由固定经营视角，不展示客户视角切换。 */
-  businessOnly?: boolean;
-}) {
+export default function Tasks({ page }: { page: TaskPageKind }) {
+  const userId = useIframeStore((s) => s.userId);
   const canViewTasks = useCanAccess("tasks");
   const customers = useWealthStore((s) => s.customers);
   const counts = useWealthStore((s) =>
@@ -361,8 +356,12 @@ export default function Tasks({
     taskTree[0]?.nodes[0];
   const selectedSkillId = selectedNode?.sceneId;
   const selectedTask = selectedNode?.sceneName ?? "";
+  const joinTrackingUsers = window.__env__?.wealthInsuranceJoinTrackingUsers;
   const showJoinTracking =
     isBiz &&
+    !!userId &&
+    Array.isArray(joinTrackingUsers) &&
+    joinTrackingUsers.includes(userId) &&
     taskTree.some(
       (group) =>
         group.category === "保险" &&
@@ -821,8 +820,7 @@ export default function Tasks({
         <div className={styles.sectionHead}>
           <h2>{title}</h2>
           {page === "today" ? (
-            !isInsurance &&
-            !businessOnly && (
+            !isInsurance && (
               <div className={styles.switch} aria-label="任务视角">
                 <button
                   disabled={customersLoading}
@@ -951,7 +949,17 @@ export default function Tasks({
                 客户清单加载中…
               </span>
             )}
-            <div className={styles.customerGroups} aria-busy={loading}>
+            <div
+              key={isBiz ? selectedSceneId : undefined}
+              className={cx(
+                styles.customerGroups,
+                isBiz && styles.customerListScroll,
+              )}
+              role={isBiz ? "region" : undefined}
+              aria-label={isBiz ? "客户清单" : undefined}
+              aria-busy={loading}
+              tabIndex={isBiz ? 0 : undefined}
+            >
               {tableGroups.map((group, index) => {
                 const groupKey = `${selectedSkillId ?? ""}|${group.key}`;
                 const collapsed = collapsedGroups.has(groupKey);

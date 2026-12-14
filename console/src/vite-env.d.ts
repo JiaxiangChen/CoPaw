@@ -20,6 +20,7 @@ interface RuntimeEnvConfig {
   directAccessUserWhitelist?: string[];
   operationsUsersByBranch?: Record<string, readonly string[]>;
   wealthExcelDistributionUsers?: readonly string[];
+  wealthInsuranceJoinTrackingUsers?: readonly string[];
   chatSessionPageSize?: number | string;
 }
 

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
+import { useIframeStore } from "@/stores/iframeStore";
 import Tasks from "./index";
 import { fetchInsuranceTracking } from "./InsuranceTracking/api";
 import type { DialogState } from "../store";
@@ -54,7 +55,11 @@ vi.mock("./InsuranceTracking/api", async (original) => ({
   fetchInsuranceTracking: vi.fn(),
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useIframeStore.getState().clearContext();
+  vi.unstubAllGlobals();
+});
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(fetchInsuranceTracking).mockRejectedValue(
@@ -81,18 +86,6 @@ beforeEach(() => {
 });
 
 describe("今日任务加载", () => {
-  it("独立经营任务模式隐藏经营视角和客户视角切换", () => {
-    render(
-      <MemoryRouter>
-        <Tasks page="today" businessOnly />
-      </MemoryRouter>,
-    );
-
-    expect(screen.getByText("客户经营清单")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "经营视角" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "客户视角" })).toBeNull();
-  });
-
   it.each([
     { page: "today", customerView: false, columns: 7 },
     { page: "today", customerView: true, columns: 9 },
@@ -706,13 +699,22 @@ it.each([
 });
 
 it.each([
-  { category: "保险", traced: 0, label: "加入跟踪", disabled: false },
-  { category: "保险", traced: 1, label: "已加入跟踪", disabled: true },
-  { category: "保险", traced: undefined, label: "加入跟踪", disabled: true },
-  { category: "理财", traced: 0, label: null, disabled: false },
-])(
-  "$category 技能 traced=$traced 的加入跟踪入口状态",
-  ({ category, traced, label, disabled }) => {
+  ["名单内可加入", "保险", 0, "000123", ["000123"], "加入跟踪"],
+  ["名单内已加入", "保险", 1, "000123", ["000123"], "已加入跟踪"],
+  ["名单内状态缺失", "保险", undefined, "000123", ["000123"], "加入跟踪"],
+  ["名单内的理财技能", "理财", 0, "000123", ["000123"], null],
+  ["名单外可加入", "保险", 0, "000123", ["123"], null],
+  ["名单外已加入", "保险", 1, "000123", ["123"], null],
+  ["名单为空", "保险", 0, "000123", [], null],
+  ["名单缺失", "保险", 0, "000123", undefined, null],
+  ["名单格式错误", "保险", 0, "000123", "000123", null],
+  ["通配符不开放", "保险", 0, "000123", ["*"], null],
+  ["身份缺失", "保险", 0, null, ["000123"], null],
+] as const)(
+  "%s 的加入跟踪入口状态",
+  (_scenario, category, traced, userId, users, label) => {
+    useIframeStore.getState().setContext({ userId });
+    vi.stubGlobal("__env__", { wealthInsuranceJoinTrackingUsers: users });
     state.plans = [
       {
         id: "plan",
@@ -767,11 +769,11 @@ it.each([
     );
     if (label) {
       const button = screen.getByRole("button", { name: label });
-      if (disabled) expect(button).toBeDisabled();
+      if (traced !== 0) expect(button).toBeDisabled();
       else expect(button).toBeEnabled();
     } else {
       expect(
-        screen.queryByRole("button", { name: "加入跟踪" }),
+        screen.queryByRole("button", { name: /加入跟踪/ }),
       ).not.toBeInTheDocument();
     }
   },

@@ -96,6 +96,7 @@ export interface SkillUsage {
   cn_name?: string;
   skill_description?: string;
   count: number;
+  user_count?: number | null;
   avg_duration_ms: number;
 }
 

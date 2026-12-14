@@ -68,6 +68,11 @@ class ManagementDatabase(QueryDatabase):
                 created_at TEXT, updated_at TEXT
             );
         """)
+        self.conn.execute(
+            "ALTER TABLE swe_cron_execution_runs ADD COLUMN dispatch_waiting "
+            "INTEGER GENERATED ALWAYS AS (CASE WHEN status IN "
+            "('queued','dispatch_failed') THEN 1 ELSE 0 END) VIRTUAL",
+        )
 
     @asynccontextmanager
     async def transaction(self):

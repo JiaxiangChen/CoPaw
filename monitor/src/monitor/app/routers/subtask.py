@@ -12,6 +12,8 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..models.subtask import (
+    BusinessStatusUpdateRequest,
+    BusinessStatusUpdateResponse,
     ExecutionAsyncStatusResponse,
     FactoryStatisticsSyncResponse,
     FailedExecutionRerunRequest,
@@ -63,6 +65,7 @@ async def create_subtask(
             filename=request.filename,
             task_type=request.task_type,
             skill_id=request.skill_id,
+            business_id=request.business_id,
             custuid=request.custuid,
             bbk_org_id=request.bbk_org_id,
             cust_nm=request.cust_nm,
@@ -75,10 +78,28 @@ async def create_subtask(
             result_id=request.result_id,
             status=request.status,
             info=request.info,
+            factory_trace_id=request.factory_trace_id,
         )
     except Exception as e:
         logger.error("Failed to create subtask: %s", e)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post(
+    "/update-status-by-business-id",
+    response_model=BusinessStatusUpdateResponse,
+)
+async def update_status_by_business_id(
+    request: BusinessStatusUpdateRequest,
+    query_service: QueryService = Depends(get_query_service),
+) -> BusinessStatusUpdateResponse:
+    """Accept gateway-authenticated terminal results; preserve existing terminals."""
+    updated = await query_service.update_business_status(
+        request.business_id,
+        request.status,
+        (request.factory_trace_id or "").strip() or None,
+    )
+    return BusinessStatusUpdateResponse(updated_count=updated)
 
 
 @router.post("/sync-status", response_model=SubtaskSyncStatusResponse)

@@ -1060,6 +1060,68 @@ describe("WealthWorkbench store", () => {
     expect(done.every((c) => c.done)).toBe(true);
   });
 
+  it.each(["today", "pending"] as const)(
+    "从 %s 移除客户后重新查询三个侧栏角标，旧响应不覆盖新人数",
+    async (page) => {
+      planViews = [makeTodayPlanView()];
+      useWealthStore.setState({ plans: [makeTodayPlan()] });
+      const store = useWealthStore.getState();
+      const oldList = { items: NAME_LIST_FIXTURE };
+      mockRequest.mockResolvedValueOnce(oldList);
+      mockRequest.mockResolvedValueOnce(oldList);
+      mockRequest.mockResolvedValueOnce(oldList);
+      await Promise.all([
+        store.loadTodayCustomerCount(),
+        store.loadPendingCustomers(),
+        store.loadDoneCustomers(),
+      ]);
+
+      expect(useWealthStore.getState().todayCustomerCount).toBe(2);
+      let resolveStale!: (result: typeof oldList) => void;
+      const stale = new Promise<typeof oldList>((resolve) => {
+        resolveStale = resolve;
+      });
+      mockRequest.mockImplementationOnce(() => stale);
+      mockRequest.mockImplementationOnce(() => stale);
+      mockRequest.mockImplementationOnce(() => stale);
+      const priorRefresh = Promise.all([
+        store.loadTodayCustomerCount(),
+        store.loadPendingCustomers(),
+        store.loadDoneCustomers(),
+      ]);
+      vi.mocked(request).mockResolvedValueOnce({ code: 200, data: true });
+      mockRequest.mockImplementation(async (path, options) =>
+        path === "/api/agent/workspace/name-list"
+          ? { items: [NAME_LIST_FIXTURE[1]] }
+          : requestHandler(path, options),
+      );
+
+      await store.removeCustomer(
+        {
+          custUid: NAME_LIST_FIXTURE[0].custUid,
+          custName: NAME_LIST_FIXTURE[0].custNm,
+          reasonType: "recently_contacted",
+          reasonName: "近期联系过",
+        },
+        page,
+        "business",
+        LOAN,
+      );
+      resolveStale(oldList);
+      await priorRefresh;
+
+      const updated = useWealthStore.getState();
+      expect(updated.todayCustomerCount).toBe(1);
+      expect(
+        updated.pendingCustomers.map((customer) => customer.custUid),
+      ).toEqual([NAME_LIST_FIXTURE[1].custUid]);
+      expect(updated.doneCustomers.map((customer) => customer.custUid)).toEqual(
+        [NAME_LIST_FIXTURE[1].custUid],
+      );
+      if (page === "today") expect(updated.customers).toHaveLength(1);
+    },
+  );
+
   it("标签页切回直接刷新三个名单，沿用今日客户视角和登录人", async () => {
     planViews = [makeTodayPlanView()];
     useWealthStore.setState({ plans: [makeTodayPlan()] });

@@ -132,6 +132,7 @@ class TestSkillRankingQuery:
                         "skill_id": "skill-search",
                         "skill_name": "search",
                         "count": 12,
+                        "user_count": 3,
                         "avg_duration": 500,
                     },
                 ],  # data
@@ -158,6 +159,7 @@ class TestSkillRankingQuery:
         assert items[0].skill_name == "search"
         # 12 次调用聚合自 12 条 span，不应被 swe_skills 多用户记录放大
         assert items[0].count == 12
+        assert items[0].user_count == 3
         # 后端只透传 cn_name，由前端决定展示回退
         assert items[0].cn_name == "智能搜索"
 
@@ -175,6 +177,7 @@ class TestSkillRankingQuery:
                         "skill_id": "skill-x",
                         "skill_name": "x",
                         "count": 3,
+                        "user_count": 2,
                         "avg_duration": 100,
                     },
                 ],
@@ -197,6 +200,7 @@ class TestSkillRankingQuery:
 
         assert items[0].cn_name is None
         assert items[0].count == 3
+        assert items[0].user_count == 2
 
     @pytest.mark.asyncio
     async def test_get_skills_paginated_cn_name_none_when_no_skill_id(
@@ -212,6 +216,7 @@ class TestSkillRankingQuery:
                         "skill_id": None,  # 未初始化
                         "skill_name": "legacy",
                         "count": 4,
+                        "user_count": 2,
                         "avg_duration": 200,
                     },
                 ],
@@ -228,6 +233,7 @@ class TestSkillRankingQuery:
 
         assert items[0].skill_id is None
         assert items[0].skill_name == "legacy"
+        assert items[0].user_count == 2
         assert items[0].cn_name is None
 
     @pytest.mark.asyncio
@@ -242,6 +248,7 @@ class TestSkillRankingQuery:
                         "skill_id": "skill-x",
                         "skill_name": "x",
                         "count": 1,
+                        "user_count": 1,
                         "avg_duration": 100,
                     },
                 ],

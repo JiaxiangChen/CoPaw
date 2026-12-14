@@ -2784,6 +2784,7 @@ class TracingQueryService:  # pylint: disable=too-many-public-methods
             SELECT MAX(NULLIF(skill_id, '')) as skill_id,
                    skill_name,
                    COUNT(DISTINCT trace_id) as count,
+                   COUNT(DISTINCT NULLIF(user_id, '')) as user_count,
                    AVG(duration_ms) as avg_duration
             FROM swe_tracing_spans
             WHERE {base_where}
@@ -2815,6 +2816,7 @@ class TracingQueryService:  # pylint: disable=too-many-public-methods
                     or None
                 ),
                 count=row["count"] or 0,
+                user_count=row["user_count"] or 0,
                 avg_duration_ms=int(row["avg_duration"] or 0),
             )
             for row in rows

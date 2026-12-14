@@ -824,7 +824,11 @@ describe("移除客户", () => {
       expect(initial.buttons[1].disabled).toBe(true);
 
       const { unmount } = render(initial.body);
-      expect(screen.getAllByRole("radio")).toHaveLength(8);
+      expect(screen.getByText("客户姓名：客户0")).toBeInTheDocument();
+      const reasons = screen.getAllByRole("radio");
+      expect(reasons).toHaveLength(8);
+      expect(reasons[6]).toHaveAccessibleName("近期联系过");
+      expect(reasons[7]).toHaveAccessibleName("其他");
       fireEvent.click(screen.getByLabelText("AI经营建议不准"));
       unmount();
       const selected = state.openDialog.mock.calls[1][0];

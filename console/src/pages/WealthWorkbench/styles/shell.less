@@ -28,8 +28,11 @@
   --red: #f34e52;
   --radius: 8px;
   --sidebar: 208px;
-  // 今日任务桌面端可用高度：扣除主区域 94px 顶部与 24px 底部间距。
-  --tasks-viewport-offset: 118px;
+  --main-padding-top: 136px;
+  --main-padding-bottom: 24px;
+  --tasks-viewport-offset: calc(
+    var(--main-padding-top) + var(--main-padding-bottom)
+  );
 
   // 原 body 基础样式
   margin: 0;
@@ -321,7 +324,7 @@
   }
   .main {
     margin-left: var(--sidebar);
-    padding: 94px 24px 24px;
+    padding: var(--main-padding-top) 24px var(--main-padding-bottom);
     min-height: 100vh;
   }
   .page {

@@ -85,6 +85,30 @@ describe("BusinessOverview trend chart", () => {
     cleanup();
   });
 
+  it("shows distinct caller counts alongside skill calls and preserves zero and missing values", async () => {
+    tracingApiMock.getSkills.mockResolvedValue({
+      items: [
+        { skill_name: "customer_analysis", count: 12, user_count: 3 },
+        { skill_name: "unused_skill", count: 0, user_count: 0 },
+        { skill_name: "legacy_skill", count: 7 },
+      ],
+      total: 3,
+    });
+
+    renderBusinessOverview();
+
+    const row = await screen.findByRole("button", {
+      name: /customer_analysis/,
+    });
+    expect(screen.getByText("调用人数")).toBeInTheDocument();
+    expect(within(row).getByText("12")).toBeInTheDocument();
+    expect(within(row).getByText("3")).toBeInTheDocument();
+    const zeroRow = screen.getByRole("button", { name: /unused_skill/ });
+    expect(within(zeroRow).getAllByText("0")).toHaveLength(2);
+    const legacyRow = screen.getByRole("button", { name: /legacy_skill/ });
+    expect(within(legacyRow).getByText("-")).toBeInTheDocument();
+  });
+
   it("renders metric card growth from the overview response", async () => {
     tracingApiMock.getOverview.mockResolvedValueOnce({
       total_users: 1,

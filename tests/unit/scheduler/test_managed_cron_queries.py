@@ -95,6 +95,11 @@ class QueryDatabase:
                 "agent_id TEXT, job_id TEXT, status TEXT, kind TEXT,"
                 "error_code TEXT, created_at TEXT)",
             )
+            self.conn.execute(
+                "ALTER TABLE swe_cron_execution_runs ADD COLUMN dispatch_waiting "
+                "INTEGER GENERATED ALWAYS AS (CASE WHEN status IN "
+                "('queued','dispatch_failed') THEN 1 ELSE 0 END) VIRTUAL",
+            )
 
     async def fetch_all(self, query, params=None):
         if self.broken:

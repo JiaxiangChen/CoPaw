@@ -7,7 +7,6 @@ export interface RemoveReason {
 }
 
 const REMOVE_REASONS: RemoveReason[] = [
-  { reasonType: "recently_contacted", reasonName: "近期联系过" },
   {
     reasonType: "contact_refused_or_unreachable",
     reasonName: "客户拒绝联系或联系不上",
@@ -23,6 +22,7 @@ const REMOVE_REASONS: RemoveReason[] = [
   },
   { reasonType: "deal_completed", reasonName: "客户已成交" },
   { reasonType: "follow_up_later", reasonName: "客户待后续跟进" },
+  { reasonType: "recently_contacted", reasonName: "近期联系过" },
   { reasonType: "other", reasonName: "其他" },
 ];
 
@@ -41,7 +41,9 @@ export function RemoveCustomerForm({
 }) {
   return (
     <div className={styles.removeCustomerForm}>
-      <strong className={styles.removeCustomerName}>{customerName}</strong>
+      <strong className={styles.removeCustomerName}>
+        客户姓名：{customerName}
+      </strong>
       <p className={styles.removeCustomerPrompt}>
         今天不联系这位客户，主要是什么原因？
       </p>

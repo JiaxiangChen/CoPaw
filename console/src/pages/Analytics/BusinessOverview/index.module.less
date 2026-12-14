@@ -595,7 +595,7 @@
 
 .skillRankHeader {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) 80px;
+  grid-template-columns: 36px minmax(0, 1fr) 80px 80px;
   gap: 8px;
   padding: 2px 0 10px;
   color: #64748b;
@@ -603,7 +603,7 @@
   font-weight: 600;
 }
 
-.skillRankHeader span:last-child {
+.skillRankHeader span:nth-child(n + 3) {
   text-align: right;
 }
 
@@ -688,7 +688,7 @@
 
 .skillRankRow {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) 80px;
+  grid-template-columns: 36px minmax(0, 1fr) 80px 80px;
   gap: 8px;
   align-items: center;
   padding: 10px 0;

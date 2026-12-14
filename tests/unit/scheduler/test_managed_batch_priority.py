@@ -109,10 +109,11 @@ async def test_earlier_batch_members_precede_later_batch_first_member(
     rows = await work.rows(running=False, scope=SCOPE)
     assert [row["execution_id"] for row in rows] == first[:2]
     assert (
-        "JOIN_PREFIX(r) INDEX(r idx_managed_execution_candidate_sort)"
+        "JOIN_PREFIX(r) INDEX(r idx_managed_execution_waiting_sort)"
         in queries[0]
     )
     assert "r.dispatch_sort_complete=1" in queries[0]
+    assert "r.dispatch_waiting=1" in queries[0]
     assert "r.dispatch_sort_complete=0" not in queries[0]
     assert "fallback_page" not in queries[0]
     rows = await work.rows(running=False, scope=SCOPE, attempted=first[:2])

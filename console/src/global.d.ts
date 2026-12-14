@@ -18,6 +18,7 @@ declare global {
       directAccessUserWhitelist?: string[];
       operationsUsersByBranch?: Record<string, readonly string[]>;
       wealthExcelDistributionUsers?: readonly string[];
+      wealthInsuranceJoinTrackingUsers?: readonly string[];
       chatSessionPageSize?: number | string;
     };
     __postMsgSwe__?: string;

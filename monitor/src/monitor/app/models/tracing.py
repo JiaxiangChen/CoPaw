@@ -211,6 +211,10 @@ class SkillUsage(BaseModel):
         description="技能描述",
     )
     count: int = 0
+    user_count: Optional[int] = Field(
+        default=None,
+        description="当前筛选范围内调用该技能的去重用户数，未统计时为空",
+    )
     weighted_count: float = 0.0
     avg_duration_ms: int = 0
     weighted_duration_ms: int = 0

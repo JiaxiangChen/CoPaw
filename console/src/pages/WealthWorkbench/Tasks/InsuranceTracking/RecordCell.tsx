@@ -199,7 +199,7 @@ export function RecordCell({
             </div>
           ))
         ) : (
-          <p className={styles.secondary}>
+          <p className={`${styles.secondary} ${styles.emptyPreview}`}>
             {kind === "contactPlan" ? "暂无接触计划" : "暂无跟进记录"}
           </p>
         )}

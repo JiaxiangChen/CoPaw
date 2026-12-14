@@ -1595,6 +1595,7 @@ export default function BusinessOverviewPage() {
             <span>排名</span>
             <span>技能</span>
             <span>调用次数</span>
+            <span>调用人数</span>
           </div>
           <div
             ref={skillsListRef}
@@ -1665,6 +1666,11 @@ export default function BusinessOverviewPage() {
                     </Tooltip>
                     <span className={styles.skillRankCalls}>
                       {formatNumber(skill.count)}
+                    </span>
+                    <span className={styles.skillRankCalls}>
+                      {skill.user_count == null
+                        ? "-"
+                        : formatNumber(skill.user_count)}
                     </span>
                   </button>
                 );

@@ -15,9 +15,55 @@
     height: calc(100vh - var(--tasks-viewport-offset));
     overflow-y: auto;
   }
-  .tasksLayout.business .taskPanel {
-    // 空数据时撑满可视高度；客户较多时仍由内容自然撑高。
-    min-height: calc(100vh - var(--tasks-viewport-offset));
+  @media (width > 650px) {
+    .taskPanel {
+      min-height: calc(100vh - var(--tasks-viewport-offset));
+    }
+
+    .tasksLayout.business .taskPanel {
+      display: flex;
+      flex-direction: column;
+      height: calc(100vh - var(--tasks-viewport-offset));
+
+      > .insuranceTracking {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+
+      > :not(.customerListScroll, .insuranceTracking),
+      .insuranceTracking > :not(.customerListScroll) {
+        flex-shrink: 0;
+      }
+
+      .customerListScroll {
+        min-height: 0;
+        overflow: auto;
+
+        &:focus-visible {
+          outline: 2px solid var(--blue);
+        }
+
+        // 分组表格共享滚动容器，横向固定列和纵向固定表头使用同一滚动区域。
+        .tableWrap {
+          overflow: visible;
+          border: 0;
+        }
+        .customerTable {
+          border-collapse: separate;
+          border-spacing: 0;
+        }
+        thead {
+          position: sticky;
+          top: 0;
+          z-index: 2;
+        }
+      }
+
+      .customerGroups .customerTable {
+        border: 1px solid var(--line);
+      }
+    }
   }
   .taskTree h2 {
     margin: 0;
@@ -252,14 +298,6 @@
     flex-wrap: wrap;
     gap: 7px;
   }
-  .contactActions .removeCustomerButton {
-    color: var(--red);
-    background: #fff5f5;
-    border-color: #edc7c9;
-  }
-  .contactActions .removeCustomerButton:hover {
-    background: #ffeded;
-  }
   .contactActions .btn {
     min-height: 31px;
     padding: 5px 11px;
@@ -268,6 +306,24 @@
   }
   .contactActions .btn.primary {
     background: linear-gradient(110deg, #1489ff, #0772ff);
+  }
+  .contactActions .btn.removeCustomerButton {
+    min-width: 0;
+    padding: 4px 12px;
+    color: var(--red);
+    background: #fff5f5;
+    border-color: #edc7c9;
+
+    &:hover:enabled {
+      background: #ffeded;
+    }
+    &:focus-visible {
+      box-shadow: inset 0 0 0 1px var(--blue);
+    }
+    @media (min-width: 1600px) {
+      padding: 6px 12px;
+      font-size: 14px;
+    }
   }
   .contactActions .icon {
     width: 15px;

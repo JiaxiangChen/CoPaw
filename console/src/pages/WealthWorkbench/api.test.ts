@@ -65,6 +65,25 @@ const TASK = {
   source: "行长关注",
 };
 
+const MERGED_INSURANCE_TASK = {
+  skillId: "insurance-merge-755",
+  sceneName: "保险合并场景",
+  category: "保险",
+  source: "分行关注",
+  custNum: 50,
+};
+
+const INSURANCE_SKILL_IDS = [
+  "a7a61cbe-6b7e-41b0-852c-62f04345c803-110",
+  "63938d77-47c8-485b-ba37-f447b2d8efe6-110",
+  "159797b3-ce2f-4a30-81e7-a2fb4e7fbe7f-110",
+  "ffa07b99-a3b8-4aba-bbd1-c6a0c2c852e9-110",
+  "81adf8cc-8547-4b3d-ab51-c825a4f0e8cd-110",
+  "e88b5e08-a51d-40aa-8e02-fae5707ab6c0-110",
+  "value-add-skill-110",
+  "e80f68e2-fb2f-48ea-9e20-1a93ef0df908-110",
+];
+
 const NAME_LIST_FIXTURE = [
   {
     custUid: "CUST001",
@@ -711,6 +730,61 @@ describe("WealthWorkbench api", () => {
     );
     expect(nameListCalls).toHaveLength(1);
     expect(JSON.parse(String(nameListCalls[0]?.[1]?.body)).sapId).toBe("10086");
+  });
+
+  it("今日任务经营视角一次查询八个保险技能，名单归属选中的合并场景", async () => {
+    const { customers } = await api.fetchTodayCustomers(
+      [MERGED_INSURANCE_TASK],
+      "10086",
+      "business",
+    );
+
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(mockRequest.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({ sapId: "10086", touched: 2 });
+    expect(body.skillIds).toEqual(
+      INSURANCE_SKILL_IDS.map((skillId) => ({ skillId })),
+    );
+    expect(customers[0]).toMatchObject({
+      skillId: MERGED_INSURANCE_TASK.skillId,
+      task: MERGED_INSURANCE_TASK.sceneName,
+    });
+  });
+
+  it("今日任务客户视角合并保险技能，去重并保留独立场景配置", async () => {
+    const overlap = { ...TASK, skillId: INSURANCE_SKILL_IDS[0], custNum: 12 };
+    mockRequest.mockResolvedValueOnce({
+      items: [
+        {
+          ...NAME_LIST_FIXTURE[0],
+          skillList: [
+            { skillId: INSURANCE_SKILL_IDS[1], skillName: "保险场景一" },
+            { skillId: INSURANCE_SKILL_IDS[2], skillName: "保险场景二" },
+          ],
+        },
+      ],
+    });
+
+    const { customers } = await api.fetchTodayCustomers(
+      [MERGED_INSURANCE_TASK, TASK, overlap],
+      "10086",
+      "customer",
+    );
+
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(mockRequest.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({ sapId: "10086", touched: 2 });
+    expect(body.skillIds).toEqual([
+      { skillId: overlap.skillId, custNum: 12 },
+      ...INSURANCE_SKILL_IDS.slice(1).map((skillId) => ({ skillId })),
+      { skillId: TASK.skillId },
+    ]);
+    expect(customers[0]).toMatchObject({
+      skillId: MERGED_INSURANCE_TASK.skillId,
+      task: MERGED_INSURANCE_TASK.sceneName,
+      label: "分行重点",
+      skillNames: ["保险场景一", "保险场景二"],
+    });
   });
 
   it("fetchTodayCustomers 客户视角：直接映射外部聚合名单并标注命中场景", async () => {
