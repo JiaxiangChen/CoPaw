@@ -21,6 +21,7 @@ export interface ComposerQuickMenuProps {
   children?: React.ReactNode;
   disabled?: boolean;
   triggerLabel: string;
+  panelWidth?: string;
 }
 
 export interface ComposerQuickMenuItemProps {
@@ -31,6 +32,7 @@ export interface ComposerQuickMenuItemProps {
   className?: string;
   disabled?: boolean;
   interactive?: boolean;
+  keepMenuOpen?: boolean;
 }
 
 export function ComposerQuickMenuItem(props: ComposerQuickMenuItemProps) {
@@ -40,6 +42,7 @@ export function ComposerQuickMenuItem(props: ComposerQuickMenuItemProps) {
     extra,
     icon,
     interactive = false,
+    keepMenuOpen = false,
     label,
     onClick,
   } = props;
@@ -55,7 +58,14 @@ export function ComposerQuickMenuItem(props: ComposerQuickMenuItemProps) {
         className,
       )}
       aria-disabled={onClick ? disabled : undefined}
-      onClick={clickable ? onClick : undefined}
+      onClick={
+        clickable
+          ? (event) => {
+              if (keepMenuOpen) event.stopPropagation();
+              onClick();
+            }
+          : undefined
+      }
       role={onClick ? "button" : undefined}
       tabIndex={clickable ? 0 : undefined}
       onKeyDown={
@@ -264,7 +274,7 @@ export function ComposerQuickMenuSubmenu(props: ComposerQuickMenuSubmenuProps) {
 }
 
 export default function ComposerQuickMenu(props: ComposerQuickMenuProps) {
-  const { children, disabled = false, triggerLabel } = props;
+  const { children, disabled = false, panelWidth, triggerLabel } = props;
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -354,7 +364,7 @@ export default function ComposerQuickMenu(props: ComposerQuickMenuProps) {
       window.removeEventListener("resize", handleReposition);
       window.removeEventListener("scroll", handleReposition, true);
     };
-  }, [open, updatePanelPosition]);
+  }, [open, panelWidth, updatePanelPosition]);
 
   if (items.length === 0) {
     return null;
@@ -367,9 +377,26 @@ export default function ComposerQuickMenu(props: ComposerQuickMenuProps) {
             <div
               ref={panelRef}
               className={styles.panel}
-              style={panelStyle || { visibility: "hidden" }}
-              onClick={() => setOpen(false)}
-              onChange={() => {
+              style={{
+                ...(panelStyle || { visibility: "hidden" }),
+                ...(panelWidth ? { width: panelWidth } : {}),
+              }}
+              onClick={(event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest("[data-menu-keep-open]")
+                ) {
+                  return;
+                }
+                setOpen(false);
+              }}
+              onChange={(event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest("[data-menu-keep-open]")
+                ) {
+                  return;
+                }
                 window.setTimeout(() => setOpen(false), 0);
               }}
             >

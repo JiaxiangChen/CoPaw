@@ -58,8 +58,12 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
   const sharingRef = useRef(sharing);
   sharingRef.current = sharing;
   const [content, setContent, getContent] = useGetState("");
-  const [browserTabs, setBrowserTabs] = React.useState<BrowserTabReference[]>([]);
+  const [browserTabs, setBrowserTabs] = React.useState<BrowserTabReference[]>(
+    [],
+  );
   const [browserPickerOpen, setBrowserPickerOpen] = React.useState(false);
+  const [inlineBrowserPickerOpen, setInlineBrowserPickerOpen] =
+    React.useState(false);
   const restoredBizParamsRef =
     useRef<IAgentScopeRuntimeWebUIInputData["biz_params"]>(undefined);
   const prefixCls = useProviderContext().getPrefixCls("chat-anywhere-input");
@@ -285,28 +289,59 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
           <ComposerQuickMenu
             disabled={Boolean(inputContext.disabled)}
             triggerLabel={t("chat.quickMenu.trigger", "快捷操作")}
+            panelWidth={
+              inlineBrowserPickerOpen
+                ? "min(480px, calc(100vw - 32px))"
+                : undefined
+            }
           >
-            <ComposerQuickMenuItem
-              key="browser-tabs"
-              icon={<PlusOutlined />}
-              label="Browser tabs"
-              onClick={() => setBrowserPickerOpen(true)}
-            />
-            {mergedQuickMenuItems}
+            {inlineBrowserPickerOpen ? (
+              <BrowserTabPicker
+                open
+                inline
+                selected={browserTabs}
+                onBack={() => setInlineBrowserPickerOpen(false)}
+                onConfirm={(tabs) => {
+                  setBrowserTabs(tabs);
+                  setInlineBrowserPickerOpen(false);
+                }}
+              />
+            ) : (
+              <>
+                <ComposerQuickMenuItem
+                  key="browser-tabs"
+                  icon={<PlusOutlined />}
+                  label="Browser tabs"
+                  keepMenuOpen
+                  onClick={() => setInlineBrowserPickerOpen(true)}
+                />
+                {mergedQuickMenuItems}
+              </>
+            )}
           </ComposerQuickMenu>
           {prefix}
         </>
       }
-      header={fileList.length > 0 || browserTabs.length > 0 ? (
-        <>
-          {uploadFileListHeader}
-          {browserTabs.map((tab) => (
-            <Tag key={tab.tabId} closable onClose={() => setBrowserTabs((current) => current.filter((item) => item.tabId !== tab.tabId))}>
-              {tab.title}
-            </Tag>
-          ))}
-        </>
-      ) : undefined}
+      header={
+        fileList.length > 0 || browserTabs.length > 0 ? (
+          <>
+            {uploadFileListHeader}
+            {browserTabs.map((tab) => (
+              <Tag
+                key={tab.tabId}
+                closable
+                onClose={() =>
+                  setBrowserTabs((current) =>
+                    current.filter((item) => item.tabId !== tab.tabId),
+                  )
+                }
+              >
+                {tab.title}
+              </Tag>
+            ))}
+          </>
+        ) : undefined
+      }
       onChange={handleContentChange}
       maxLength={maxLength}
       onSubmit={handleSubmit}

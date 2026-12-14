@@ -68,6 +68,52 @@ describe("ComposerQuickMenu", () => {
     });
   });
 
+  it("keeps an in-place picker open while changing choices and closes on confirm", async () => {
+    function InPlacePickerMenu() {
+      const [choosing, setChoosing] = React.useState(false);
+      return (
+        <ComposerQuickMenu triggerLabel="快捷操作">
+          {choosing ? (
+            <>
+              <div data-menu-keep-open>
+                <label>
+                  <input type="checkbox" aria-label="Reference tab" />
+                  Reference tab
+                </label>
+              </div>
+              <button type="button">Add selected</button>
+            </>
+          ) : (
+            <ComposerQuickMenuItem
+              label="Browser tabs"
+              keepMenuOpen
+              onClick={() => setChoosing(true)}
+            />
+          )}
+        </ComposerQuickMenu>
+      );
+    }
+
+    render(<InPlacePickerMenu />);
+    fireEvent.click(screen.getByRole("button", { name: "快捷操作" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Browser tabs" }),
+    );
+
+    const checkbox = await screen.findByRole("checkbox", {
+      name: "Reference tab",
+    });
+    fireEvent.click(checkbox);
+    expect(checkbox).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add selected" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("checkbox", { name: "Reference tab" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
   it("closes an already open menu when the trigger becomes disabled", async () => {
     const { rerender } = render(
       <ComposerQuickMenu triggerLabel="快捷操作">
