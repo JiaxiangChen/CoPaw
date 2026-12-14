@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Checkbox, Input, Modal, Spin, message } from "antd";
+import { Button, Checkbox, Input, Modal, Spin } from "antd";
 import { ArrowLeftOutlined, ReloadOutlined } from "@ant-design/icons";
 import {
   listBrowserTabs,
@@ -13,6 +13,7 @@ interface BrowserTabPickerProps {
   inline?: boolean;
   onClose?: () => void;
   onBack?: () => void;
+  onUnavailable: () => void;
   onConfirm: (tabs: BrowserTabReference[]) => void;
 }
 
@@ -22,37 +23,31 @@ export default function BrowserTabPicker({
   inline = false,
   onClose,
   onBack,
+  onUnavailable,
   onConfirm,
 }: BrowserTabPickerProps) {
   const [tabs, setTabs] = useState<BrowserTabReference[]>([]);
   const [chosen, setChosen] = useState<number[]>([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const requestId = useRef(0);
 
   const loadTabs = useCallback(() => {
     const currentRequestId = ++requestId.current;
     setLoading(true);
     setTabs([]);
-    setLoadError(null);
     listBrowserTabs()
       .then((nextTabs) => {
         if (requestId.current === currentRequestId) setTabs(nextTabs);
       })
-      .catch((error: unknown) => {
+      .catch(() => {
         if (requestId.current !== currentRequestId) return;
-        const reason =
-          error instanceof Error
-            ? error.message
-            : "Could not connect to the browser extension.";
-        setLoadError(reason);
-        message.error(reason);
+        onUnavailable();
       })
       .finally(() => {
         if (requestId.current === currentRequestId) setLoading(false);
       });
-  }, []);
+  }, [onUnavailable]);
 
   useEffect(() => {
     if (!open) return;
@@ -87,13 +82,6 @@ export default function BrowserTabPicker({
       <div className={styles.list} data-menu-keep-open>
         {loading ? (
           <Spin className={styles.loading} />
-        ) : loadError ? (
-          <div className={styles.empty}>
-            {loadError}
-            <Button type="link" onClick={loadTabs}>
-              Retry
-            </Button>
-          </div>
         ) : filteredTabs.length ? (
           filteredTabs.map((tab) => (
             <label key={tab.tabId} className={styles.tab}>
@@ -129,7 +117,7 @@ export default function BrowserTabPicker({
             onClick={() =>
               onConfirm(tabs.filter((tab) => chosen.includes(tab.tabId)))
             }
-            disabled={loading || Boolean(loadError)}
+            disabled={loading}
           >
             Add selected{chosen.length ? ` (${chosen.length})` : ""}
           </Button>
@@ -154,7 +142,7 @@ export default function BrowserTabPicker({
             onClick={() =>
               onConfirm(tabs.filter((tab) => chosen.includes(tab.tabId)))
             }
-            disabled={loading || Boolean(loadError)}
+            disabled={loading}
           >
             Add selected
           </Button>,

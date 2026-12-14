@@ -32,6 +32,7 @@ import { Button, Tag } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import BrowserTabPicker from "./BrowserTabPicker";
 import type { BrowserTabReference } from "./browserTabReference";
+import useBrowserTabExtension from "./useBrowserTabExtension";
 import { ComposerQuickMenuItem } from "@/components/agentscope-chat/ComposerQuickMenu";
 
 const RUNTIME_INPUT_UPLOAD_FILE_EVENT = "pasteFile";
@@ -64,6 +65,13 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
   const [browserPickerOpen, setBrowserPickerOpen] = React.useState(false);
   const [inlineBrowserPickerOpen, setInlineBrowserPickerOpen] =
     React.useState(false);
+  const { available: browserTabExtensionAvailable, markUnavailable } =
+    useBrowserTabExtension();
+  const handleBrowserTabUnavailable = useCallback(() => {
+    markUnavailable();
+    setBrowserPickerOpen(false);
+    setInlineBrowserPickerOpen(false);
+  }, [markUnavailable]);
   const restoredBizParamsRef =
     useRef<IAgentScopeRuntimeWebUIInputData["biz_params"]>(undefined);
   const prefixCls = useProviderContext().getPrefixCls("chat-anywhere-input");
@@ -108,7 +116,12 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
   const canHandlePasteFile =
     inputContext.disabled || sharing ? undefined : handlePasteFile;
   const browserTabMentions = skillMentions
-    ? { ...skillMentions, onBrowserTabsOpen: () => setBrowserPickerOpen(true) }
+    ? {
+        ...skillMentions,
+        ...(browserTabExtensionAvailable
+          ? { onBrowserTabsOpen: () => setBrowserPickerOpen(true) }
+          : { onBrowserTabsOpen: undefined }),
+      }
     : skillMentions;
   const voiceRecorder = useVoiceRecorderTrigger();
 
@@ -300,6 +313,7 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
                 open
                 inline
                 selected={browserTabs}
+                onUnavailable={handleBrowserTabUnavailable}
                 onBack={() => setInlineBrowserPickerOpen(false)}
                 onConfirm={(tabs) => {
                   setBrowserTabs(tabs);
@@ -308,13 +322,15 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
               />
             ) : (
               <>
-                <ComposerQuickMenuItem
-                  key="browser-tabs"
-                  icon={<PlusOutlined />}
-                  label="Browser tabs"
-                  keepMenuOpen
-                  onClick={() => setInlineBrowserPickerOpen(true)}
-                />
+                {browserTabExtensionAvailable ? (
+                  <ComposerQuickMenuItem
+                    key="browser-tabs"
+                    icon={<PlusOutlined />}
+                    label="Browser tabs"
+                    keepMenuOpen
+                    onClick={() => setInlineBrowserPickerOpen(true)}
+                  />
+                ) : null}
                 {mergedQuickMenuItems}
               </>
             )}
@@ -381,15 +397,18 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
       ) : (
         <div className={`${prefixCls}-blank`}></div>
       )}
-      <BrowserTabPicker
-        open={browserPickerOpen}
-        selected={browserTabs}
-        onClose={() => setBrowserPickerOpen(false)}
-        onConfirm={(tabs) => {
-          setBrowserTabs(tabs);
-          setBrowserPickerOpen(false);
-        }}
-      />
+      {browserTabExtensionAvailable ? (
+        <BrowserTabPicker
+          open={browserPickerOpen}
+          selected={browserTabs}
+          onClose={() => setBrowserPickerOpen(false)}
+          onUnavailable={handleBrowserTabUnavailable}
+          onConfirm={(tabs) => {
+            setBrowserTabs(tabs);
+            setBrowserPickerOpen(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

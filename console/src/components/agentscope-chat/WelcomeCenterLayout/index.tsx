@@ -40,6 +40,7 @@ import ComposerQuickMenu, {
 import quickMenuStyles from "@/components/agentscope-chat/ComposerQuickMenu/index.module.less";
 import BrowserTabPicker from "../AgentScopeRuntimeWebUI/core/Chat/Input/BrowserTabPicker";
 import type { BrowserTabReference } from "../AgentScopeRuntimeWebUI/core/Chat/Input/browserTabReference";
+import useBrowserTabExtension from "../AgentScopeRuntimeWebUI/core/Chat/Input/useBrowserTabExtension";
 import { getClipboardFiles } from "../Attachments/util";
 import {
   appendChatInputText,
@@ -112,6 +113,12 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [browserTabPickerOpen, setBrowserTabPickerOpen] = useState(false);
   const [browserTabs, setBrowserTabs] = useState<BrowserTabReference[]>([]);
+  const { available: browserTabExtensionAvailable, markUnavailable } =
+    useBrowserTabExtension();
+  const handleBrowserTabUnavailable = useCallback(() => {
+    markUnavailable();
+    setBrowserTabPickerOpen(false);
+  }, [markUnavailable]);
   // const [dictating, setDictating] = useState(false);
   const dictating = false;
   const [drawerVisible, setDrawerVisible] = useState(false);
@@ -184,9 +191,11 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
           onChange: () => undefined,
           onRetry: () => undefined,
         }),
-        onBrowserTabsOpen: () => setBrowserTabPickerOpen(true),
+        ...(browserTabExtensionAvailable
+          ? { onBrowserTabsOpen: () => setBrowserTabPickerOpen(true) }
+          : { onBrowserTabsOpen: undefined }),
       }),
-    [skillMentions],
+    [browserTabExtensionAvailable, skillMentions],
   );
 
   // 组件挂载时随机选择placeholder文案
@@ -458,11 +467,13 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
 
     return [
       uploadItem,
-      <ComposerQuickMenuItem
-        key="browser-tabs"
-        label="Browser tabs"
-        onClick={() => setBrowserTabPickerOpen(true)}
-      />,
+      browserTabExtensionAvailable ? (
+        <ComposerQuickMenuItem
+          key="browser-tabs"
+          label="Browser tabs"
+          onClick={() => setBrowserTabPickerOpen(true)}
+        />
+      ) : null,
       voiceRecorder ? (
         <VoiceRecorderQuickMenuItem
           key="voice-recorder"
@@ -478,6 +489,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
     quickMenuItems,
     t,
     voiceRecorder,
+    browserTabExtensionAvailable,
   ]);
 
   useEffect(() => {
@@ -659,15 +671,18 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
           handleCloseDrawer();
         }}
       />
-      <BrowserTabPicker
-        open={browserTabPickerOpen}
-        selected={browserTabs}
-        onClose={() => setBrowserTabPickerOpen(false)}
-        onConfirm={(tabs) => {
-          setBrowserTabs(tabs);
-          setBrowserTabPickerOpen(false);
-        }}
-      />
+      {browserTabExtensionAvailable ? (
+        <BrowserTabPicker
+          open={browserTabPickerOpen}
+          selected={browserTabs}
+          onClose={() => setBrowserTabPickerOpen(false)}
+          onUnavailable={handleBrowserTabUnavailable}
+          onConfirm={(tabs) => {
+            setBrowserTabs(tabs);
+            setBrowserTabPickerOpen(false);
+          }}
+        />
+      ) : null}
     </>
   );
 }

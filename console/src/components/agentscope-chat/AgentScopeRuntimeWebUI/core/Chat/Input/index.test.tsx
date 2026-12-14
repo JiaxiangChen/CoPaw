@@ -134,6 +134,16 @@ describe("Chat Input restore flow", () => {
     cleanup();
   });
 
+  it("hides the browser tab menu action when the extension is unavailable", async () => {
+    renderActiveInput();
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Browser tabs" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
   it("restores attachments and biz_params when follow-up auto-submit fails", async () => {
     const onSubmit = vi.fn();
     const restoredFiles = [
@@ -204,7 +214,9 @@ describe("Chat Input restore flow", () => {
         "recover me",
       );
     });
-    fireEvent.click(screen.getByRole("button", { name: "submit", hidden: true }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "submit", hidden: true }),
+    );
 
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledWith({
