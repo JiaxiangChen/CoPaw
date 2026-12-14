@@ -69,6 +69,11 @@ class ExecutionDatabase(ManagementDatabase):
         """)
         add_board_tables(self.conn)
         add_candidate_sort_columns(self.conn)
+        self.conn.execute(
+            "ALTER TABLE swe_cron_execution_runs ADD COLUMN dispatch_waiting "
+            "INTEGER GENERATED ALWAYS AS (CASE WHEN status IN "
+            "('queued','dispatch_failed') THEN 1 ELSE 0 END) VIRTUAL",
+        )
 
     async def fetch_one(self, query, params=None):
         if query == "SELECT LAST_INSERT_ID() AS id":

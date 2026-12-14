@@ -54,7 +54,11 @@ _SORT_EXPRESSIONS = (
 )
 _COMPLETE_SORT = "r.dispatch_sort_complete=1"
 _REFILL_INDEX_HINT = (
-    "/*+ JOIN_PREFIX(r) INDEX(r idx_managed_execution_candidate_sort) */ "
+    "/*+ JOIN_PREFIX(r) INDEX(r idx_managed_execution_waiting_sort) */ "
+)
+# 找池没有 scope 等值，必须让执行表驱动，才能只扫待派发段并按池标识去重。
+_POOL_INDEX_HINT = (
+    "/*+ JOIN_FIXED_ORDER() INDEX(r idx_managed_execution_waiting_pool) */ "
 )
 
 
@@ -99,13 +103,14 @@ def _base(
     model_work=None,
 ):
     if running:
-        status = "('running')"
+        status = "r.status IN ('running')"
     elif model_work is ModelWork.REDELIVERY:
-        status = str(REDELIVERY_STATUSES)
+        status = f"r.status IN {REDELIVERY_STATUSES}"
     elif model_work is not None:
-        status = str(WAITING_STATUSES)
+        # 生成列与 queued/dispatch_failed 严格等价，作为索引等值前缀保证排序有序。
+        status = "r.dispatch_waiting=1"
     else:
-        status = str(WAITING_STATUSES + REDELIVERY_STATUSES)
+        status = f"r.status IN {WAITING_STATUSES + REDELIVERY_STATUSES}"
     parent_join = (
         " LEFT JOIN swe_cron_managed_trigger_receipts parent ON parent.receipt_id=("
         f"SELECT c.receipt_id FROM {BATCH_LINK} WHERE {EXECUTION_LINK} AND c.origin='cron' "
@@ -116,7 +121,7 @@ def _base(
     sql = (
         f" FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {_identity_match('r', 'd')} "
         f"JOIN swe_cron_job_states s ON {_identity_match('r', 's')}{parent_join} "
-        f"WHERE d.management_owner='scheduler' AND r.status IN {status} "
+        f"WHERE d.management_owner='scheduler' AND {status} "
         "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1' "
         "AND (r.dispatch_lease_until IS NULL OR r.dispatch_lease_until<=%s)"
     )
@@ -207,7 +212,8 @@ class ManagedWorkQuery:
             sql += f" AND ({fields})>(%s,%s,%s)"
             params.extend(after)
         return await self.db.fetch_all(
-            f"SELECT DISTINCT {fields}{sql} ORDER BY {fields} LIMIT %s",
+            f"SELECT {_POOL_INDEX_HINT}DISTINCT {fields}{sql} "
+            f"ORDER BY {fields} LIMIT %s",
             (*params, self.limit),
         )
 
