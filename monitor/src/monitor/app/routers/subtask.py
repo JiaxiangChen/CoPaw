@@ -78,6 +78,7 @@ async def create_subtask(
             result_id=request.result_id,
             status=request.status,
             info=request.info,
+            factory_trace_id=request.factory_trace_id,
         )
     except Exception as e:
         logger.error("Failed to create subtask: %s", e)

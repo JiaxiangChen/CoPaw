@@ -191,6 +191,10 @@ class SubtaskCreateRequest(BaseModel):
         default="",
         description="预留扩展信息",
     )
+    factory_trace_id: Optional[str] = Field(
+        default=None,
+        max_length=64,
+    )
 
 
 class SubtaskCreateResponse(BaseModel):

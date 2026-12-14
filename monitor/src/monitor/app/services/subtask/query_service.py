@@ -73,6 +73,7 @@ class QueryService:
         info: str = "",
         skill_id: Optional[str] = None,
         business_id: Optional[str] = None,
+        factory_trace_id: Optional[str] = None,
     ) -> SubtaskCreateResponse:
         """Create a subtask record.
 
@@ -140,11 +141,12 @@ class QueryService:
                 template_id,
                 result_id,
                 skill_id,
-                business_id
+                business_id,
+                factory_trace_id,
             )
             VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, NULL, %s, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, NULL, %s, %s, %s, %s, %s
             )
         """
         now = datetime.now()
@@ -170,6 +172,7 @@ class QueryService:
                 result_id,
                 skill_id,
                 business_id,
+                factory_trace_id,
             ),
         )
 
