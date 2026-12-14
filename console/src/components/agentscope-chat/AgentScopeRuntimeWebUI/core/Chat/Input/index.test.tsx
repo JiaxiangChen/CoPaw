@@ -111,6 +111,10 @@ vi.mock("@/components/agentscope-chat/ComposerQuickMenu", () => ({
   default: ({ children }: { children?: React.ReactNode }) => (
     <div data-testid="composer-quick-menu">{children}</div>
   ),
+  ComposerQuickMenuItem: (props: {
+    label: React.ReactNode;
+    onClick?: () => void;
+  }) => <button onClick={props.onClick}>{props.label}</button>,
 }));
 
 describe("Chat Input restore flow", () => {
@@ -128,6 +132,16 @@ describe("Chat Input restore flow", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("hides the browser tab menu action when the extension is unavailable", async () => {
+    renderActiveInput();
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Browser tabs" }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it("restores attachments and biz_params when follow-up auto-submit fails", async () => {
@@ -176,6 +190,42 @@ describe("Chat Input restore flow", () => {
       });
     });
     expect(attachmentState.setFileList).toHaveBeenLastCalledWith([]);
+  });
+
+  it("restores selected browser tabs with a failed queued follow-up", async () => {
+    const onSubmit = vi.fn();
+    const browser_tabs = [
+      {
+        tabId: 7,
+        title: "Reference",
+        url: "https://example.com/page?token=private",
+        sourceUrl: "https://example.com/page",
+      },
+    ];
+    render(<Input onCancel={vi.fn()} onSubmit={onSubmit} />);
+
+    document.dispatchEvent(
+      new CustomEvent(RUNTIME_INPUT_SET_CONTENT_EVENT, {
+        detail: { content: "recover me", browser_tabs },
+      }),
+    );
+    await waitFor(() => {
+      expect((screen.getByTestId("chat-input") as HTMLInputElement).value).toBe(
+        "recover me",
+      );
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "submit", hidden: true }),
+    );
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith({
+        query: "recover me",
+        fileList: [],
+        biz_params: undefined,
+        browser_tabs,
+      });
+    });
   });
 
   it("clears restored biz_params when input content is replaced programmatically", async () => {

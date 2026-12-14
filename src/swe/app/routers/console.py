@@ -22,7 +22,7 @@ from typing import (
     Optional,
     Union,
 )
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, unquote, urlparse, urlsplit, urlunsplit
 
 import anyio
 from agentscope_runtime.engine.schemas.agent_schemas import AgentRequest
@@ -880,6 +880,78 @@ def _extract_console_chat_id(request_data) -> str | None:
     return value.strip()
 
 
+def _extract_browser_page_results(request_data) -> list[dict[str, Any]]:
+    """Validate one-turn browser results before passing them to the agent."""
+    value = (
+        request_data.get("browser_page_results")
+        if isinstance(request_data, dict)
+        else getattr(request_data, "browser_page_results", None)
+    )
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("Invalid browser_page_results")
+
+    results: list[dict[str, Any]] = []
+    allowed_statuses = {"success", "empty", "failed", "unsupported", "timeout"}
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid browser page result")
+        title = item.get("title", "")
+        source_url = item.get("sourceUrl", "")
+        status = item.get("status")
+        body = item.get("body", "")
+        warnings = item.get("warnings", [])
+        if not _is_valid_browser_page_result(
+            title,
+            source_url,
+            status,
+            body,
+            warnings,
+            allowed_statuses,
+        ):
+            raise ValueError("Invalid browser page result")
+
+        safe_source = ""
+        if source_url:
+            parsed = urlsplit(source_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("Invalid browser page source URL")
+            authority = parsed.netloc.rsplit("@", 1)[-1]
+            safe_source = urlunsplit(
+                (parsed.scheme, authority, parsed.path, "", ""),
+            )
+        results.append(
+            {
+                "title": title[:500],
+                "source_url": safe_source,
+                "status": status,
+                "warnings": [warning[:500] for warning in warnings[:20]],
+                "truncated": bool(item.get("truncated")),
+                "body": body[:100000],
+            },
+        )
+    return results
+
+
+def _is_valid_browser_page_result(
+    title: Any,
+    source_url: Any,
+    status: Any,
+    body: Any,
+    warnings: Any,
+    allowed_statuses: set[str],
+) -> bool:
+    return (
+        isinstance(title, str)
+        and isinstance(source_url, str)
+        and status in allowed_statuses
+        and isinstance(body, str)
+        and isinstance(warnings, list)
+        and all(isinstance(warning, str) for warning in warnings)
+    )
+
+
 def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
     """Extract run_key (ChatSpec.id), session_id, and native payload.
 
@@ -924,6 +996,9 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
             "user_id": sender_id,
         },
     }
+    browser_page_results = _extract_browser_page_results(request_data)
+    if browser_page_results:
+        native_payload["meta"]["browser_page_results"] = browser_page_results
     requested_chat_id = _extract_console_chat_id(request_data)
     if requested_chat_id is not None:
         native_payload["chat_id"] = requested_chat_id

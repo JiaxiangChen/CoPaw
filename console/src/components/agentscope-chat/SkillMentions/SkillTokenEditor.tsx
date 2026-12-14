@@ -372,6 +372,19 @@ export const SkillTokenEditor = forwardRef<
         ...menuPlacementStyle,
       }}
     >
+      {skillMentions.onBrowserTabsOpen ? (
+        <button
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            closeMentionMenu();
+            skillMentions.onBrowserTabsOpen?.();
+          }}
+          style={{ width: "100%", textAlign: "left", padding: "8px 12px" }}
+        >
+          Choose browser tabs
+        </button>
+      ) : null}
       <SkillMentionMenu
         activeIndex={mentions.activeIndex}
         error={skillMentions.error}

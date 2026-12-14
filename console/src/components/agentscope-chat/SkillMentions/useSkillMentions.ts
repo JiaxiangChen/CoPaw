@@ -22,6 +22,7 @@ export interface SkillMentionsData {
   onOpen: (query: string) => void;
   onChange: (items: SkillMentionItem[]) => void;
   onRetry?: () => void;
+  onBrowserTabsOpen?: () => void;
 }
 
 export interface UseSkillMentionsOptions extends SkillMentionsData {

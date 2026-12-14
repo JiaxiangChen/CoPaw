@@ -1,0 +1,80 @@
+@import "../../../../../../styles/scrollbar.less";
+
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.list {
+  max-height: min(360px, calc(100vh - 220px));
+  min-height: 72px;
+  overflow: auto;
+  .thin-scrollbar();
+}
+
+.loading {
+  display: block;
+  padding: 24px 0;
+  text-align: center;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+
+  &:hover {
+    background: rgba(15, 23, 42, 0.06);
+  }
+}
+
+.tabText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.title,
+.host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.host {
+  color: rgba(0, 0, 0, 0.48);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.empty {
+  padding: 24px 8px;
+  color: rgba(0, 0, 0, 0.48);
+  text-align: center;
+}
+
+.footer {
+  padding-top: 4px;
+}

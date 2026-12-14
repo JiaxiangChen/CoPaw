@@ -2449,6 +2449,7 @@ export default function ChatPage() {
       session_id?: string;
       logical_session_id?: string;
       chat_id?: string | null;
+      browser_page_results?: unknown[];
     }): Promise<Response> => {
       const bindingOwner = getExpertBindingSnapshot();
       const expertSelectionScope = expertSelectionScopeRef.current;
@@ -2480,6 +2481,7 @@ export default function ChatPage() {
         session_id,
         logical_session_id,
         chat_id,
+        browser_page_results,
       } = data;
       const session: SessionInfo = input[input.length - 1]?.session || {};
       const lastInput = input.slice(-1);
@@ -2521,6 +2523,7 @@ export default function ChatPage() {
         mode: getPlanModeForRequest(planModeEnabled),
         goal_mode_enabled: goalModeEnabled,
         ...biz_params,
+        browser_page_results,
         context_references: biz_params?.context_references ?? [],
         scenario_preset_id: pendingScenarioPresetIdRef.current || undefined,
         file_url_network: resolveCurrentFileUrlNetwork(),
@@ -3127,6 +3130,7 @@ export default function ChatPage() {
         render: ({ greeting, onSubmit }) => (
           <>
             <WelcomeCenterLayout
+              key={activeSessionId || "draft"}
               greeting={
                 typeof greeting === "string"
                   ? greeting

@@ -44,11 +44,11 @@ type Detail = {
 };
 const value = (v: string | number | null | undefined) => v ?? "—";
 const duration = (v: number | null | undefined) =>
-  v == null ? "—" : `${(v / 1000).toLocaleString()} ms`;
+  v == null ? "—" : `${(v / 1_000_000).toFixed(2)} 秒`;
 const calls = (run: Run) =>
   `模型 ${value(run.llm_calls)} / 工具 ${value(run.tool_calls)}`;
 const observedTokens = (count: number | null) =>
-  count == null ? "未记录" : `已观测 ${count.toLocaleString()}`;
+  count == null ? "未记录" : count.toLocaleString();
 const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
 const statuses = [
   "accepted",
@@ -313,9 +313,7 @@ function ObservabilityView({
       )}
       <div className={styles.sectionHead}>
         <div>
-          <div className={styles.eyebrow}>
-            {runId ? "RUN DETAIL · EXECUTION TRACE" : "EXECUTION EXPLORER"}
-          </div>
+          {!runId && <div className={styles.eyebrow}>EXECUTION EXPLORER</div>}
           <h1>{runId ? "Run 执行详情" : "执行记录"}</h1>
           {detail && (
             <p className={styles.subtitle}>
@@ -501,14 +499,10 @@ function ObservabilityView({
               <RunStatus status={detail.run.status} />
             </div>
             <div>
-              <span>已知耗时</span>
+              <span>已知耗时（秒）</span>
               <strong>{duration(detail.run.duration_us)}</strong>
             </div>
             <div className={styles.modelCounts}>
-              <div>
-                <span>模型逻辑调用</span>
-                <strong>{value(detail.run.llm_calls)}</strong>
-              </div>
               <div>
                 <span>模型请求次数</span>
                 <strong>{value(detail.run.request_attempt_count)}</strong>
@@ -519,7 +513,6 @@ function ObservabilityView({
               <strong>{value(detail.run.tool_calls)}</strong>
             </div>
             <div>
-              <span>Tokens</span>
               <small>
                 <span>输入 Tokens</span>
                 <b>{observedTokens(detail.run.input_tokens)}</b>
@@ -542,32 +535,13 @@ function ObservabilityView({
             <Button danger onClick={() => setExceptionRequest((n) => n + 1)}>
               查看异常列表
             </Button>
-            {detail.run.chat_key && (
-              <Button
-                onClick={() => {
-                  const query = new URLSearchParams(embedded);
-                  if (detail.run.tenant_key && detail.run.agent_key) {
-                    query.set("tenant_id", detail.run.tenant_key);
-                    query.set("agent_id", detail.run.agent_key);
-                  }
-                  if (detail.run.root_question_key)
-                    query.set("focus", detail.run.root_question_key);
-                  navigate(
-                    `/agent-observability/sessions/${encodeURIComponent(
-                      detail.run.chat_key || "",
-                    )}?${query}`,
-                  );
-                }}
-              >
-                打开会话时间线
-              </Button>
-            )}
           </div>
           {detail.run.status === "waiting_approval" && (
             <Alert showIcon type="warning" message="Run 正在等待审批" />
           )}
           <AttemptView
             runId={detail.run.run_id}
+            chatKey={detail.run.chat_key}
             attempts={detail.attempts}
             sourceKey={scope}
             exceptionRequest={exceptionRequest}
@@ -656,7 +630,7 @@ function ObservabilityView({
                   render: (_, r) => <RunStatus status={r.status} />,
                 },
                 {
-                  title: "耗时",
+                  title: "耗时（秒）",
                   className: styles.metricColumn,
                   render: (_, r) => formatListDuration(r.duration_us),
                 },

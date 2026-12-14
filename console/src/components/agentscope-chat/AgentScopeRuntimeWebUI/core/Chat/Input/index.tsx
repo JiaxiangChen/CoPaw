@@ -28,6 +28,12 @@ import {
 } from "@/components/agentscope-chat/chatInputDraft";
 import { useVoiceRecorderTrigger } from "@/components/GlobalVoiceRecorder/context";
 import { useChatShareSelection } from "@/pages/Chat/chatShareContext";
+import { Button, Tag } from "antd";
+import { PlusOutlined } from "@ant-design/icons";
+import BrowserTabPicker from "./BrowserTabPicker";
+import type { BrowserTabReference } from "./browserTabReference";
+import useBrowserTabExtension from "./useBrowserTabExtension";
+import { ComposerQuickMenuItem } from "@/components/agentscope-chat/ComposerQuickMenu";
 
 const RUNTIME_INPUT_UPLOAD_FILE_EVENT = "pasteFile";
 
@@ -53,6 +59,19 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
   const sharingRef = useRef(sharing);
   sharingRef.current = sharing;
   const [content, setContent, getContent] = useGetState("");
+  const [browserTabs, setBrowserTabs] = React.useState<BrowserTabReference[]>(
+    [],
+  );
+  const [browserPickerOpen, setBrowserPickerOpen] = React.useState(false);
+  const [inlineBrowserPickerOpen, setInlineBrowserPickerOpen] =
+    React.useState(false);
+  const { available: browserTabExtensionAvailable, markUnavailable } =
+    useBrowserTabExtension();
+  const handleBrowserTabUnavailable = useCallback(() => {
+    markUnavailable();
+    setBrowserPickerOpen(false);
+    setInlineBrowserPickerOpen(false);
+  }, [markUnavailable]);
   const restoredBizParamsRef =
     useRef<IAgentScopeRuntimeWebUIInputData["biz_params"]>(undefined);
   const prefixCls = useProviderContext().getPrefixCls("chat-anywhere-input");
@@ -96,6 +115,14 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
   });
   const canHandlePasteFile =
     inputContext.disabled || sharing ? undefined : handlePasteFile;
+  const browserTabMentions = skillMentions
+    ? {
+        ...skillMentions,
+        ...(browserTabExtensionAvailable
+          ? { onBrowserTabsOpen: () => setBrowserPickerOpen(true) }
+          : { onBrowserTabsOpen: undefined }),
+      }
+    : skillMentions;
   const voiceRecorder = useVoiceRecorderTrigger();
 
   const mergedQuickMenuItems = useMemo(() => {
@@ -118,6 +145,7 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
     if (setFileList) {
       setFileList([]);
     }
+    setBrowserTabs([]);
   }, [currentSessionId, setFileList]);
 
   useEffect(() => {
@@ -136,6 +164,7 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
       ) {
         setFileList(detail.fileList || []);
       }
+      setBrowserTabs(detail.browser_tabs || []);
 
       if (Object.prototype.hasOwnProperty.call(detail, "biz_params")) {
         restoredBizParamsRef.current = detail.biz_params;
@@ -217,6 +246,7 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
       query: getContent(),
       fileList,
       biz_params: restoredBizParamsRef.current,
+      ...(browserTabs.length ? { browser_tabs: browserTabs } : {}),
     };
     const next = await beforeSubmit(inputData);
     if (!next || sharingRef.current) return;
@@ -228,16 +258,24 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
         if (setFileList) {
           setFileList([]);
         }
+        setBrowserTabs([]);
       }
       return;
     }
 
-    onSubmit(typeof next === "object" ? next : inputData);
+    const submittedData = typeof next === "object" ? next : inputData;
+    onSubmit({
+      ...submittedData,
+      ...(inputData.browser_tabs?.length
+        ? { browser_tabs: inputData.browser_tabs }
+        : {}),
+    });
     setContent("");
     restoredBizParamsRef.current = undefined;
     if (setFileList) {
       setFileList([]);
     }
+    setBrowserTabs([]);
   }, [
     beforeSubmit,
     getContent,
@@ -245,6 +283,7 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
     onSubmit,
     setContent,
     setFileList,
+    browserTabs,
   ]);
 
   const handleCancel = useCallback(() => {
@@ -263,13 +302,62 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
           <ComposerQuickMenu
             disabled={Boolean(inputContext.disabled)}
             triggerLabel={t("chat.quickMenu.trigger", "快捷操作")}
+            panelWidth={
+              inlineBrowserPickerOpen
+                ? "min(480px, calc(100vw - 32px))"
+                : undefined
+            }
           >
-            {mergedQuickMenuItems}
+            {inlineBrowserPickerOpen ? (
+              <BrowserTabPicker
+                open
+                inline
+                selected={browserTabs}
+                onUnavailable={handleBrowserTabUnavailable}
+                onBack={() => setInlineBrowserPickerOpen(false)}
+                onConfirm={(tabs) => {
+                  setBrowserTabs(tabs);
+                  setInlineBrowserPickerOpen(false);
+                }}
+              />
+            ) : (
+              <>
+                {browserTabExtensionAvailable ? (
+                  <ComposerQuickMenuItem
+                    key="browser-tabs"
+                    icon={<PlusOutlined />}
+                    label="Browser tabs"
+                    keepMenuOpen
+                    onClick={() => setInlineBrowserPickerOpen(true)}
+                  />
+                ) : null}
+                {mergedQuickMenuItems}
+              </>
+            )}
           </ComposerQuickMenu>
           {prefix}
         </>
       }
-      header={fileList.length > 0 ? uploadFileListHeader : undefined}
+      header={
+        fileList.length > 0 || browserTabs.length > 0 ? (
+          <>
+            {uploadFileListHeader}
+            {browserTabs.map((tab) => (
+              <Tag
+                key={tab.tabId}
+                closable
+                onClose={() =>
+                  setBrowserTabs((current) =>
+                    current.filter((item) => item.tabId !== tab.tabId),
+                  )
+                }
+              >
+                {tab.title}
+              </Tag>
+            ))}
+          </>
+        ) : undefined
+      }
       onChange={handleContentChange}
       maxLength={maxLength}
       onSubmit={handleSubmit}
@@ -277,7 +365,7 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
       allowSpeech={allowSpeech && !voiceRecorder?.recording}
       onPasteFile={canHandlePasteFile}
       suggestions={suggestions}
-      skillMentions={skillMentions}
+      skillMentions={browserTabMentions}
     />
   );
   const renderedComposer = renderComposer
@@ -309,6 +397,18 @@ export default function Input({ onCancel, onSubmit }: InputProps) {
       ) : (
         <div className={`${prefixCls}-blank`}></div>
       )}
+      {browserTabExtensionAvailable ? (
+        <BrowserTabPicker
+          open={browserPickerOpen}
+          selected={browserTabs}
+          onClose={() => setBrowserPickerOpen(false)}
+          onUnavailable={handleBrowserTabUnavailable}
+          onConfirm={(tabs) => {
+            setBrowserTabs(tabs);
+            setBrowserPickerOpen(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

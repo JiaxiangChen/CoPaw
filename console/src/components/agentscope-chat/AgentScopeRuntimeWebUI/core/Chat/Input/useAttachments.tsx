@@ -114,6 +114,7 @@ export default function useAttachments(
   if (customRequest) {
     const uploadQuickMenuItem = (
       <div
+        key="upload-file"
         className={quickMenuStyles.uploadTrigger}
         onClick={(event) => event.stopPropagation()}
       >

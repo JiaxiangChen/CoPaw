@@ -10,6 +10,7 @@ import { Alert, Button, Drawer, Input, Spin, Tabs, Tag } from "antd";
 import { useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import SpanEvidence from "./SpanEvidence";
+import MessageFlow from "./MessageFlow";
 import ModelIO from "./ModelIO";
 import ToolIO from "./ToolIO";
 import { useRunRefresh, type PageState } from "./useRunRefresh";
@@ -181,6 +182,7 @@ function requestValue(key: string, value: unknown, isTime?: boolean) {
 
 export default function AttemptView({
   runId,
+  chatKey,
   attempts = EMPTY_ATTEMPTS,
   sourceKey = "",
   exceptionRequest = 0,
@@ -188,6 +190,7 @@ export default function AttemptView({
   onRunRefresh,
 }: {
   runId: string;
+  chatKey?: string | null;
   attempts?: Attempt[];
   sourceKey?: string;
   exceptionRequest?: number;
@@ -204,6 +207,7 @@ export default function AttemptView({
   const params = new URLSearchParams(location.search);
   const linkedAttempt = params.get("attempt");
   const linkedSpan = params.get("span");
+  const executionView = params.get("view") === "messages" ? "messages" : "tree";
   const [selectedAttempt, setSelectedAttempt] = useState(
     () => linkedAttempt || ordered[ordered.length - 1]?.attempt_id,
   );
@@ -276,6 +280,15 @@ export default function AttemptView({
     navigate(
       { pathname: location.pathname, search: next.toString() },
       { replace: true, state: location.state },
+    );
+  };
+  const updateView = (view: "tree" | "messages") => {
+    const next = new URLSearchParams(location.search);
+    if (view === "tree") next.delete("view");
+    else next.set("view", view);
+    navigate(
+      { pathname: location.pathname, search: next.toString() },
+      { state: location.state },
     );
   };
   const locateSpan = (span: Span) => {
@@ -1153,10 +1166,26 @@ export default function AttemptView({
               </span>
             )}
           </nav>
-          <div className={styles.layout} data-narrow={narrow}>
+          <div role="group" aria-label="执行视图模式">
+            <Button aria-pressed={executionView === "tree"} onClick={() => updateView("tree")}>执行瀑布流</Button>
+            <Button aria-pressed={executionView === "messages"} onClick={() => updateView("messages")}>消息流</Button>
+          </div>
+          {executionView === "messages" ? (
+            <MessageFlow
+              key={`${runId}:${selectedAttempt || ""}`}
+              runId={runId}
+              chatKey={chatKey}
+              attemptId={selectedAttempt || ""}
+              spans={spans}
+              sourceKey={sourceKey}
+              hasMoreSpans={Boolean(cursor)}
+              loadingSpans={loading}
+              onLoadMoreSpans={more}
+            />
+          ) : <div className={styles.layout} data-narrow={narrow}>
             <div className={styles.timeline}>
               <div className={styles.chartToolbar}>
-                <h2>执行树与耗时瀑布</h2>
+                <h2>执行瀑布流</h2>
                 <div className={styles.controls}>
                   <Input
                     aria-label="搜索当前 Attempt"
@@ -1536,7 +1565,7 @@ export default function AttemptView({
                 {inspector}
               </aside>
             )}
-          </div>
+          </div>}
         </>
       )}
     </div>

@@ -445,6 +445,7 @@ function SessionListView({
                 columns={[
                   {
                     title: "会话 / Session ID",
+                    width: 300,
                     render: (_, item) => (
                       <div className={styles.sessionIdentity}>
                         <MessagesSquare size={16} aria-hidden="true" />
@@ -470,7 +471,7 @@ function SessionListView({
                     ellipsis: true,
                   },
                   {
-                    title: "耗时",
+                    title: "耗时（秒）",
                     width: 135,
                     className: styles.metricColumn,
                     render: (_, item) => formatListDuration(item.duration_us),

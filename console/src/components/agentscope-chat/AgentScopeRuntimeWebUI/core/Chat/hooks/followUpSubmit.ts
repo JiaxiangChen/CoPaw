@@ -9,12 +9,13 @@ export const RUNTIME_INPUT_SET_CONTENT_EVENT =
 export type FollowUpSubmitData = Pick<
   IAgentScopeRuntimeWebUIInputData,
   "query" | "fileList" | "biz_params"
->;
+> & { browser_tabs?: import("../Input/browserTabReference").BrowserTabReference[] };
 
 export type RuntimeInputRestorePayload = {
   content: string;
   fileList?: FollowUpSubmitData["fileList"];
   biz_params?: FollowUpSubmitData["biz_params"];
+  browser_tabs?: FollowUpSubmitData["browser_tabs"];
 };
 
 function defaultSleep(ms: number): Promise<void> {

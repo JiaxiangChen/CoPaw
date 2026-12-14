@@ -1,19 +1,16 @@
-# 定位路径
+# 代码定位方法
 
-## 独立 Agent 可观测与会话检索
-- 建表、ES 索引、服务配置、灰度验收和故障排查见 [Agent 可观测生产部署](../../docs/deployment/agent-observability-production.md)。时间线缺少 Run 或 Event 时，检查四张目标表的 Source/Run 关联、采集器的完整快照 UPSERT 或 `event_id` 幂等 INSERT，以及 ES 文档标识和读取状态。
-- 会话/时间线/诊断：`src/swe/observability/{sessions,query,diagnostics,projector,store,emitter,runner_lifecycle}.py`；路由 `/agent-observability/sessions`、`/runs`、`/runs/{run_id}`、`/performance`。
-- Console：`console/src/pages/AgentObservability/{Sessions,SessionTimeline,AttemptView,index}.tsx`。
-- 正文证据查询见 `src/swe/observability/query.py` 和 `docs/deployment/agent-observability-operations.md`。
-- Model IO 快照：`src/swe/observability/{model_io,model_media}.py`；接口 `/runs/{run_id}/spans/{span_id}/model-io`、`/media`；Console `AgentObservability/ModelIO.tsx`；决策见 ADR 0054/0055。
-- Chat search / content store：`src/swe/app/runner/chat_search.py`、`chat_index.py`、`src/swe/content/{search,store}.py`；接口 `/-/search`、`/-/search-capability`；Console `ChatSidebar/ChatSearchModal.tsx`；决策见 ADR 0053。
-- 会话可打开且标题可检索、但新消息正文搜不到时，检查 `content_chat_message_dropped_budget`。聊天、模型、工具和审批正文共享每进程 150 MiB 估算预算，采集、排队和在途写入均占用额度。
-- 聊天正文用紧凑 JSON 的 UTF-8 字节判断单文档上限。共享预算根据文本块的最大字符存储宽度预留拼接字符串，并计入采集时持有的文本块引用。正文存储超过关闭排空时限后会通知在途编码停止并关闭客户端。仍在编码的文档在编码结束时释放额度。写入指标上报失败时检查 `Failed to record content write metric` 日志，写入队列仍会继续排空。
-- 正文写入或查询异常时，检查 `SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE` 是否对应平台注册的模板名，核对 `partition_at` UTC 分区规则。跨天复核时，用同一文档 ID 检查模板名读写路径、外部版本和平台路由。[部署验收](../../observa_deploy.md#3-elasticsearch-索引)
+本页记录稳定的调查方式，不维护易过期的文件清单。
 
-## Console 轮次身份
-- 排查两个轮次复用同一 `msgid` 时，检查 `answer_turn/coordinator.py::start_or_attach`。Console 在进入协调器前生成新轮次 ID，协调器持有 Chat 锁时核对请求先前看到的轮次身份。仍是同一轮时允许挂接，另一轮抢先开始时返回忙碌，Chat 无活跃轮次时使用新 ID。响应头 `X-Swe-Msgid` 使用协调器返回的轮次身份。
+1. 从用户可见症状或请求标识出发，搜索错误文本、API 路径、事件名或数据字段。
+2. 仓库有 CodeGraph 索引时，先用 CodeGraph 查符号、调用关系和影响范围。对配置、文档、日志样例等非代码内容，再用 `rg` 定位。
+3. 从实际入口向下追踪，确认身份与 scope 如何传递、状态在哪里改变、数据在哪里确认写入，以及结果如何投影到调用方。
+4. 用同一请求标识关联客户端请求、服务端日志、持久化记录和页面请求。无法贯通时，明确缺失的是哪个观测点。
+5. 用当前测试和最小复现证伪假设。若结论依赖多 Pod、真实数据库、NAS 或浏览器行为，单独标记环境验收。
 
+先查 [开发指南](../../docs/agents/development-guide.md) 了解仓库边界，再读对应目录的 `AGENTS.md`、规格或 ADR。
+
+先查 [开发指南](../../docs/agents/development-guide.md) 了解仓库边界，再读对应目录的 `AGENTS.md`、规格或 ADR。
 ## 会话迁移与历史读取性能
 - 已完成的一次性会话元数据迁移工具已移除，历史背景见 [会话元数据迁移](conversation-metadata-migration.md)。
 - 当前实现入口：`src/swe/app/conversation_storage/{metadata_repository,metadata_catalog,runtime,tenant_admission,chat_mutations,paths}.py`；其他离线格式维护代码位于 `conversation_storage/migration/`。

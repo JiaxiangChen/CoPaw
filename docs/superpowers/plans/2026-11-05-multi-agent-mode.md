@@ -19,7 +19,7 @@
 - Create `console/src/pages/Chat/multiAgentMode.tsx` and `console/src/pages/Chat/multiAgentMode.test.tsx`: encapsulate state resolution, request mode helper, optimistic-safe persistence orchestration, and focused unit tests. Follow the existing `planMode.tsx` pattern where useful.
 - Modify `console/src/pages/Chat/index.tsx` and its tests: bind Chat scope, render menu and active control, enforce UI mutual exclusion, pass request intent, and preserve it through Goal steering.
 - Modify `console/src/pages/Chat/components/GoalMonitor/index.tsx` and tests: display durable Goal delegation authorization from `GoalSnapshot` and expose an explanation when the mode is switched off while that authorization exists.
-- Update `analysis/subagent-current-implementation-report.md`: correct the stale statement about request-level `enable_subagents` only after verifying the completed behavior.
+- Verify the SubAgent intent behavior against current code and ADR 0041; do not maintain a separate implementation snapshot.
 - Keep `CONTEXT.md` and `docs/superpowers/specs/2026-11-05-multi-agent-mode-design.md` as the approved domain/design references.
 
 ## Task 1: Add atomic backend Chat mode transition
@@ -181,13 +181,13 @@ Expected: PASS for both Goal authorization states and failure/loading behavior.
 ## Task 6: Correct documentation and run full feature verification
 
 **Files:**
-- Modify: `analysis/subagent-current-implementation-report.md`
+- Review: `docs/adr/0041-subagent-intent-and-configurable-expert-discovery.md`
 - Review: `CONTEXT.md`
 - Review: `docs/superpowers/specs/2026-11-05-multi-agent-mode-design.md`
 
-- [ ] **Step 1: Update the implementation report from verified behavior**
+- [ ] **Step 1: Verify the intent contract against current behavior**
 
-Replace the stale statement that ordinary `enable_subagents` cannot expose Background SubAgent tools with the tested actual gate: fixed user-text intent OR explicit request enablement; retain the separate explicit-expert entry and cite ADR 0041.
+Confirm that the implementation and tests match ADR 0041. Update the ADR or feature specification if the contract has changed. Do not duplicate the contract in a source snapshot.
 
 - [ ] **Step 2: Run feature and repository checks**
 

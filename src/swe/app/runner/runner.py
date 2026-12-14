@@ -4709,6 +4709,9 @@ class AgentRunner(Runner):
             "msgid": (getattr(request, "channel_meta", None) or {}).get(
                 "msgid",
             ),
+            "browser_page_results": (
+                getattr(request, "channel_meta", None) or {}
+            ).get("browser_page_results", []),
             "agent_id": self.agent_id,
             "tenant_id": self.tenant_id or "",
             "agent_role": "main",

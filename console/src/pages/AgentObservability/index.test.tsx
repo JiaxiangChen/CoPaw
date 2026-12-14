@@ -7,7 +7,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Page from ".";
 import { useAgentStore } from "../../stores/agentStore";
@@ -44,12 +50,332 @@ function mount(path = "/agent-observability/runs?hideMenu=true") {
     </MemoryRouter>,
   );
 }
+function RouteProbe() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return (
+    <>
+      <output data-testid="route-search">{location.search}</output>
+      <button onClick={() => navigate(-1)}>浏览器后退</button>
+      <button onClick={() => navigate(1)}>浏览器前进</button>
+    </>
+  );
+}
+function mountWithRouteProbe(path: string) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route
+          path="/agent-observability/runs/:runId"
+          element={
+            <>
+              <Page />
+              <RouteProbe />
+            </>
+          }
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
 beforeEach(() => {
   request.mockReset();
   state.source = "a";
   useAgentStore.getState().setSelectedAgent("default");
 });
 afterEach(cleanup);
+
+it("restores the semantic message flow from the URL, scopes its snapshots to the selected Attempt, and supports browser history", async () => {
+  const attempt1 = {
+    attempt_id: "a1",
+    attempt_index: 1,
+    status: "succeeded",
+    started_at: "2026-12-01T00:00:00Z",
+    ended_at: "2026-12-01T00:00:03Z",
+    duration_us: 3_000_000,
+    quality: "complete",
+  };
+  const attempt2 = { ...attempt1, attempt_id: "a2", attempt_index: 2 };
+  const spans = [
+    {
+      span_id: "model-a1",
+      attempt_id: "a1",
+      parent_span_id: null,
+      span_type: "LLM",
+      operation: "model.call",
+      name: "model-a1",
+      started_at: "2026-12-01T00:00:01.000100Z",
+      ended_at: "2026-12-01T00:00:02Z",
+      status: "succeeded",
+      model_key: "test-model",
+      model_input_state: "available",
+      model_output_state: "available",
+    },
+    {
+      span_id: "model-a2",
+      attempt_id: "a2",
+      parent_span_id: null,
+      span_type: "LLM",
+      operation: "model.call",
+      name: "model-a2",
+      started_at: "2026-12-01T00:00:01Z",
+      ended_at: "2026-12-01T00:00:02Z",
+      status: "succeeded",
+      model_key: "test-model",
+    },
+    {
+      span_id: "tool-a1",
+      attempt_id: "a1",
+      parent_span_id: "model-a1",
+      span_type: "Tool",
+      operation: "execute",
+      name: "read_directory",
+      started_at: "2026-12-01T00:00:02Z",
+      ended_at: "2026-12-01T00:00:03Z",
+      status: "succeeded",
+      tool_key: "read_directory",
+    },
+  ];
+  request.mockImplementation((path: string) => {
+    if (path.includes("capabilities"))
+      return Promise.resolve({ capture_enabled: true });
+    if (path.includes("/content")) {
+      return Promise.resolve({
+        status: "available",
+        payload: { decision: "approve" },
+      });
+    }
+    if (path.includes("/events?") && path.includes("cursor=")) {
+      return Promise.resolve({
+        items: [
+          {
+            event_id: "approval-a1-next",
+            event_name: "approval.content_available",
+            occurred_at: "2026-12-01T00:00:03Z",
+            attempt_id: "a1",
+          },
+        ],
+        next_cursor: null,
+      });
+    }
+    if (path.includes("/events")) {
+      return Promise.resolve({
+        items: [
+          {
+            event_id: "approval-a1",
+            event_name: "approval.requested",
+            occurred_at: "2026-12-01T00:00:01.000050Z",
+            attempt_id: "a1",
+            approval_request_id: "approval-1",
+            content_state: "not_saved",
+          },
+          {
+            event_id: "audit-a1",
+            event_name: "audit.started",
+            occurred_at: "2026-12-01T00:00:01.000050Z",
+            attempt_id: "a1",
+          },
+          {
+            event_id: "approval-a2",
+            event_name: "approval.resolved",
+            occurred_at: "2026-12-01T00:00:02Z",
+            attempt_id: "a2",
+            content_state: "oversize",
+          },
+          {
+            event_id: "subagent-started",
+            event_name: "subagent.started",
+            occurred_at: "2026-12-01T00:00:01.000200Z",
+            attempt_id: "a1",
+            metadata: {
+              links: [
+                {
+                  relation_type: "starts_subagent",
+                  obs_run_id: "child-run",
+                  obs_attempt_id: "child-attempt",
+                  obs_span_id: "child-span",
+                },
+              ],
+            },
+          },
+        ],
+        next_cursor: "events-next",
+      });
+    }
+    if (path.includes("/model-io")) {
+      const direction = new URL(`http://localhost${path}`).searchParams.get(
+        "direction",
+      );
+      return Promise.resolve(
+        direction === "input"
+          ? {
+              status: "available",
+              payload: {
+                messages: [
+                  { role: "system", content: "captured system prompt" },
+                  { role: "user", content: "captured user question" },
+                ],
+              },
+            }
+          : {
+              status: "available",
+              payload: {
+                result: {
+                  choices: [
+                    {
+                      message: {
+                        content: "captured model answer",
+                        reasoning_content: "captured thinking content",
+                        tool_calls: [
+                          {
+                            function: {
+                              name: "read_directory",
+                              arguments: '{"path":"/data"}',
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+      );
+    }
+    if (path.includes("attempt_id=")) {
+      const attemptId = new URL(`http://localhost${path}`).searchParams.get(
+        "attempt_id",
+      );
+      if (path.includes("span_cursor=")) {
+        return Promise.resolve({
+          spans: spans.filter((span) => span.span_id === "tool-a1"),
+          spans_next_cursor: null,
+        });
+      }
+      return Promise.resolve({
+        spans: spans.filter(
+          (span) =>
+            span.attempt_id === attemptId &&
+            !(attemptId === "a1" && span.span_id === "tool-a1"),
+        ),
+        spans_next_cursor: attemptId === "a1" ? "more-spans" : null,
+      });
+    }
+    return Promise.resolve({ run, attempts: [attempt1, attempt2] });
+  });
+
+  mountWithRouteProbe(
+    "/agent-observability/runs/abc?attempt=a1&view=messages&hideMenu=true",
+  );
+  expect(await screen.findByText("captured user question")).toBeInTheDocument();
+  expect(await screen.findByText("captured model answer")).toBeInTheDocument();
+  expect(
+    screen.getByText("captured system prompt").closest("details"),
+  ).not.toHaveAttribute("open");
+  expect(screen.getByText("approval.requested")).toBeInTheDocument();
+  expect(screen.getByText("正文未留存")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "按需读取审批内容" }));
+  expect(await screen.findByText(/"decision": "approve"/)).toBeInTheDocument();
+  expect(
+    screen.getByText("captured thinking content").closest("details"),
+  ).not.toHaveAttribute("open");
+  expect(screen.queryByText("approval.resolved")).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("link", { name: /SubAgent 状态与结果摘要/ }),
+  ).toHaveAttribute(
+    "href",
+    "/agent-observability/runs/child-run?attempt=child-attempt&span=child-span&hideMenu=true",
+  );
+  const timelineEntries = screen.getAllByTestId("message-flow-entry");
+  expect(timelineEntries[0]).toHaveTextContent("approval.requested");
+  expect(timelineEntries[1]).toHaveTextContent("audit.started");
+  expect(timelineEntries[2]).toHaveTextContent("model-a1");
+  fireEvent.click(screen.getByRole("button", { name: "加载更多事件" }));
+  expect(
+    await screen.findByText("approval.content_available"),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "加载更多执行节点" }));
+  expect(
+    await screen.findByText(/工具执行 · read_directory/),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "展开本次模型输入" }));
+  expect(await screen.findByText(/完整输入/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "收起本次模型输入" }));
+  fireEvent.click(screen.getByRole("button", { name: "全屏查看" }));
+  expect(screen.getByRole("region", { name: "消息流" }).className).toMatch(
+    /fullscreen/,
+  );
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.getByRole("button", { name: "全屏查看" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "↓ 下一条" }));
+  expect(screen.getAllByTestId("message-flow-entry")[0]).toHaveFocus();
+  expect(screen.getByTestId("route-search")).toHaveTextContent("view=messages");
+  expect(
+    request.mock.calls.some(([path]) => String(path).includes("attempt_id=a1")),
+  ).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "执行树/耗时瀑布" }));
+  expect(screen.getByTestId("route-search")).not.toHaveTextContent(
+    "view=messages",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "浏览器后退" }));
+  expect(
+    await screen.findByRole("region", { name: "消息流" }),
+  ).toBeInTheDocument();
+  expect(screen.getByTestId("route-search")).toHaveTextContent("view=messages");
+  fireEvent.click(screen.getByRole("button", { name: /Attempt 2/ }));
+  expect(await screen.findByText("approval.resolved")).toBeInTheDocument();
+  expect(screen.getByText("正文超限")).toBeInTheDocument();
+  expect(screen.queryByText("approval.requested")).not.toBeInTheDocument();
+  expect(screen.getByTestId("route-search")).toHaveTextContent("view=messages");
+  expect(screen.getByTestId("route-search")).toHaveTextContent("hideMenu=true");
+  fireEvent.click(screen.getByRole("button", { name: "浏览器前进" }));
+  expect(
+    await screen.findByRole("tree", { name: "执行树" }),
+  ).toBeInTheDocument();
+});
+
+it("falls back to the execution tree for an unknown Run detail view parameter", async () => {
+  const attempt = {
+    attempt_id: "a1",
+    attempt_index: 1,
+    status: "succeeded",
+    started_at: null,
+    ended_at: null,
+    duration_us: null,
+    quality: "complete",
+  };
+  request.mockImplementation((path: string) =>
+    Promise.resolve(
+      path.includes("capabilities")
+        ? { capture_enabled: true }
+        : path.includes("attempt_id=")
+        ? {
+            spans: [
+              {
+                span_id: "test-span",
+                attempt_id: "a1",
+                parent_span_id: null,
+                span_type: "Tool",
+                operation: "execute",
+                name: "test-span",
+                started_at: "2026-12-01T00:00:00Z",
+                status: "succeeded",
+              },
+            ],
+            spans_next_cursor: null,
+          }
+        : { run, attempts: [attempt] },
+    ),
+  );
+  mount("/agent-observability/runs/abc?attempt=a1&view=unknown&hideMenu=true");
+  expect(
+    await screen.findByRole("tree", { name: "执行树" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("region", { name: "消息流" }),
+  ).not.toBeInTheDocument();
+});
 
 it("shows known partial model usage and marks an unknown Run total", async () => {
   request.mockImplementation((path: string) =>
@@ -361,6 +687,12 @@ it("refreshes loaded pages and keeps the selected attempt and span when a new at
   request.mockImplementation((path: string) => {
     if (path.includes("capabilities"))
       return Promise.resolve({ capture_enabled: true });
+    if (path.includes("/content")) {
+      return Promise.resolve({
+        status: "available",
+        payload: { decision: "approve" },
+      });
+    }
     if (!path.includes("attempt_id="))
       return Promise.resolve({ run, attempts: [attempts[0]] });
     const next = path.includes("span_cursor=");

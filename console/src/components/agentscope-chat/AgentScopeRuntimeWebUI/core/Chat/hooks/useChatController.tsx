@@ -29,6 +29,7 @@ import { emitTaskProgressUpdate } from "@/pages/Chat/taskProgressEvents";
 import { emitSubAgentRunsRefresh } from "@/pages/Chat/subAgentRunEvents";
 import { shouldEnqueueFollowUpSubmission } from "./followUpSubmitState";
 import type { CurrentQARef } from "./currentQARef";
+import { readBrowserTabs } from "../Input/browserTabReference";
 import {
   createChatRequestOwner,
   isActiveChatRequestOwner,
@@ -308,7 +309,10 @@ export default function useChatController() {
         { refreshList: false },
       );
 
-      await request(historyMessages, data.biz_params, owner);
+      const browserPageResults = data.browser_tabs?.length
+        ? await readBrowserTabs(data.browser_tabs)
+        : undefined;
+      await request(historyMessages, data.biz_params, owner, browserPageResults);
     },
     [createRequestOwner, messageHandler, request, sessionHandler, setLoading],
   );
@@ -334,6 +338,7 @@ export default function useChatController() {
         content: data.query,
         fileList: data.fileList,
         biz_params: data.biz_params,
+        browser_tabs: data.browser_tabs,
       },
     });
   }, []);
