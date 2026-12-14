@@ -142,7 +142,7 @@ class QueryService:
                 result_id,
                 skill_id,
                 business_id,
-                factory_trace_id,
+                factory_trace_id
             )
             VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s,
