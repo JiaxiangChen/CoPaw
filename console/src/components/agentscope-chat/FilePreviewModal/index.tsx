@@ -1,5 +1,5 @@
 /**
- * 剔除技能id的临时变更未同步
+ * ！！！未同步
  */
 import React, {
   useCallback,
@@ -51,6 +51,7 @@ import {
   AnnotationToolbar,
   AnnotationList,
 } from "@/pages/ReportView/annotation/AnnotationPanel";
+import SelectionAskAssistant from "@/components/agentscope-chat/SelectionAskAssistant";
 import { parseReportModules } from "@/pages/ReportView/annotation/reportModules";
 import annotationStyles from "@/pages/ReportView/annotation/annotation.module.less";
 
@@ -1013,6 +1014,8 @@ function FilePreviewModal(props: FilePreviewModalProps) {
               title="File Preview"
               onLoad={handleIframeLoad}
             />
+            {/* 省略具体内容 */}
+            <SelectionAskAssistant />
           </div>
         );
       }
