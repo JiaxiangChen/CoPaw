@@ -25,6 +25,7 @@ class SubtaskModel(BaseModel):
     """
 
     id: Optional[int] = Field(default=None, description="主键ID")
+    business_id: Optional[str] = Field(default=None, max_length=64)
     skill_id: Optional[str] = Field(default=None, max_length=128)
     trace_id: str = Field(..., description="主任务trace_id")
     task_id: str = Field(..., description="子任务task_id")
@@ -98,6 +99,8 @@ class SubtaskModel(BaseModel):
 
 class SubtaskCreateRequest(BaseModel):
     """Request body for creating a subtask record."""
+
+    business_id: Optional[str] = Field(default=None, max_length=64)
 
     skill_id: Optional[str] = Field(
         default=None,
@@ -188,6 +191,10 @@ class SubtaskCreateRequest(BaseModel):
         default="",
         description="预留扩展信息",
     )
+    factory_trace_id: Optional[str] = Field(
+        default=None,
+        max_length=64,
+    )
 
 
 class SubtaskCreateResponse(BaseModel):
@@ -196,6 +203,16 @@ class SubtaskCreateResponse(BaseModel):
     success: bool = Field(default=True, description="是否成功")
     id: Optional[int] = Field(default=None, description="创建的记录ID")
     message: str = Field(default="Subtask created", description="消息")
+
+
+class BusinessStatusUpdateRequest(BaseModel):
+    business_id: str = Field(..., min_length=1, max_length=64, pattern=r"\S")
+    status: Literal["SUC", "FAIL", "PART_SUC", "TIMEOUT"]
+    factory_trace_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class BusinessStatusUpdateResponse(BaseModel):
+    updated_count: int
 
 
 class SubtaskSyncDetailItem(BaseModel):

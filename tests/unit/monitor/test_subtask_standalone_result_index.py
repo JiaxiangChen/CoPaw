@@ -23,6 +23,7 @@ class FakeCursor:
         return False
 
     async def execute(self, sql, params=None):
+        self.rowcount = 1
         self.connection.calls.append((sql, params))
         if (
             self.connection.fail_on_insert
