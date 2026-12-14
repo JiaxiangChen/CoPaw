@@ -632,6 +632,7 @@ class QueryService:
                 bbk_org_id = VALUES(bbk_org_id),
                 custuid = VALUES(custuid),
                 cust_nm = VALUES(cust_nm),
+                skill_id = VALUE(skill_id),
                 job_id = VALUES(job_id),
                 execution_id = VALUES(execution_id),
                 trace_id = VALUES(trace_id),
@@ -897,10 +898,16 @@ class QueryService:
         )
         for row in ordered_rows:
             task_type = row.get("task_type")
+            # 需要兼容一个trace_id对应多个skill_id的情况
             if task_type == "list":
-                key = (task_type, row.get("trace_id"))
+                key = (task_type, row.get("trace_id"), row.get("skill_id"))
             elif task_type == "plan":
-                key = (task_type, row.get("trace_id"), row.get("custuid"))
+                key = (
+                    task_type,
+                    row.get("trace_id"),
+                    row.get("custuid"),
+                    row.get("skill_id"),
+                )
             else:
                 continue
             if key in seen:
@@ -1253,6 +1260,7 @@ class QueryService:
                 bbk_org_id = VALUES(bbk_org_id),
                 custuid = VALUES(custuid),
                 cust_nm = VALUES(cust_nm),
+                skill_id = VALUES(skill_id),
                 job_id = VALUES(job_id),
                 execution_id = VALUES(execution_id),
                 trace_id = VALUES(trace_id),
@@ -1591,7 +1599,7 @@ class QueryService:
                 factory_trace_id = (
                     SELECT s.factory_trace_id FROM swe_cron_subtasks s
                     WHERE s.trace_id = e.trace_id
-                    AND s.task_type = 'list'
+                    AND s.factory_trace_id is not null and s.factory_trace_id != ''
                     LIMIT 1
                 ),
                 need_notification = COALESCE(
@@ -1661,7 +1669,8 @@ class QueryService:
                     factory_trace_id = (
                         SELECT s.factory_trace_id FROM swe_cron_subtasks s
                         WHERE s.trace_id = swe_cron_executions.trace_id
-                        ORDER BY s.id LIMIT 1
+                        AND s.factory_trace_id is not null and s.factory_trace_id != ''
+                        LIMIT 1
                     ),
                     need_notification = %s
                 WHERE id = %s AND (async_status IS NULL OR async_status = '')
