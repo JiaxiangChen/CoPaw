@@ -1167,7 +1167,7 @@ export default function AttemptView({
             )}
           </nav>
           <div role="group" aria-label="执行视图模式">
-            <Button aria-pressed={executionView === "tree"} onClick={() => updateView("tree")}>执行树/耗时瀑布</Button>
+            <Button aria-pressed={executionView === "tree"} onClick={() => updateView("tree")}>执行瀑布流</Button>
             <Button aria-pressed={executionView === "messages"} onClick={() => updateView("messages")}>消息流</Button>
           </div>
           {executionView === "messages" ? (
@@ -1185,7 +1185,7 @@ export default function AttemptView({
           ) : <div className={styles.layout} data-narrow={narrow}>
             <div className={styles.timeline}>
               <div className={styles.chartToolbar}>
-                <h2>执行树与耗时瀑布</h2>
+                <h2>执行瀑布流</h2>
                 <div className={styles.controls}>
                   <Input
                     aria-label="搜索当前 Attempt"

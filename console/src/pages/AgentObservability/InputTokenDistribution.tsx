@@ -3,11 +3,11 @@ import { request } from "../../api/request";
 import styles from "./index.module.less";
 
 const categories: Record<string, { label: string; color: string }> = {
-  system: { label: "System Prompt", color: "#3769c8" },
+  system: { label: "系统提示词", color: "#3769c8" },
   developer: { label: "Developer 消息", color: "#5965a8" },
   tool_description: { label: "工具描述", color: "#2b8581" },
   user: { label: "用户消息", color: "#bd7c2d" },
-  assistant: { label: "Assistant 消息", color: "#8c659f" },
+  assistant: { label: "模型消息", color: "#8c659f" },
   tool_call: { label: "工具调用", color: "#b55c57" },
   tool_result: { label: "工具结果", color: "#598345" },
   other: { label: "其他", color: "#748197" },

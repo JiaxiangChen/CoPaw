@@ -105,7 +105,7 @@ export default function SnapshotViewer({
   children: (value: unknown, direction: Direction) => ReactNode;
 }) {
   const [direction, setDirection] = useState<Direction>("input");
-  const [raw, setRaw] = useState(false);
+  const raw = true;
   const [wrap, setWrap] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -185,18 +185,6 @@ export default function SnapshotViewer({
         </div>
       )}
       <div className={styles.toolbar}>
-        <div className={styles.segment} role="group" aria-label="展示方式">
-          {([false, true] as const).map((option) => (
-            <button
-              key={String(option)}
-              type="button"
-              aria-pressed={raw === option}
-              onClick={() => setRaw(option)}
-            >
-              {option ? "原始" : "可视化"}
-            </button>
-          ))}
-        </div>
         <div className={styles.segment} role="group" aria-label="快照方向">
           {(["input", "output"] as const).map((option) => (
             <button
