@@ -603,6 +603,18 @@ const CUSTOMER_LABEL_BY_PLAN_SOURCE: Record<string, string> = {
   我的关注: "我的关注",
 };
 
+const MERGED_INSURANCE_SKILL_ID = "insurance-merge-755";
+const INSURANCE_NAME_LIST_SKILLS: NameListSkillInput[] = [
+  { skillId: "a7a61cbe-6b7e-41b0-852c-62f04345c803-110" },
+  { skillId: "63938d77-47c8-485b-ba37-f447b2d8efe6-110" },
+  { skillId: "159797b3-ce2f-4a30-81e7-a2fb4e7fbe7f-110" },
+  { skillId: "ffa07b99-a3b8-4aba-bbd1-c6a0c2c852e9-110" },
+  { skillId: "81adf8cc-8547-4b3d-ab51-c825a4f0e8cd-110" },
+  { skillId: "e88b5e08-a51d-40aa-8e02-fae5707ab6c0-110" },
+  { skillId: "value-add-skill-110" },
+  { skillId: "e80f68e2-fb2f-48ea-9e20-1a93ef0df908-110" },
+];
+
 /**
  * 拉取今日任务对应的客户经营清单。
  * 经营视角由调用方传入当前场景；客户视角传入当天任务树全部场景。
@@ -619,12 +631,20 @@ export async function fetchTodayCustomers(
     return fetchCustomerViewCustomers(uniqueTasks, sapId, {
       ...options,
       touched: TOUCHED_ALL,
+      expandMergedInsurance: true,
     });
   }
   const groups = await Promise.all(
     uniqueTasks.map(async (t) => ({
       task: t,
-      response: await fetchNameList([t], sapId, TOUCHED_ALL, options),
+      response: await fetchNameList(
+        t.skillId === MERGED_INSURANCE_SKILL_ID
+          ? INSURANCE_NAME_LIST_SKILLS
+          : [t],
+        sapId,
+        TOUCHED_ALL,
+        options,
+      ),
     })),
   );
   const seen = new Set<string>();
@@ -702,19 +722,43 @@ export async function fetchDoneCustomers(
 async function fetchCustomerViewCustomers(
   tasks: TodayTaskRef[],
   sapId?: string,
-  opts: NameListRequestOptions & { touched?: number; done?: boolean } = {},
+  opts: NameListRequestOptions & {
+    touched?: number;
+    done?: boolean;
+    expandMergedInsurance?: boolean;
+  } = {},
 ): Promise<CustomerListResult> {
   const sceneBySkill = new Map(tasks.map((t) => [t.skillId, t]));
-  const response = await fetchNameList(tasks, sapId, opts.touched, opts);
+  const mergedInsurance = opts.expandMergedInsurance
+    ? sceneBySkill.get(MERGED_INSURANCE_SKILL_ID)
+    : undefined;
+  let skills: NameListSkillInput[] = tasks;
+  if (mergedInsurance) {
+    // 独立场景出现时保留其规划配置；仅通过合并场景命中的技能沿用合并场景的展示信息。
+    const insuranceSkills = INSURANCE_NAME_LIST_SKILLS.map((skill) => {
+      const scene = sceneBySkill.get(skill.skillId);
+      if (scene) return scene;
+      sceneBySkill.set(skill.skillId, mergedInsurance);
+      return skill;
+    });
+    skills = tasks.flatMap((task) =>
+      task === mergedInsurance ? insuranceSkills : [task],
+    );
+  }
+  const response = await fetchNameList(skills, sapId, opts.touched, opts);
   const customers = response.items.map((item) => {
     const skillList = item.skillList ?? [];
     const skillIds = [...new Set(skillList.map((s) => s.skillId))];
     const skillNames = [
       ...new Set(skillList.map((s) => s.skillName).filter(Boolean)),
     ];
-    const scenes = skillIds
-      .map((sid) => sceneBySkill.get(sid))
-      .filter((t): t is TodayTaskRef => Boolean(t));
+    const scenes = [
+      ...new Set(
+        skillIds
+          .map((sid) => sceneBySkill.get(sid))
+          .filter((t): t is TodayTaskRef => Boolean(t)),
+      ),
+    ];
     const labels = [
       ...new Set(
         scenes
