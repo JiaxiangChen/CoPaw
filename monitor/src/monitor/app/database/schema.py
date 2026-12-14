@@ -342,7 +342,7 @@ CREATE TABLE IF NOT EXISTS swe_extracted_customer_names (
 # SQL for creating cron subtasks table
 CREATE_CRON_SUBTASKS_TABLE = """
 CREATE TABLE IF NOT EXISTS swe_cron_subtasks (
-    business_id  VARCHAR(64) DEFAULT NULL COMMENT '外部业务ID',
+    business_id  VARCHAR(200) DEFAULT NULL COMMENT '外部业务ID',
     skill_id     VARCHAR(64) DEFAULT NULL COMMENT '子任务技能ID',
     id           BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键ID',
     trace_id     VARCHAR(64) NOT NULL COMMENT '主任务trace_id',
@@ -766,7 +766,7 @@ AFTER task_id
 
 # SQL for adding new columns to cron_subtasks table
 ALTER_CRON_SUBTASKS_NEW_COLUMNS = [
-    "ALTER TABLE swe_cron_subtasks ADD COLUMN business_id VARCHAR(64) DEFAULT NULL COMMENT '外部业务ID'",
+    "ALTER TABLE swe_cron_subtasks ADD COLUMN business_id VARCHAR(200) DEFAULT NULL COMMENT '外部业务ID'",
     "ALTER TABLE swe_cron_subtasks ADD INDEX idx_business_id (business_id)",
     "ALTER TABLE swe_cron_subtasks ADD COLUMN skill_id VARCHAR(64) DEFAULT NULL COMMENT '子任务技能ID'",
     "ALTER TABLE swe_cron_subtasks ADD COLUMN error_type TEXT DEFAULT NULL COMMENT '错误类型'",
